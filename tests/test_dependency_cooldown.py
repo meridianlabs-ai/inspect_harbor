@@ -318,8 +318,8 @@ def test_publish_jobs_only_upload_the_shared_build() -> None:
     """A job with `id-token: write` only downloads the dist and publishes it.
 
     The build runs in the shared workflow, in a job with no publishing
-    credential. A job that calls a shared workflow, such as an agent stub, has
-    no steps here.
+    credential. A job that calls a shared workflow, such as the docs job, has no
+    steps here.
     """
     publishers = [
         (where, job)
