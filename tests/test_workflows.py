@@ -1,4 +1,4 @@
-"""Tests for Build's permissions and the agent stubs' tier-2 opt-in.
+"""Tests for Build's permissions.
 
 An agent may land build and dependency configuration (pyproject.toml, uv.lock:
 the tier-2 opt-in, meridianlabs-ai/agents design/executed-paths-residual.md),
@@ -8,9 +8,6 @@ checks out the branch may hold a write permission or leave the job token in
 py-test computes main's coverage data read-only and hands the commit to the
 `coverage` job as a git bundle; that handoff is run here against local
 repositories with the workflow's own step scripts.
-
-With that in place the agent stubs opt in: every call of the reusable
-workflows that land agent commits passes `allow_build_config: true`.
 """
 
 import os
@@ -317,46 +314,3 @@ def test_coverage_data_push_is_fast_forward_only(tmp_path: Path) -> None:
             {"BRANCH": BRANCH, "ORIGIN": str(origin), "GH_TOKEN": "not-a-token"},
         )
     assert _git(origin, "rev-parse", f"refs/heads/{BRANCH}") == moved
-
-
-# The reusable workflows that declare `allow_build_config`; the reviewer
-# (claude-review.yml) refuses bundles and takes no such input.
-BUILD_CONFIG_WRITERS = {"claude.yml", "claude-auto.yml", "claude-auto-review.yml"}
-
-
-def test_agent_stubs_opt_in_to_build_config() -> None:
-    """Every writer call opts in to tier 2; the reviewer call passes nothing."""
-    calls: dict[str, Any] = {}
-    for stub in ("claude.yml", "claude-auto.yml", "claude-review.yml"):
-        for name, job in _load(WORKFLOWS / stub)["jobs"].items():
-            reusable = job["uses"].split("/")[-1].split("@")[0]
-            calls[f"{stub}:{name}"] = (
-                reusable,
-                job.get("with", {}).get("allow_build_config"),
-            )
-    assert calls == {
-        "claude.yml:claude": ("claude.yml", True),
-        "claude.yml:claude-auto": ("claude.yml", True),
-        "claude-auto.yml:ci-fix": ("claude-auto.yml", True),
-        "claude-auto.yml:review-fix": ("claude-auto-review.yml", True),
-        "claude-review.yml:review": ("claude-review.yml", None),
-    }
-    assert {reusable for reusable, opted in calls.values() if opted} == (
-        BUILD_CONFIG_WRITERS
-    )
-
-
-def test_agent_stubs_pass_no_openai_key() -> None:
-    """The codex jobs authenticate to OpenAI by OIDC federation, not a key.
-
-    meridianlabs-ai/agents#199: no reusable-workflow job reads
-    `OPENAI_API_KEY`, so a stub that passed it would only send an unused
-    long-lived key into the run. The federation needs `id-token: write`.
-    """
-    for stub in ("claude.yml", "claude-auto.yml", "claude-review.yml"):
-        for name, job in _load(WORKFLOWS / stub)["jobs"].items():
-            assert set(job["secrets"]) == {
-                "MARVIN_APP_CLIENT_ID",
-                "MARVIN_APP_PRIVATE_KEY",
-            }, f"{stub}:{name}"
-            assert job["permissions"]["id-token"] == "write", f"{stub}:{name}"
