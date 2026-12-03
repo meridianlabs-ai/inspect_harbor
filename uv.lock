@@ -1001,7 +1001,7 @@ wheels = [
 
 [[package]]
 name = "inspect-ai"
-version = "0.3.293"
+version = "0.3.294"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "agent-client-protocol" },
@@ -1045,9 +1045,9 @@ dependencies = [
     { name = "zipp" },
     { name = "zstandard" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/a5/99/b0b80c45cf8e9231dc4be208dbbac4e0da49190a54aaaa335ce2e5e4349c/inspect_ai-0.3.293.tar.gz", hash = "sha256:b18e0331a2c4ff8e63c955d2a852bfa3bc3d9c75fdd35ad52dcc4c6078aeb0eb", size = 8039054, upload-time = "2026-12-01T16:32:59.556Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/09/a9/b01e6aeb019c2e7960d7a8de041673dc0cc23d5b7cb686eeae5d6d929c19/inspect_ai-0.3.294.tar.gz", hash = "sha256:454e07c82eeccbad26012c6e76bd11f0f88556825afb3bc3a8b5393204c9dfaf", size = 8053420, upload-time = "2026-12-01T23:04:19.811Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/71/29/981966f4f12fe12be24a04d9ee684a73c237a8c56a48003a5c5f4a4e13b7/inspect_ai-0.3.293-py3-none-any.whl", hash = "sha256:9acb0d681e47519475893c65919eb9d454f84a9db1311867bde62627a4cb105d", size = 35979849, upload-time = "2026-12-01T16:32:56.217Z" },
+    { url = "https://files.pythonhosted.org/packages/ee/40/7ec4c8d25ca5d73f18f537dac7dfb3adbe6d5ea31d283378df80cb1cd1dc/inspect_ai-0.3.294-py3-none-any.whl", hash = "sha256:bb9793ffd1677d1dd929cba37b43b5143a02800ec380f15ced6fa26db842d592", size = 35993988, upload-time = "2026-12-01T23:04:16.215Z" },
 ]
 
 [[package]]
