@@ -570,6 +570,20 @@ def test_disambiguate_sample_ids_collisions_get_hash_suffix():
     assert len(ids[0].split("@", 1)[1]) == 8
 
 
+def test_disambiguate_sample_ids_repeated_path():
+    """Repeated paths get numbered IDs that skip existing task names."""
+    task = _make_harbor_task_mock(name="shared", task_dir=Path("/cache/one"))
+    first, second = _disambiguate_sample_ids([task, task])
+    assert second == f"{first}#2"
+
+    other = _make_harbor_task_mock(name=second, task_dir=Path("/cache/two"))
+    assert _disambiguate_sample_ids([task, task, other]) == [
+        first,
+        f"{first}#3",
+        second,
+    ]
+
+
 async def test_load_harbor_tasks_inside_running_event_loop():
     """Sync API must bridge correctly when invoked from a running event loop.
 
