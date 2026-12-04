@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Generate static task functions from the Harbor registry.
 
-We discover every dataset by scraping ``hub.harborframework.com/datasets``
-for ``(org, name)`` slugs, then fetch metadata for each via
-``inspect_harbor._harbor.hub.resolve_hub_dataset``. The website is the only
-public enumeration source until Harbor exposes a listing API
-(see https://github.com/harbor-framework/harbor/issues/1580).
+We discover every dataset by paging through Harbor's public catalog API
+(``GET /v1/packages/versions?type=dataset``, the endpoint behind ``harbor``'s
+``PackageDatasetClient.list_datasets``) for the ``(org, name)`` slugs that
+have a ``latest`` version, then fetch metadata for each via
+``inspect_harbor._harbor.hub.resolve_hub_dataset``.
 
 Per-dataset overrides (categories, hand-mapped function names, paper /
 repo links) live in ``docs/overrides.yml``.
@@ -20,6 +20,7 @@ import sys
 import time
 from pathlib import Path
 from typing import Any, Callable, TypedDict
+from urllib.parse import urlencode
 
 import yaml
 from _http import curl_get
@@ -32,19 +33,25 @@ from _templates import (
 from inspect_harbor._harbor.hub import HubClient, resolve_hub_dataset
 
 REGISTRY_SITE_BASE = "https://hub.harborframework.com"
-REGISTRY_SITE_MAX_PAGES = 20
+# Harbor's public API (anonymous for public packages). Every request must
+# name a dated API version: the ``info.version`` of the OpenAPI schema bundled
+# in a ``harbor-framework-client`` release (ours is from 0.6.0). Harbor keeps
+# serving old versions, so bump it only if this one is retired or we need a
+# field a newer one adds.
+HUB_API_BASE = "https://api.harborframework.com/functions/v1/api"
+HUB_API_VERSION = "2026-12-03"
+HUB_API_PAGE_SIZE = 100  # the API's maximum
+# Bound on catalog pages (one row per dataset version; ~1,100 rows today),
+# so a cursor that never ends fails the run instead of hanging it.
+HUB_API_MAX_PAGES = 200
 # Concurrency cap on Supabase metadata fetches. ~190 packages × 600ms each
 # is ~2min sequential; with 10 in flight it's ~12s.
 PACKAGE_FETCH_CONCURRENCY = 10
-# Minimum slug count we expect from the scrape (pre-exclude). Below this we
-# refuse to proceed: the website likely changed its HTML, our regex stopped
-# matching, or the site is partially down. Without this guard a broken scrape
-# would silently orphan-drop every entry in overrides.yml.
+# Minimum slug count we expect from the catalog (pre-exclude). Below this we
+# refuse to proceed: the API likely changed shape or is serving a partial
+# listing. Without this guard a broken listing would silently orphan-drop
+# every entry in overrides.yml.
 MIN_EXPECTED_SLUGS = 50
-# Re-fetches of a listing page that adds no slugs while the hub's advertised
-# total hasn't been reached yet (a transiently empty page, not the end).
-SHORT_PAGE_RETRIES = 3
-SHORT_PAGE_RETRY_DELAY = 5
 # Hard cap on description length in the registry listing table; longer descs
 # are truncated with an ellipsis. Per-dataset .qmd pages keep the full text.
 LISTING_DESC_MAX = 100
@@ -57,7 +64,7 @@ EXCLUDE_FILE = Path(__file__).parent.parent / "docs" / "exclude.yml"
 # registry listing. Wiped and regenerated on every run; don't hand-edit.
 REGISTRY_PAGES_DIR = Path(__file__).parent.parent / "docs" / "registry"
 # Local-dev cache: speeds up Quarto preview reloads (otherwise every
-# reload would re-scrape + re-fetch metadata). Cleared by deleting the dir.
+# reload would re-list + re-fetch metadata). Cleared by deleting the dir.
 CACHE_DIR = Path(__file__).parent.parent / ".cache" / "harbor-registry"
 CACHE_TTL_SECONDS = 10 * 60  # 10 minutes
 
@@ -111,68 +118,60 @@ def _default_description(dataset_name: str) -> str:
     return f"{dataset_name} dataset from Harbor registry"
 
 
-def scrape_hub_slugs() -> set[tuple[str, str]]:
-    """Paginate ``hub.harborframework.com/datasets`` and return all (org, name) pairs."""
-    print(f"Scraping {REGISTRY_SITE_BASE}/datasets...")
-    pairs: set[tuple[str, str]] = set()
-    pages_scraped = 0
-    href_pattern = re.compile(r"/datasets/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)")
-    # The hub streams its payload as Next.js Flight chunks: a single dataset
-    # href can be split across a `</script><script>self.__next_f.push([N,"`
-    # boundary (e.g. `/datasets/scale-ai/hil-b"]) ... push([1,"ench`), which
-    # both fabricates a truncated slug (`hil-b`) and hides the real one
-    # (`hil-bench`). Strip the inter-chunk boilerplate to rejoin the string
-    # before matching.
-    chunk_boundary = re.compile(r'"\]\)</script><script>self\.__next_f\.push\(\[\d+,"')
-    # Every page renders the hub's total (`"350 datasets"`). The hub sometimes
-    # serves a mid-listing page with no datasets, which we used to read as the
-    # end of the listing (2026-10-13: stopped at 300 slugs after 348 the night
-    # before, dropping live datasets).
-    total_pattern = re.compile(r'\\?"(\d+) datasets?\\?"')
-    advertised: int | None = None
+def list_hub_slugs() -> set[tuple[str, str]]:
+    """Page through Harbor's dataset catalog and return all (org, name) pairs.
 
-    for page in range(1, REGISTRY_SITE_MAX_PAGES + 1):
-        url = f"{REGISTRY_SITE_BASE}/datasets?page={page}"
-        body = _cached(
-            f"hub-page-{page}.html",
-            lambda url=url: curl_get(url, max_time=60),
-        ).decode()
-        attempts = 0
-        while True:
-            if match := total_pattern.search(body):
-                advertised = int(match.group(1))
-            new_pairs = set(href_pattern.findall(chunk_boundary.sub("", body)))
-            short = advertised is not None and len(pairs) < advertised
-            if new_pairs - pairs or not short or attempts >= SHORT_PAGE_RETRIES:
-                break
-            attempts += 1
-            print(
-                f"  page {page} has no new slugs but only {len(pairs)} of "
-                f"{advertised} seen; retrying ({attempts}/{SHORT_PAGE_RETRIES})",
-                file=sys.stderr,
-            )
-            time.sleep(SHORT_PAGE_RETRY_DELAY)
-            body = curl_get(url, max_time=60).decode()
-            (CACHE_DIR / f"hub-page-{page}.html").write_text(body)
-        pages_scraped = page
-        if not new_pairs - pairs:
-            break
-        pairs |= new_pairs
+    The catalog has one row per published dataset version. We keep the row
+    tagged ``latest``: that is the version every generated task resolves, so
+    a dataset without one could not be generated.
 
-    print(f"  {len(pairs)} unique slugs across {pages_scraped} page(s)")
+    Raises:
+        RuntimeError: if the catalog does not end within ``HUB_API_MAX_PAGES``
+            pages, or lists fewer than ``MIN_EXPECTED_SLUGS`` datasets.
+    """
+    print(f"Listing datasets from {HUB_API_BASE}...")
+    pairs = {
+        (org, name)
+        for org, name in json.loads(_cached("hub-slugs.json", _fetch_hub_slugs))
+    }
+    print(f"  {len(pairs)} unique slugs")
     if len(pairs) < MIN_EXPECTED_SLUGS:
         raise RuntimeError(
-            f"Scrape returned only {len(pairs)} slug(s) (expected ≥ "
-            f"{MIN_EXPECTED_SLUGS}). The website likely changed shape or is "
-            "down; refusing to proceed (would orphan-drop every override)."
-        )
-    if advertised is not None and len(pairs) < advertised:
-        raise RuntimeError(
-            f"Scrape returned {len(pairs)} slug(s) but the hub lists "
-            f"{advertised}. A listing page came back short; refusing to "
-            "proceed (would orphan-drop live datasets)."
+            f"Catalog returned only {len(pairs)} slug(s) (expected ≥ "
+            f"{MIN_EXPECTED_SLUGS}). The API likely changed shape; refusing "
+            "to proceed (would orphan-drop every override)."
         )
     return pairs
+
+
+def _fetch_hub_slugs() -> bytes:
+    """Fetch every catalog page; return the slugs as JSON ``[[org, name], …]``."""
+    pairs: set[tuple[str, str]] = set()
+    cursor: str | None = None
+    for _ in range(HUB_API_MAX_PAGES):
+        query = {"type": "dataset", "page_size": str(HUB_API_PAGE_SIZE)}
+        if cursor is not None:
+            query["cursor"] = cursor
+        page = json.loads(
+            curl_get(
+                f"{HUB_API_BASE}/v1/packages/versions?{urlencode(query)}",
+                max_time=60,
+                headers={"Harbor-API-Version": HUB_API_VERSION},
+            )
+        )
+        pairs |= {
+            (item["organization_name"], item["name"])
+            for item in page["items"]
+            if "latest" in item["tags"]
+        }
+        cursor = page.get("next_cursor")
+        if cursor is None:
+            return json.dumps(sorted(pairs)).encode()
+    raise RuntimeError(
+        f"Catalog did not end within {HUB_API_MAX_PAGES} pages of "
+        f"{HUB_API_PAGE_SIZE}; refusing to proceed with a partial listing "
+        "(would orphan-drop live datasets)."
+    )
 
 
 def load_exclude_patterns() -> list[str]:
@@ -218,7 +217,7 @@ def filter_excluded(
 
 
 def fetch_package_datasets(slugs: set[tuple[str, str]]) -> list[FetchedDataset]:
-    """Fetch metadata for every scraped slug from the Harbor hub.
+    """Fetch metadata for every listed slug from the Harbor hub.
 
     Per-slug responses are cached under
     ``.cache/harbor-registry/pkg-<org>__<name>.json`` to keep Quarto
@@ -485,7 +484,7 @@ def resolve_categories(
       ``categories: []`` stub. ``validate_overrides.py`` blocks merging
       until a human fills it in.
     * **Orphan** entries (override key, no longer-registered slug) are
-      dropped (e.g. dataset removed from the website, or newly added to
+      dropped (e.g. dataset removed from the hub, or newly added to
       ``docs/exclude.yml``).
 
     The file is rewritten only if anything changed.
@@ -674,8 +673,8 @@ def main():
     print("Harbor Registry Task Generator")
     print("=" * 50)
 
-    # Discover datasets via website scrape, then fetch metadata for each.
-    slugs = scrape_hub_slugs()
+    # Discover datasets via the catalog API, then fetch metadata for each.
+    slugs = list_hub_slugs()
     slugs = filter_excluded(slugs, load_exclude_patterns())
     fetched = fetch_package_datasets(slugs)
 

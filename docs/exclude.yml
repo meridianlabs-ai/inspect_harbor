@@ -1,5 +1,5 @@
 # Hand-maintained list of fnmatch globs against `org/name` slugs.
-# Slugs matching any pattern here are dropped during scraping.
+# Slugs matching any pattern here are dropped from the catalog listing.
 
 - bauerjustin/*
 - cookbook/test
