@@ -2,6 +2,9 @@
 
 import json
 import logging
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, Mock, patch
@@ -21,15 +24,16 @@ from inspect_harbor._harbor.scorer import (
     RewardFileNotFoundError,
     VerifierOutputParseError,
     _parse_reward_file,
+    _run_command,
     harbor_scorer,
 )
 
 REWARD_TXT = "/logs/verifier/reward.txt"
 REWARD_JSON = "/logs/verifier/reward.json"
 CHMOD_TEST = ["chmod", "+x", "/tests/test.sh"]
-_RUN_BODY = (
-    "if [ -x /tests/test.sh ]; then /tests/test.sh; else bash /tests/test.sh; fi"
-)
+_RUN_BODY = _run_command("/tests/test.sh")
+# Only bash runs this line; dash stops at ``[[``.
+_BASH_ONLY = '[[ -n "$BASH_VERSION" ]] && echo bash'
 # Without a [verifier].user the chmod rides in the same exec as the run.
 RUN_TEST = ["sh", "-c", f"chmod +x /tests/test.sh 2>/dev/null; {_RUN_BODY}"]
 # With one, the chmod is a separate root exec (CHMOD_TEST) like Harbor's.
@@ -1505,6 +1509,47 @@ async def test_harbor_scorer_passes_verifier_user(
             await scorer(mock_state, mock_target)
 
     assert test_exec_kwargs.get("user") == expected_user_kwarg
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or shutil.which("bash") is None,
+    reason="runs the command with a real sh and bash",
+)
+@pytest.mark.parametrize(
+    "lines,executable,expected",
+    [
+        pytest.param(
+            [f"#!{sys.executable}", 'print("the shebang chose")'],
+            True,
+            "the shebang chose",
+            id="shebang",
+        ),
+        pytest.param(
+            ["# a comment", "#!/bin/bash", _BASH_ONLY],
+            True,
+            "bash",
+            id="shebang-not-on-first-line",
+        ),
+        pytest.param([_BASH_ONLY], True, "bash", id="no-shebang"),
+        pytest.param(["#!/bin/sh", _BASH_ONLY], False, "bash", id="not-executable"),
+    ],
+)
+def test_run_command_picks_the_interpreter_harbor_would(
+    tmp_path: Path, lines: list[str], executable: bool, expected: str
+) -> None:
+    """A script the kernel cannot exec runs under bash, as it does under Harbor."""
+    script = tmp_path / "test.sh"
+    script.write_text("\n".join(lines) + "\n")
+    script.chmod(0o755 if executable else 0o644)
+
+    result = subprocess.run(
+        ["sh", "-c", _run_command(str(script))],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.stdout.strip() == expected, result.stderr
 
 
 @pytest.mark.parametrize(
