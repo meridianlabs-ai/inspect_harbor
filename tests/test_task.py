@@ -430,6 +430,14 @@ def test_load_registry_with_overwrite_cache():
             {"task_git_url": "https://github.com/org/repo"},
             "Task configuration with task_git_url requires path parameter",
         ),
+        pytest.param(
+            {
+                "path": Path(__file__).parent / "fixtures" / "simple_task",
+                "task_git_commit_id": "abc123",
+            },
+            "task_git_commit_id requires task_git_url",
+            id="commit-without-url",
+        ),
         (
             {},
             "Must specify either path, task parameters, dataset parameters, or package parameters",

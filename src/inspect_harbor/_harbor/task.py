@@ -195,6 +195,8 @@ def load_harbor_tasks(
             "Cannot specify dataset_task_names, dataset_exclude_task_names, or "
             "n_tasks without also specifying path, dataset_name_version, or package_name"
         )
+    if task_git_commit_id is not None and not task_git_url:
+        raise ValueError("task_git_commit_id requires task_git_url")
 
     if path is not None:
         if task_git_url:
