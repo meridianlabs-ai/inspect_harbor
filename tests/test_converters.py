@@ -1583,6 +1583,20 @@ def test_expand_compose_vars_resolves_host_ref_in_yaml(
     assert result == "env: sk-resolved"
 
 
+@pytest.mark.parametrize(
+    "host_value,task_env", [("", {}), ("host-image", {"EMPTY": ""})]
+)
+def test_expand_compose_vars_empty_value(
+    monkeypatch: pytest.MonkeyPatch, host_value: str, task_env: dict[str, str]
+) -> None:
+    """An empty host or task value uses the default only when one is supplied."""
+    monkeypatch.setenv("EMPTY", host_value)
+    task = _make_expand_task(task_env)
+
+    result = _expand_compose_vars("${EMPTY:-fallback}|${EMPTY}", task, 1.0, 2048)
+    assert result == "fallback|"
+
+
 def test_expand_compose_vars_resolves_host_ref_via_task_env(
     monkeypatch: pytest.MonkeyPatch,
 ):
