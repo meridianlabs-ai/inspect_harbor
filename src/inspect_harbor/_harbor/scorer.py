@@ -119,9 +119,10 @@ def harbor_scorer(
         # the task sets [verifier].user, because on some Inspect sandbox
         # providers a user switch needs sudo or su in the image, and a task
         # without a verifier user never needed either. A script that still is
-        # not executable runs under bash, as it always did here.
+        # not executable runs under bash, as it always did here, and so does
+        # one the kernel cannot exec (see ``_run_command``).
         script = shlex.quote(container_test_path)
-        run = f"if [ -x {script} ]; then {script}; else bash {script}; fi"
+        run = _run_command(container_test_path)
         if verifier_user is None:
             command = f"chmod +x {script} 2>/dev/null; {run}"
         else:
@@ -153,6 +154,32 @@ def harbor_scorer(
         return score_result
 
     return score
+
+
+def _run_command(container_test_path: str) -> str:
+    """Build the shell command that runs a task's test script.
+
+    The script is exec'd directly when its first line is a shebang, so the
+    shebang picks the interpreter. The kernel cannot exec a script without
+    one, and the shell that called it then runs the file itself. Under Harbor
+    that shell is bash (its environments wrap a command in ``bash -c``); here
+    it is ``sh``, which is dash on Debian and Ubuntu images. Such a script is
+    handed to bash as a command, which does what Harbor's shell does: bash
+    runs a script and execs a binary. A script that is not executable runs
+    under bash too.
+
+    Args:
+        container_test_path: Path of the test script in the sandbox.
+
+    Returns:
+        A command line for ``sh -c``.
+    """
+    script = shlex.quote(container_test_path)
+    return (
+        f"if [ -x {script} ]; then IFS= read -r first < {script}; "
+        f"case \"$first\" in '#!'*) {script} ;; *) bash -c '\"$0\"' {script} ;; esac; "
+        f"else bash {script}; fi"
+    )
 
 
 async def _run_verifier_collect(harbor_config: dict[str, Any]) -> None:
