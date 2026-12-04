@@ -89,20 +89,3 @@ async def cleanup_sandbox_directories(*paths: str) -> None:
             await sandbox().exec(["rm", "-rf", path])
         except (RuntimeError, OSError, TimeoutError) as e:
             logger.warning(f"Failed to cleanup sandbox directory {path}: {e}")
-
-
-async def cleanup_sandbox_env_vars(env_var_keys: list[str]) -> None:
-    """Unsets the specified environment variables from the sandbox.
-
-    Errors are logged but not raised to ensure cleanup continues even if some operations fail.
-
-    Args:
-        env_var_keys: List of environment variable names to unset (e.g., ["API_KEY", "SECRET"]).
-    """
-    for var_key in env_var_keys:
-        try:
-            await sandbox().exec(["unset", var_key])
-        except (RuntimeError, OSError, TimeoutError) as e:
-            logger.warning(
-                f"Failed to cleanup sandbox environment variable {var_key}: {e}"
-            )

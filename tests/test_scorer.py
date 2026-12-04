@@ -11,7 +11,6 @@ from inspect_ai.scorer import Target
 from inspect_ai.solver import TaskState
 from inspect_harbor._harbor.sandbox_utils import (
     cleanup_sandbox_directories,
-    cleanup_sandbox_env_vars,
     copy_directory_to_sandbox,
     resolve_env_vars,
 )
@@ -500,8 +499,9 @@ async def test_harbor_scorer_calls_cleanup_after_scoring(tmp_path: Path):
             # Verify cleanup was called AFTER scoring. Sequence:
             # mkdir /logs/agent, mkdir /logs/verifier, mkdir /logs/artifacts,
             # run test.sh (chmod + direct exec),
-            # rm /tests, rm /logs/verifier, rm /logs/artifacts, then unset each
-            # default env var (currently just TEST_DIR).
+            # rm /tests, rm /logs/verifier, rm /logs/artifacts, and nothing
+            # after that: the env (here the default TEST_DIR) was passed to the
+            # exec that ran the script, so there is nothing to unset.
             assert exec_calls[0] == ["mkdir", "-p", "/logs/agent"]
             assert exec_calls[1] == ["mkdir", "-p", "/logs/verifier"]
             assert exec_calls[2] == [
@@ -513,7 +513,7 @@ async def test_harbor_scorer_calls_cleanup_after_scoring(tmp_path: Path):
             assert exec_calls[4] == ["rm", "-rf", "/tests"]
             assert exec_calls[5] == ["rm", "-rf", "/logs/verifier"]
             assert exec_calls[6] == ["rm", "-rf", "/logs/artifacts"]
-            assert ["unset", "TEST_DIR"] in exec_calls[7:]
+            assert exec_calls[7:] == []
 
 
 @pytest.mark.asyncio
@@ -852,86 +852,10 @@ async def test_harbor_scorer_empty_verifier_env(tmp_path: Path):
 
 
 @pytest.mark.asyncio
-async def test_cleanup_sandbox_env_vars():
-    """Test cleanup_sandbox_env_vars unsets specified environment variables."""
-    mock_sandbox = Mock()
-    mock_exec_result = Mock()
-    mock_exec_result.success = True
-    mock_sandbox.exec = AsyncMock(return_value=mock_exec_result)
-
-    with patch(
-        "inspect_harbor._harbor.sandbox_utils.sandbox", return_value=mock_sandbox
-    ):
-        await cleanup_sandbox_env_vars(["API_KEY", "SECRET_TOKEN", "MODEL_NAME"])
-
-        # Should call unset for each environment variable
-        assert mock_sandbox.exec.call_count == 3
-        calls = mock_sandbox.exec.call_args_list
-
-        # Check each unset call
-        assert calls[0][0][0] == ["unset", "API_KEY"]
-        assert calls[1][0][0] == ["unset", "SECRET_TOKEN"]
-        assert calls[2][0][0] == ["unset", "MODEL_NAME"]
-
-
-@pytest.mark.asyncio
-async def test_cleanup_sandbox_env_vars_handles_errors():
-    """Test cleanup_sandbox_env_vars handles errors gracefully without raising exceptions."""
-    mock_sandbox = Mock()
-    # Simulate exec failures
-    mock_sandbox.exec = AsyncMock(side_effect=RuntimeError("Sandbox exec failed"))
-
-    with patch(
-        "inspect_harbor._harbor.sandbox_utils.sandbox", return_value=mock_sandbox
-    ):
-        # Should not raise exception
-        await cleanup_sandbox_env_vars(["VAR1", "VAR2"])
-
-        # Should still attempt both cleanups despite errors
-        assert mock_sandbox.exec.call_count == 2
-
-
-@pytest.mark.asyncio
-async def test_cleanup_sandbox_env_vars_partial_failure():
-    """Test cleanup_sandbox_env_vars continues even if first unset fails."""
-    mock_sandbox = Mock()
-    # First call fails, second succeeds
-    mock_exec_success = Mock()
-    mock_exec_success.success = True
-    mock_sandbox.exec = AsyncMock(
-        side_effect=[OSError("Variable not found"), mock_exec_success]
-    )
-
-    with patch(
-        "inspect_harbor._harbor.sandbox_utils.sandbox", return_value=mock_sandbox
-    ):
-        # Should not raise exception
-        await cleanup_sandbox_env_vars(["VAR1", "VAR2"])
-
-        # Should attempt both cleanups
-        assert mock_sandbox.exec.call_count == 2
-
-
-@pytest.mark.asyncio
-async def test_cleanup_sandbox_env_vars_empty_list():
-    """Test cleanup_sandbox_env_vars handles empty list gracefully."""
-    mock_sandbox = Mock()
-    mock_sandbox.exec = AsyncMock()
-
-    with patch(
-        "inspect_harbor._harbor.sandbox_utils.sandbox", return_value=mock_sandbox
-    ):
-        await cleanup_sandbox_env_vars([])
-
-        # Should not call exec for empty list
-        assert mock_sandbox.exec.call_count == 0
-
-
-@pytest.mark.asyncio
-async def test_harbor_scorer_cleans_up_env_vars_after_scoring(
+async def test_harbor_scorer_execs_nothing_to_unset_verifier_env(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    """Test that harbor_scorer cleans up environment variables after scoring."""
+    """Test that harbor_scorer runs no command to unset the verifier env."""
     # Set up test environment variable
     monkeypatch.setenv("TEST_CLEANUP_KEY", "sk-test-cleanup-456")
 
@@ -959,7 +883,7 @@ async def test_harbor_scorer_cleans_up_env_vars_after_scoring(
     mock_sandbox = Mock()
     mock_sandbox.write_file = AsyncMock()
 
-    # Track exec calls to verify env cleanup was called
+    # Track exec calls to verify nothing follows the directory cleanup
     exec_calls: list[list[str]] = []
 
     async def track_exec(cmd: list[str], **_kwargs: object) -> Mock:
@@ -987,9 +911,10 @@ async def test_harbor_scorer_cleans_up_env_vars_after_scoring(
 
             # Verify cleanup was called AFTER scoring. Expected sequence:
             # mkdir /logs/agent, mkdir /logs/verifier, mkdir /logs/artifacts,
-            # bash test.sh, rm /tests, rm /logs/verifier, rm /logs/artifacts,
-            # then unset for each
-            # env var (TEST_DIR default + the two user-supplied).
+            # run test.sh, rm /tests, rm /logs/verifier, rm /logs/artifacts.
+            # No exec follows for the env vars (TEST_DIR default + the two
+            # user-supplied): ``unset`` is a shell builtin, not a program, and
+            # the vars only ever lived in the exec that ran the script.
             assert exec_calls[0] == ["mkdir", "-p", "/logs/agent"]
             assert exec_calls[1] == ["mkdir", "-p", "/logs/verifier"]
             assert exec_calls[2] == [
@@ -1001,10 +926,7 @@ async def test_harbor_scorer_cleans_up_env_vars_after_scoring(
             assert exec_calls[4] == ["rm", "-rf", "/tests"]
             assert exec_calls[5] == ["rm", "-rf", "/logs/verifier"]
             assert exec_calls[6] == ["rm", "-rf", "/logs/artifacts"]
-            # Check cleanup was called for all env vars (user + defaults).
-            env_cleanup_calls = exec_calls[7:]
-            assert ["unset", "OPENAI_API_KEY"] in env_cleanup_calls
-            assert ["unset", "MODEL_NAME"] in env_cleanup_calls
+            assert exec_calls[7:] == []
 
 
 @pytest.mark.asyncio
