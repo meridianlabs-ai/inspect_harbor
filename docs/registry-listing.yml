@@ -2,8 +2,8 @@
 #
 # Feeds the Quarto listing on docs/registry.qmd.
 #
-# Source of truth: scrape of hub.harborframework.com/datasets +
-#   PackageDatasetClient.get_dataset_metadata for each slug.
+# Source of truth: Harbor's dataset catalog API + hub metadata for
+#   each slug.
 # Categories: docs/overrides.yml (hand-maintained; see file header).
 
 - title: Enterprise-Bench/l1-l2-bench

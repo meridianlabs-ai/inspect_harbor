@@ -1,7 +1,10 @@
 """Tests for the Harbor registry task generator script."""
 
+import json
 import sys
+from collections.abc import Callable
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -10,7 +13,7 @@ scripts_dir = Path(__file__).parent.parent / "scripts"
 sys.path.insert(0, str(scripts_dir))
 
 from generate_tasks import (  # noqa: E402
-    SHORT_PAGE_RETRIES,
+    HUB_API_VERSION,
     Dataset,
     FetchedDataset,
     _build_table_rows,
@@ -19,8 +22,8 @@ from generate_tasks import (  # noqa: E402
     decorate_datasets,
     generate_registry_pages,
     generate_tasks_content,
+    list_hub_slugs,
     resolve_categories,
-    scrape_hub_slugs,
 )
 
 
@@ -505,35 +508,75 @@ def test_generate_registry_pages_deletes_orphans(
     assert unrelated.exists()
 
 
-def _hub_page(slugs: list[str], total: int) -> bytes:
-    links = "".join(f'<a href="/datasets/{s}">' for s in slugs)
-    return f'{links}{{\\"children\\":\\"{total} datasets\\"}}'.encode()
+def _catalog_api(
+    pages: dict[str | None, tuple[list[str], str | None]],
+) -> Callable[..., bytes]:
+    """Fake ``curl_get`` serving catalog pages keyed by the cursor requested.
+
+    A slug suffixed ``@old`` is served as a version without the ``latest`` tag.
+    """
+
+    def fake_curl_get(url: str, *, headers: dict[str, str], **_: object) -> bytes:
+        assert headers == {"Harbor-API-Version": HUB_API_VERSION}
+        query = parse_qs(urlsplit(url).query)
+        assert query["type"] == ["dataset"]
+        slugs, next_cursor = pages[query.get("cursor", [None])[0]]
+        items = [
+            {
+                "organization_name": slug.split("/")[0],
+                "name": slug.split("/")[1].removesuffix("@old"),
+                "tags": [] if slug.endswith("@old") else ["latest"],
+            }
+            for slug in slugs
+        ]
+        return json.dumps({"items": items, "next_cursor": next_cursor}).encode()
+
+    return fake_curl_get
 
 
-@pytest.mark.parametrize("empty_fetches", [1, 99])
-def test_scrape_hub_slugs_retries_short_page_and_checks_advertised_total(
-    empty_fetches: int,
+def test_list_hub_slugs_follows_cursors_and_keeps_latest_tagged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every page is read; only datasets with a ``latest`` version are kept."""
+    pages: dict[str | None, tuple[list[str], str | None]] = {
+        None: (["a/one", "a/one@old", "a/two"], "c+/1="),
+        "c+/1=": (["b/three", "a/two@old", "d/untagged@old"], "c2"),
+        "c2": (["c/four"], None),
+    }
+    monkeypatch.setattr("generate_tasks.curl_get", _catalog_api(pages))
+    monkeypatch.setattr("generate_tasks.CACHE_DIR", tmp_path)
+    monkeypatch.setattr("generate_tasks.MIN_EXPECTED_SLUGS", 1)
+
+    assert list_hub_slugs() == {
+        ("a", "one"),
+        ("a", "two"),
+        ("b", "three"),
+        ("c", "four"),
+    }
+
+
+@pytest.mark.parametrize(
+    ("pages", "error"),
+    [
+        pytest.param({None: (["a/one"], None)}, "only 1 slug", id="too-few-slugs"),
+        pytest.param(
+            {None: (["a/one"], "c1"), "c1": (["a/two"], "c1")},
+            "did not end",
+            id="cursor-never-ends",
+        ),
+    ],
+)
+def test_list_hub_slugs_refuses_an_implausible_listing(
+    pages: dict[str | None, tuple[list[str], str | None]],
+    error: str,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A mid-listing empty page is re-fetched; a scrape short of the total fails."""
-    pages = {1: ["a/one", "a/two"], 2: ["b/three", "b/four"], 3: ["c/five"]}
-    fetches: dict[int, int] = {}
-
-    def fake_curl_get(url: str, **_: object) -> bytes:
-        page = int(url.rsplit("=", 1)[1])
-        fetches[page] = fetches.get(page, 0) + 1
-        if page == 2 and fetches[page] <= empty_fetches:
-            return _hub_page([], 5)
-        return _hub_page(pages.get(page, []), 5)
-
-    monkeypatch.setattr("generate_tasks.curl_get", fake_curl_get)
+    """A listing that is too small or never terminates aborts the run."""
+    monkeypatch.setattr("generate_tasks.curl_get", _catalog_api(pages))
     monkeypatch.setattr("generate_tasks.CACHE_DIR", tmp_path)
-    monkeypatch.setattr("generate_tasks.MIN_EXPECTED_SLUGS", 1)
-    monkeypatch.setattr("generate_tasks.SHORT_PAGE_RETRY_DELAY", 0)
+    monkeypatch.setattr("generate_tasks.MIN_EXPECTED_SLUGS", 2)
+    monkeypatch.setattr("generate_tasks.HUB_API_MAX_PAGES", 3)
 
-    if empty_fetches > SHORT_PAGE_RETRIES:
-        with pytest.raises(RuntimeError, match="hub lists 5"):
-            scrape_hub_slugs()
-    else:
-        assert len(scrape_hub_slugs()) == 5
+    with pytest.raises(RuntimeError, match=error):
+        list_hub_slugs()

@@ -5,7 +5,7 @@ description: Triage the nightly auto-update PR for the Harbor registry — fill 
 
 # Nightly PR triage
 
-A scheduled GitHub Action (`.github/workflows/update-registry.yml`) runs every night, scrapes `hub.harborframework.com/datasets`, regenerates `src/inspect_harbor/_tasks.py` and `docs/registry-listing.yml`, and opens a PR titled `fix: update Harbor registry tasks` on the `update-harbor-tasks` branch. When new datasets appeared upstream, the bot auto-stubs them in `docs/overrides.yml` with `categories: []`. Someone then needs to fill in real values before merge — `scripts/validate_overrides.py` runs in CI and blocks the merge on empty stubs.
+A scheduled GitHub Action (`.github/workflows/update-registry.yml`) runs every night, lists every dataset from Harbor's catalog API, regenerates `src/inspect_harbor/_tasks.py` and `docs/registry-listing.yml`, and opens a PR titled `fix: update Harbor registry tasks` on the `update-harbor-tasks` branch. When new datasets appeared upstream, the bot auto-stubs them in `docs/overrides.yml` with `categories: []`. Someone then needs to fill in real values before merge — `scripts/validate_overrides.py` runs in CI and blocks the merge on empty stubs.
 
 > Steps 1–7 are the triage; the **merge is always human**.
 
@@ -45,7 +45,7 @@ org/name:
 
 Not every auto-stubbed slug is a real benchmark worth listing. Before researching, decide for each stub whether it should be **kept** (→ research + fill, the common case), **excluded** (junk), or **deduped** (a copy of one we already list). Excluded/deduped slugs go in `docs/exclude.yml` instead of getting `categories` filled in.
 
-> The live scrape in step 6 (`validate_overrides.py`) often surfaces *more* new slugs than the PR description lists — datasets land on the hub after the nightly bot ran. Triage those the same way. Run validate early to see the full set.
+> The live listing in step 6 (`validate_overrides.py`) often surfaces *more* new slugs than the PR description lists — datasets land on the hub after the nightly bot ran. Triage those the same way. Run validate early to see the full set.
 
 **Exclude experimental / personal junk.** People push half-finished or personal tasks to the hub that aren't published benchmarks. Tells:
 - Slug looks like a working file, not a release: `task1_v3_1_...`, `..._train_patched` / `..._eval_patched`, version/scratch suffixes (`-v1`, `-rolling`).
@@ -171,13 +171,15 @@ The user merges the PR. The release workflow publishes the docs site at https://
 
 ## Gotchas
 
-### The scraper regex breaks when Harbor changes hub HTML
+### The catalog listing fails
 
-Symptom: `scripts/generate_tasks.py` errors with `Scrape returned only 0 slug(s) (expected ≥ 50)`. Min-slug guard is doing its job — it'd otherwise orphan-drop every override.
+Datasets are enumerated from Harbor's public API (`list_hub_slugs()` in `scripts/generate_tasks.py`: `GET /v1/packages/versions?type=dataset`, anonymous, cursor-paginated), not from the hub website.
 
-Cause: Harbor changes the hub's HTML format (e.g. moves from SSR `href="/datasets/..."` attrs to client-state JSON `\"href\":\"/datasets/...\"`).
+Symptom: `scripts/generate_tasks.py` or `scripts/validate_overrides.py` errors with `curl failed … /v1/packages/versions`, or `Catalog returned only N slug(s) (expected ≥ 50)`. The min-slug guard is doing its job — it'd otherwise orphan-drop every override.
 
-Fix: loosen the regex in `scrape_hub_slugs()` to match any `/datasets/<org>/<name>` occurrence, dropping the `href=` quote requirement. The character class `[A-Za-z0-9_.-]+` (no `/`) makes the match stop at the right boundary regardless of surrounding syntax.
+Cause: the API is down, or Harbor retired the dated version we send in the `Harbor-API-Version` header (a 400 `Unsupported Harbor-API-Version`), or changed the response shape.
+
+Fix: the error message includes the API's response body. For a retired version, set `HUB_API_VERSION` to the `info.version` of the OpenAPI schema bundled in a current `harbor-framework-client` wheel (`harbor_client/_openapi.json.gz`), update the release named in the comment above it, and check the `/v1/packages/versions` response there still has `items[].organization_name`, `items[].name`, `items[].tags` and `next_cursor`.
 
 ### `_tasks.py` docstring whitespace churn
 
@@ -191,8 +193,8 @@ Regenerating sometimes produces a `_tasks.py` diff where continuation lines lose
 
 - `docs/overrides.yml` — the hand-maintained metadata, keyed by `org/name` slug. Header has full field documentation.
 - `docs/registry-listing.yml` — auto-generated machine-readable listing. Has `desc` (full) and `desc_trunc` (table-friendly).
-- `scripts/generate_tasks.py` — scrape + decorate + emit. Run after edits.
+- `scripts/generate_tasks.py` — list + decorate + emit. Run after edits.
 - `scripts/validate_overrides.py` — CI gate. Run before push.
 - `scripts/_templates.py` — generated-file templates. Don't edit per-PR.
-- `docs/exclude.yml` — slug patterns to skip during scraping (e.g. `openthoughts/*`).
+- `docs/exclude.yml` — slug patterns to drop from the catalog listing (e.g. `openthoughts/*`).
 - `.github/workflows/update-registry.yml` — the cron job that opens these PRs.

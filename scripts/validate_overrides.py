@@ -41,8 +41,8 @@ from typing import Any
 import yaml
 from generate_tasks import (
     filter_excluded,
+    list_hub_slugs,
     load_exclude_patterns,
-    scrape_hub_slugs,
 )
 
 OVERRIDES_FILE = Path(__file__).parent.parent / "docs" / "overrides.yml"
@@ -75,12 +75,12 @@ CATEGORY_VOCAB: set[str] = {
 def fetch_registered_slugs() -> set[str]:
     """Return the canonical ``{org/name}`` slug set the registry would emit.
 
-    Uses the same scrape + exclude pipeline as ``generate_tasks.py`` — what
+    Uses the same list + exclude pipeline as ``generate_tasks.py`` — what
     you get back is exactly the dataset set that ends up in
     ``src/inspect_harbor/_tasks.py``. Skips the per-package metadata fetch
     (we only need slug identity, not version/samples), so it's quick.
     """
-    slugs = scrape_hub_slugs()
+    slugs = list_hub_slugs()
     slugs = filter_excluded(slugs, load_exclude_patterns())
     return {f"{org}/{name}" for org, name in slugs}
 
@@ -101,7 +101,7 @@ def main() -> None:
     overrides = load_overrides()
     print(f"  Parsed {len(overrides)} override entries")
 
-    print("Resolving registered slugs (scrape + exclude)...")
+    print("Resolving registered slugs (list + exclude)...")
     registered = fetch_registered_slugs()
     print(f"  Found {len(registered)} registered slug(s)")
 
