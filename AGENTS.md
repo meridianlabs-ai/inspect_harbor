@@ -7,6 +7,7 @@
 - Body lines starting with `<type>:` are parsed as extra changelog entries—don't begin description lines with a conventional-commit prefix unless that's intended
 - Never edit `CHANGELOG.md`, version numbers, or `.release-please-manifest.json`—Release Please owns them. The GitHub release page may be edited by hand after publication (Release Please does not rewrite it)
 - GitHub hard-wraps the squash commit body at 72 columns and Release Please keeps only the first paragraph of a `BREAKING CHANGE:` footer. Keep the footer to one sentence and each `<type>:` body line under 72 characters; put multi-bullet migration notes in the docs and paste them into the release page after publishing (see the 1.0.0 release)
+- **Tests run.** Before opening any PR, run the tests that cover your change. `make test` skips the opt-in suite in `tests/manual`; when it covers your change, run `uv run pytest tests/manual/test_all_registry_tasks.py` (needs network: builds every registry task against live Harbor) and the parity test (needs a separate venv with `harbor`; see "Parity is tested, not assumed" below). For scorer or converter changes, also do the oracle runs in "Never assume the Docker sandbox" below. The PR description must state that you ran them, name them, and give their results. A PR without that statement is not ready for review.
 - See [CONTRIBUTING.md](CONTRIBUTING.md) for full guidelines
 
 ## Harbor adapter (`src/inspect_harbor/_harbor/`)

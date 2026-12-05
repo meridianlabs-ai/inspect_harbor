@@ -34,6 +34,15 @@ make test     # Run tests
 make cov      # Run tests with coverage report
 ```
 
+`make test` leaves out the opt-in suite in `tests/manual`. Run its tests when they cover your change:
+
+- `uv run pytest tests/manual/test_all_registry_tasks.py` builds every registry task against live Harbor. It needs network access.
+- `tests/manual/test_harbor_parity.py` compares our task loader with the `harbor` package; run it after changing `models.py` or `task_dir.py`. It needs a separate venv with `harbor` installed (its docstring has the recipe) and skips in the project venv.
+
+For scorer or converter changes, also run a task with `--solver inspect_harbor/oracle` on Docker and on at least one remote sandbox provider, and show a 1.0 score.
+
+Every PR must state that you ran the tests that cover your change, name them, and give their results. A PR without that statement is not ready for review.
+
 Clean up cache and build artifacts:
 
 ```bash
