@@ -1,8 +1,7 @@
 """Tests for Build's permissions.
 
-An agent may land build and dependency configuration (pyproject.toml, uv.lock:
-the tier-2 opt-in, meridianlabs-ai/agents design/executed-paths-residual.md),
-and Build runs it on every same-repository pull request. So no Build job that
+Build runs every same-repository pull request's code, including its build and
+dependency configuration (pyproject.toml, uv.lock). So no Build job that
 checks out the branch may hold a write permission or leave the job token in
 .git/config, and the coverage writes run where nothing from the branch does.
 py-test computes main's coverage data read-only and hands the commit to the
