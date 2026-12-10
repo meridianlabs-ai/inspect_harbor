@@ -14,8 +14,17 @@ need no network:
     2. An entry uses a category not in the fixed vocabulary. Usually a typo
        or a new category that inspect_ai hasn't added to its CATEGORY_VOCAB.
 
-    3. An entry sets `function_name` to a value that isn't a valid Python
-       identifier — would crash the generator at decorate time.
+    3. An entry sets a `function_name` that fails the generator's name
+       rule (`generate_tasks.function_name_error`: lowercase ASCII starting
+       with a letter, not a keyword, builtin or package export). The
+       generator would stop at decorate time.
+
+    4. Two entries would get the same function name, counting both
+       `function_name` overrides and names derived from the slug. The
+       generator would stop on the collision.
+
+    5. An entry's key is not a valid slug (`generate_tasks.slug_error`).
+       The generator would stop on it.
 
 Non-fatal warnings (surfaced, but exit zero) reflect *upstream* drift rather
 than a problem with this PR, so they must not block unrelated PRs:
@@ -40,9 +49,13 @@ from typing import Any
 
 import yaml
 from generate_tasks import (
+    dataset_name_to_function_name,
+    derived_name_was_cleaned,
     filter_excluded,
+    function_name_error,
     list_hub_slugs,
     load_exclude_patterns,
+    slug_error,
 )
 
 OVERRIDES_FILE = Path(__file__).parent.parent / "docs" / "overrides.yml"
@@ -95,22 +108,17 @@ def load_overrides() -> dict[str, dict[str, Any]]:
     return {name: fields for name, fields in data.items() if isinstance(fields, dict)}
 
 
-def main() -> None:
-    """Validate docs/overrides.yml against the registry; exit non-zero on failure."""
-    print(f"Validating {OVERRIDES_FILE}...")
-    overrides = load_overrides()
-    print(f"  Parsed {len(overrides)} override entries")
+def override_errors(overrides: dict[str, dict[str, Any]]) -> list[str]:
+    """Return one message per hard failure in the committed overrides.
 
-    print("Resolving registered slugs (list + exclude)...")
-    registered = fetch_registered_slugs()
-    print(f"  Found {len(registered)} registered slug(s)")
-
-    missing_overrides = sorted(registered - overrides.keys())
-    orphan_overrides = sorted(overrides.keys() - registered)
-
+    Needs no network: every check reads only ``overrides``.
+    """
     empty_categories: list[str] = []
     invalid_categories: list[tuple[str, list[str]]] = []
-    invalid_func_names: list[tuple[str, str]] = []
+    invalid_func_names: list[tuple[str, object, str]] = []
+    invalid_slugs: list[tuple[str, str]] = []
+    uncurated_names: list[tuple[str, str]] = []
+    func_name_owners: dict[str, list[str]] = {}
 
     for name, fields in overrides.items():
         cats = fields.get("categories")
@@ -121,9 +129,32 @@ def main() -> None:
             if bad:
                 invalid_categories.append((name, bad))
 
+        slug_problem = slug_error(name)
+        if slug_problem is not None:
+            invalid_slugs.append((name, slug_problem))
+            continue
+
+        # The name the generator will give this entry: the override, else
+        # the derived name. Two entries sharing one would stop the nightly.
         fn = fields.get("function_name")
-        if fn is not None and (not isinstance(fn, str) or not fn.isidentifier()):
-            invalid_func_names.append((name, str(fn)))
+        if fn is None:
+            fn = dataset_name_to_function_name(name)
+            # A cleaned-up name (``ds_`` prefix and the like) would ship and
+            # then break users when someone later curates it, so require the
+            # curated name before the entry is listed.
+            if derived_name_was_cleaned(name):
+                uncurated_names.append((name, fn))
+        # Derived names get the same check: a reserved one (``harbor/scorer``
+        # -> ``harbor_scorer``) would otherwise pass here and stop the nightly.
+        error = function_name_error(fn)
+        if error is not None:
+            invalid_func_names.append((name, fn, error))
+            continue
+        func_name_owners.setdefault(fn, []).append(name)
+
+    duplicate_func_names = {
+        fn: names for fn, names in func_name_owners.items() if len(names) > 1
+    }
 
     errors: list[str] = []
 
@@ -150,12 +181,58 @@ def main() -> None:
         lines = [
             f"{len(invalid_func_names)} override entr(ies) have invalid "
             f"`function_name`:",
+            *(f"  - {name}: {fn!r} {error}" for name, fn, error in invalid_func_names),
+        ]
+        errors.append("\n".join(lines))
+
+    if invalid_slugs:
+        lines = [
+            f"{len(invalid_slugs)} override key(s) are not valid slugs:",
+            *(f"  - {name!r}: {problem}" for name, problem in invalid_slugs),
+        ]
+        errors.append("\n".join(lines))
+
+    if uncurated_names:
+        lines = [
+            f"{len(uncurated_names)} override entr(ies) need a curated "
+            "`function_name`:",
             *(
-                f"  - {name}: {fn!r} is not a valid Python identifier"
-                for name, fn in invalid_func_names
+                f"  - {name}: its derived name had to be cleaned up ({fn}); "
+                "add a function_name: override"
+                for name, fn in uncurated_names
             ),
         ]
         errors.append("\n".join(lines))
+
+    if duplicate_func_names:
+        lines = [
+            f"{len(duplicate_func_names)} function name(s) would be generated "
+            "for more than one entry (from `function_name:` or derived from "
+            "the slug):",
+            *(
+                f"  - {fn}: {', '.join(sorted(names))}"
+                for fn, names in sorted(duplicate_func_names.items())
+            ),
+        ]
+        errors.append("\n".join(lines))
+
+    return errors
+
+
+def main() -> None:
+    """Validate docs/overrides.yml against the registry; exit non-zero on failure."""
+    print(f"Validating {OVERRIDES_FILE}...")
+    overrides = load_overrides()
+    print(f"  Parsed {len(overrides)} override entries")
+
+    print("Resolving registered slugs (list + exclude)...")
+    registered = fetch_registered_slugs()
+    print(f"  Found {len(registered)} registered slug(s)")
+
+    missing_overrides = sorted(registered - overrides.keys())
+    orphan_overrides = sorted(overrides.keys() - registered)
+
+    errors = override_errors(overrides)
 
     if missing_overrides:
         print(

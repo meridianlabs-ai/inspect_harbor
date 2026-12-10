@@ -33,15 +33,39 @@ jobs:
         run: |
           # Write workflow-only artifacts under $RUNNER_TEMP so they never
           # enter the working tree and get committed by create-pull-request.
-          uv run --no-sync python scripts/generate_tasks.py 2> "$RUNNER_TEMP/gen-stderr.txt"
+          # Print stderr before failing: when the generator stops on purpose
+          # (too many skips, or a listed dataset fails a check), its reason
+          # is only in this file.
+          status=0
+          uv run --no-sync python scripts/generate_tasks.py 2> "$RUNNER_TEMP/gen-stderr.txt" || status=$?
           cat "$RUNNER_TEMP/gen-stderr.txt" >&2
+          if [ "$status" -ne 0 ]; then exit "$status"; fi
           # Extract auto-stubbed dataset names (if any) for the PR body.
           # The generator logs them one-per-line as "  - name" between the
           # "auto-stubbed:" header and the "Fill in" footer.
           awk '/auto-stubbed:$/{flag=1; next} /^  Fill in/{flag=0} flag && /^  - /{sub(/^  - /,""); print}' "$RUNNER_TEMP/gen-stderr.txt" > "$RUNNER_TEMP/stubbed.txt" || true
+          # Extract new datasets that failed a check and were left out, as
+          # "  - name: reason" lines between the "skipped:" header and the
+          # "Fix" footer.
+          awk '/skipped:$/{flag=1; next} /^  Fix /{flag=0} flag && /^  - /{sub(/^  - /,""); print}' "$RUNNER_TEMP/gen-stderr.txt" > "$RUNNER_TEMP/skipped.txt" || true
+          # Also surface them on the run itself: the PR body is only
+          # updated when generated files change.
+          if [ -s "$RUNNER_TEMP/skipped.txt" ]; then
+            sed 's/%/%25/g; s/^/::warning title=Skipped dataset::/' "$RUNNER_TEMP/skipped.txt"
+            {
+              echo "### Skipped datasets"
+              echo
+              echo '```'
+              cat "$RUNNER_TEMP/skipped.txt"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
           {
             echo "stubbed<<EOF"
             cat "$RUNNER_TEMP/stubbed.txt"
+            echo "EOF"
+            echo "skipped<<EOF"
+            cat "$RUNNER_TEMP/skipped.txt"
             echo "EOF"
           } >> "$GITHUB_OUTPUT"
 
@@ -80,6 +104,14 @@ jobs:
 
             ```
             ${{ steps.generate.outputs.stubbed || '(none — all datasets already had overrides)' }}
+            ```
+
+            ### Skipped datasets
+
+            These new datasets failed a name, slug or compile check and were left out of this PR. Exclude each in `docs/exclude.yml` or, for a name problem, add a `function_name:` override in `docs/overrides.yml`:
+
+            ```
+            ${{ steps.generate.outputs.skipped || '(none)' }}
             ```
 
             ### 📤 After merging: docs go live with the next release
