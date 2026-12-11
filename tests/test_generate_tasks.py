@@ -1,30 +1,39 @@
 """Tests for the Harbor registry task generator script."""
 
+import ast
 import json
+import subprocess
 import sys
 from collections.abc import Callable
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+import yaml
 
 # Add scripts directory to path to allow importing generate_tasks
 scripts_dir = Path(__file__).parent.parent / "scripts"
 sys.path.insert(0, str(scripts_dir))
 
+import generate_tasks  # noqa: E402
 from generate_tasks import (  # noqa: E402
     HUB_API_VERSION,
+    MAX_SKIPPED,
     Dataset,
     FetchedDataset,
     _build_table_rows,
     _clean_registry_description,
     dataset_name_to_function_name,
     decorate_datasets,
+    function_name_error,
     generate_registry_pages,
     generate_tasks_content,
     list_hub_slugs,
     resolve_categories,
 )
+
+REPO_ROOT = Path(__file__).parent.parent
+UPDATE_REGISTRY_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "update-registry.yml"
 
 
 @pytest.fixture
@@ -60,41 +69,96 @@ def mock_registry(
     mock_fetched: list[FetchedDataset],
 ) -> list[Dataset]:
     """Decorated registry with no overrides (auto-derived function names)."""
-    return decorate_datasets(mock_fetched, {})
+    registry, skipped = decorate_datasets(mock_fetched, {})
+    assert skipped == []
+    return registry
 
 
-def test_dataset_name_to_function_name_basic() -> None:
-    """Plain hyphenated names map to lowercase underscore identifiers."""
-    assert dataset_name_to_function_name("terminal-bench") == "terminal_bench"
-    assert dataset_name_to_function_name("hello-world") == "hello_world"
+def _fetched(
+    slug: str, description: str = "x", version: str = "sha256:x"
+) -> FetchedDataset:
+    return {"name": slug, "description": description, "samples": 1, "version": version}
 
 
-def test_dataset_name_to_function_name_with_slash() -> None:
-    """``org/name`` slugs lowercase the org and join with underscore."""
-    assert (
-        dataset_name_to_function_name("scale-ai/swe-atlas-qna")
-        == "scale_ai_swe_atlas_qna"
-    )
-    assert dataset_name_to_function_name("harbor/hello-world") == "harbor_hello_world"
+@pytest.mark.parametrize(
+    ("slug", "expected"),
+    [
+        # Existing names: the original mapping, which must never change.
+        ("terminal-bench/terminal-bench", "terminal_bench_terminal_bench"),
+        ("scale-ai/swe-atlas-qna", "scale_ai_swe_atlas_qna"),
+        ("LiteCoder/LiteCoder-rl", "litecoder_litecoder_rl"),
+        ("MichaelY310/devopsgym", "michaely310_devopsgym"),
+        (
+            "snorkel-ai/senior-swe-bench-v2026.06",
+            "snorkel_ai_senior_swe_bench_v2026_06",
+        ),
+        ("terminal-bench/terminal-bench-2-1", "terminal_bench_terminal_bench_2_1"),
+        ("foo--bar/x", "foo__bar_x"),
+        ("terminal-bench", "terminal_bench"),
+        # Names the original mapping left invalid.
+        ("21st/copy-bench", "ds_21st_copy_bench"),
+        ("acme/bench+v2 (beta)", "acme_bench_v2__beta_"),
+        ("café/bench", "caf__bench"),
+        ("tanweiping/个人", "tanweiping___"),
+        ("class", "class_"),
+    ],
+)
+def test_dataset_name_to_function_name(slug: str, expected: str) -> None:
+    """Valid names keep the original mapping; invalid ones are made valid."""
+    assert dataset_name_to_function_name(slug) == expected
+    if "/" in slug:
+        assert function_name_error(expected) is None
 
 
-def test_dataset_name_to_function_name_lowercases_mixed_case() -> None:
-    """Mixed-case orgs are lowercased to satisfy PEP 8 / CLI ergonomics."""
-    assert (
-        dataset_name_to_function_name("LiteCoder/LiteCoder-rl")
-        == "litecoder_litecoder_rl"
-    )
-    assert (
-        dataset_name_to_function_name("MichaelY310/devopsgym")
-        == "michaely310_devopsgym"
-    )
+@pytest.mark.parametrize(
+    ("name", "valid"),
+    [
+        ("copy_bench", True),
+        ("match", True),
+        ("21st", False),
+        ("_private", False),
+        ("café", False),
+        ("Bad", False),
+        ("not valid!", False),
+        ("class", False),
+        ("task", False),
+        ("oracle", False),
+        ("list", False),
+        ("ok\n", False),
+        (123, False),
+    ],
+)
+def test_function_name_error(name: object, valid: bool) -> None:
+    """Only lowercase ASCII names that shadow nothing are accepted."""
+    error = function_name_error(name)
+    assert (error is None) == valid, error
+
+
+def test_auto_function_names_match_committed_registry() -> None:
+    """Every committed task name is still derived the same way.
+
+    Generated names are public API: users call them by name, so a rule
+    change must not rename any published function.
+    """
+    listing = yaml.safe_load((REPO_ROOT / "docs" / "registry-listing.yml").read_text())
+    overrides = yaml.safe_load((REPO_ROOT / "docs" / "overrides.yml").read_text())
+    for entry in listing:
+        custom = (overrides.get(entry["title"]) or {}).get("function_name")
+        if custom is None:
+            assert (
+                dataset_name_to_function_name(entry["title"]) == entry["task_function"]
+            ), f"generated names are public API: {entry['title']} would be renamed"
+    for slug, fields in overrides.items():
+        custom = (fields or {}).get("function_name")
+        if custom is not None:
+            assert function_name_error(custom) is None, slug
 
 
 def test_generate_tasks_emits_one_function_per_dataset(
     mock_registry: list[Dataset],
 ) -> None:
     """One ``@task`` per dataset, named via the auto-derived identifier."""
-    content = generate_tasks_content(mock_registry)
+    content, _ = generate_tasks_content(mock_registry)
 
     assert "def dbt_labs_ade_bench(" in content
     assert "def harbor_hello_world(" in content
@@ -106,7 +170,7 @@ def test_generate_tasks_signature_uses_ref_default_latest(
     mock_registry: list[Dataset],
 ) -> None:
     """Every generated task takes ``ref: str = "latest"`` as its first parameter."""
-    content = generate_tasks_content(mock_registry)
+    content, _ = generate_tasks_content(mock_registry)
     assert 'ref: str = "latest"' in content
     # The legacy ``version`` parameter is gone.
     assert "version: str" not in content
@@ -116,7 +180,7 @@ def test_generate_tasks_body_forwards_package_name_and_ref(
     mock_registry: list[Dataset],
 ) -> None:
     """Function body forwards ``package_name`` + ``package_ref=ref`` to ``_harbor_base``."""
-    content = generate_tasks_content(mock_registry)
+    content, _ = generate_tasks_content(mock_registry)
     assert 'package_name="harbor/hello-world"' in content
     assert "package_ref=ref" in content
 
@@ -125,7 +189,7 @@ def test_generate_tasks_docstring_shows_slug_and_latest_digest(
     mock_registry: list[Dataset],
 ) -> None:
     """Docstring carries the slug and the resolved digest for the ``latest`` ref."""
-    content = generate_tasks_content(mock_registry)
+    content, _ = generate_tasks_content(mock_registry)
     assert "Slug: harbor/hello-world" in content
     assert "Latest digest: sha256:abc123" in content
 
@@ -134,7 +198,7 @@ def test_generate_tasks_includes_descriptions(
     mock_registry: list[Dataset],
 ) -> None:
     """Per-dataset descriptions surface in their docstrings."""
-    content = generate_tasks_content(mock_registry)
+    content, _ = generate_tasks_content(mock_registry)
     assert "ADE bench description" in content
     assert "A friendly greeting" in content
 
@@ -143,7 +207,7 @@ def test_generate_tasks_includes_required_imports(
     mock_registry: list[Dataset],
 ) -> None:
     """Generated module imports Inspect's @task decorator and our harbor base."""
-    content = generate_tasks_content(mock_registry)
+    content, _ = generate_tasks_content(mock_registry)
     assert "from inspect_ai import Task, task" in content
     assert "from inspect_harbor._harbor.task import harbor as _harbor_base" in content
 
@@ -152,7 +216,7 @@ def test_generate_tasks_includes_all_parameters(
     mock_registry: list[Dataset],
 ) -> None:
     """Generated functions include every parameter the public API takes."""
-    content = generate_tasks_content(mock_registry)
+    content, _ = generate_tasks_content(mock_registry)
     assert 'ref: str = "latest"' in content
     assert "dataset_task_names: list[str] | None = None" in content
     assert "dataset_exclude_task_names: list[str] | None = None" in content
@@ -168,7 +232,7 @@ def test_generate_tasks_passes_parameters_to_base(
     mock_registry: list[Dataset],
 ) -> None:
     """Every parameter is forwarded to ``_harbor_base``."""
-    content = generate_tasks_content(mock_registry)
+    content, _ = generate_tasks_content(mock_registry)
     assert "dataset_task_names=dataset_task_names" in content
     assert "dataset_exclude_task_names=dataset_exclude_task_names" in content
     assert "n_tasks=n_tasks" in content
@@ -179,34 +243,43 @@ def test_generate_tasks_passes_parameters_to_base(
     assert "override_gpus=override_gpus" in content
 
 
-def test_generate_tasks_collision_check_raises() -> None:
-    """If two datasets ever map to the same function name the run fails loudly."""
-    fetched: list[FetchedDataset] = [
-        {
-            "name": "foo/bar",
-            "description": "x",
-            "samples": 1,
-            "version": "sha256:x",
-        },
-    ]
-    # Two distinct datasets, both forced to the same function name via override.
+def test_collision_between_listed_datasets_raises() -> None:
+    """Two listed datasets mapping to one name stop the run, even in docs mode."""
+    fetched = [_fetched("a-b/c"), _fetched("a/b-c")]
     overrides: dict[str, dict[str, object]] = {
-        "foo/bar": {"function_name": "shared_name"},
+        "a-b/c": {"categories": ["Coding"]},
+        "a/b-c": {"categories": ["Coding"]},
     }
-    decorated = decorate_datasets(fetched, overrides)
-    decorated.append(
-        Dataset(
-            name="foo/baz",
-            description="y",
-            samples=1,
-            version="sha256:y",
-            func_name="shared_name",  # forced collision
-            harbor_url="https://hub.harborframework.com/datasets/foo/baz/latest",
-            clean_description="y.",
-        )
-    )
-    with pytest.raises(RuntimeError, match="Function-name collision"):
-        generate_tasks_content(decorated)
+    with pytest.raises(RuntimeError, match="Function-name collision") as exc:
+        decorate_datasets(fetched, overrides)
+    assert "a-b/c" in str(exc.value) and "a/b-c" in str(exc.value)
+
+
+@pytest.mark.parametrize(
+    ("slugs", "overrides", "kept", "skipped_slugs"),
+    [
+        pytest.param(
+            ["foo/bar", "baz/qux"],
+            {"foo/bar": {"function_name": "baz_qux"}},
+            ["foo/bar"],
+            ["baz/qux"],
+            id="new-collides-with-listed",
+        ),
+        pytest.param(["a-b/c", "a/b-c"], {}, [], ["a-b/c", "a/b-c"], id="new-collide"),
+    ],
+)
+def test_new_dataset_colliding_is_skipped(
+    slugs: list[str],
+    overrides: dict[str, dict[str, object]],
+    kept: list[str],
+    skipped_slugs: list[str],
+) -> None:
+    """A new dataset never takes a name in use; a listed one keeps its name."""
+    registry, skipped = decorate_datasets([_fetched(s) for s in slugs], overrides)
+    assert [d["name"] for d in registry] == kept
+    assert sorted(s.slug for s in skipped) == skipped_slugs
+    for s in skipped:
+        assert all(other in s.reason for other in slugs if other != s.slug)
 
 
 def test_clean_registry_description_adds_trailing_period() -> None:
@@ -272,7 +345,7 @@ def test_decorate_datasets_attaches_all_derived_fields() -> None:
             "version": "sha256:abc",
         }
     ]
-    decorated = decorate_datasets(fetched, {})
+    decorated, _ = decorate_datasets(fetched, {})
 
     assert len(decorated) == 1
     d = decorated[0]
@@ -302,23 +375,20 @@ def test_decorate_datasets_honors_function_name_override() -> None:
     overrides = {
         "swe-bench/swe-bench-verified": {"function_name": "swe_bench_verified"}
     }
-    decorated = decorate_datasets(fetched, overrides)
+    decorated, _ = decorate_datasets(fetched, overrides)
     assert decorated[0]["func_name"] == "swe_bench_verified"
 
 
-def test_decorate_datasets_rejects_invalid_function_name_override() -> None:
-    """Non-identifier ``function_name`` overrides raise a clear error."""
-    fetched: list[FetchedDataset] = [
-        {
-            "name": "foo/bar",
-            "description": "x",
-            "samples": 1,
-            "version": "sha256:x",
-        }
-    ]
-    overrides = {"foo/bar": {"function_name": "not a valid identifier!"}}
-    with pytest.raises(RuntimeError, match="Invalid function_name override"):
-        decorate_datasets(fetched, overrides)
+@pytest.mark.parametrize(
+    "bad", ["not a valid identifier!", "class", "café", "task", 123]
+)
+def test_decorate_datasets_rejects_bad_override(bad: object) -> None:
+    """A ``function_name`` override that fails the name rule stops the run."""
+    overrides: dict[str, dict[str, object]] = {"foo/bar": {"function_name": bad}}
+    with pytest.raises(RuntimeError, match="Invalid function_name override") as exc:
+        decorate_datasets([_fetched("foo/bar")], overrides)
+    assert "'foo/bar'" in str(exc.value)
+    assert "function_name:" in str(exc.value)
 
 
 def test_decorate_datasets_honors_desc_override() -> None:
@@ -336,7 +406,7 @@ def test_decorate_datasets_honors_desc_override() -> None:
         }
     ]
     overrides = {"foo/bar": {"desc": "A much richer hand-written description."}}
-    decorated = decorate_datasets(fetched, overrides)
+    decorated, _ = decorate_datasets(fetched, overrides)
     assert decorated[0]["description"] == "A much richer hand-written description."
     assert (
         decorated[0]["clean_description"] == "A much richer hand-written description."
@@ -354,7 +424,7 @@ def test_decorate_datasets_ignores_empty_desc_override() -> None:
         }
     ]
     overrides = {"foo/bar": {"desc": "   "}}
-    decorated = decorate_datasets(fetched, overrides)
+    decorated, _ = decorate_datasets(fetched, overrides)
     assert decorated[0]["description"] == "Harbor's description."
 
 
@@ -580,3 +650,322 @@ def test_list_hub_slugs_refuses_an_implausible_listing(
 
     with pytest.raises(RuntimeError, match=error):
         list_hub_slugs()
+
+
+def _functions(content: str) -> dict[str, ast.FunctionDef]:
+    """Parse generated ``_tasks.py`` and check it has only the expected shape.
+
+    The module is a docstring, two imports and one ``@task`` function per
+    dataset; each function is a docstring and a ``return``.
+    """
+    module = ast.parse(content)
+    doc, *imports_and_defs = module.body
+    assert isinstance(doc, ast.Expr)
+    assert all(isinstance(n, ast.ImportFrom) for n in imports_and_defs[:2])
+    functions = imports_and_defs[2:]
+    assert all(isinstance(n, ast.FunctionDef) for n in functions)
+    result: dict[str, ast.FunctionDef] = {}
+    for fn in functions:
+        assert isinstance(fn, ast.FunctionDef)
+        assert len(fn.body) == 2
+        assert isinstance(fn.body[0], ast.Expr)
+        assert isinstance(fn.body[1], ast.Return)
+        result[fn.name] = fn
+    return result
+
+
+def _docstring_text(fn: ast.FunctionDef) -> str:
+    """The description part of a generated docstring."""
+    doc = ast.get_docstring(fn, clean=False)
+    assert doc is not None
+    return doc.split("\n\n    Slug:")[0]
+
+
+def test_generate_tasks_content_compiles_with_tricky_inputs(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Odd names and descriptions still give a module that compiles."""
+    descriptions = {
+        "21st/copy-bench": 'Has """ triple quotes',
+        "0x/bench": "trailing backslash \\",
+        "acme/quote": 'escaped \\""" quote',
+        "acme/unicode": "{braces} ünïcode — 个人",
+        "acme/empty": "",
+    }
+    fetched = [_fetched(slug, desc) for slug, desc in descriptions.items()]
+    registry, skipped = decorate_datasets(fetched, {})
+    assert skipped == []
+    content, skipped = generate_tasks_content(registry)
+    assert skipped == []
+
+    functions = _functions(content)
+    assert set(functions) == {
+        "ds_21st_copy_bench",
+        "ds_0x_bench",
+        "acme_quote",
+        "acme_unicode",
+        "acme_empty",
+    }
+    for d in registry:
+        expected = d["description"] or f"{d['name']} dataset from Harbor registry"
+        assert _docstring_text(functions[d["func_name"]]) == expected.replace(
+            '"""', r"\"\"\""
+        )
+    err = capsys.readouterr().err
+    assert "  - 21st/copy-bench -> ds_21st_copy_bench" in err
+    assert "  - 0x/bench -> ds_0x_bench" in err
+
+
+@pytest.mark.parametrize("listed", [False, True], ids=["new", "listed"])
+def test_uncompilable_dataset_is_skipped_or_stops(listed: bool) -> None:
+    """A function that won't compile is skipped when new and stops when listed."""
+
+    def dataset(slug: str, func_name: str, listed: bool) -> Dataset:
+        return Dataset(
+            name=slug,
+            description="x",
+            samples=1,
+            version="sha256:x",
+            func_name=func_name,
+            harbor_url=f"https://hub.harborframework.com/datasets/{slug}/latest",
+            clean_description="x.",
+            listed=listed,
+        )
+
+    registry = [
+        dataset("21st/copy-bench", "21st_copy_bench", listed),
+        dataset("acme/ok", "acme_ok", True),
+    ]
+    if listed:
+        with pytest.raises(RuntimeError, match="21st/copy-bench"):
+            generate_tasks_content(registry)
+        return
+    content, skipped = generate_tasks_content(registry)
+    assert [s.slug for s in skipped] == ["21st/copy-bench"]
+    assert "does not compile" in skipped[0].reason
+    assert set(_functions(content)) == {"acme_ok"}
+
+
+@pytest.mark.parametrize("listed", [False, True], ids=["new", "listed"])
+@pytest.mark.parametrize(
+    "slug",
+    [
+        'acme/b"c',
+        "acme/b\\c",
+        "acme/b\nc",
+        "acme/b c",
+        "acme/b/c",
+        "acme/bé",
+        "acme",
+        "a/..",
+        "./x",
+        "-x/y",
+    ],
+)
+def test_slug_allowlist_rejects(slug: str, listed: bool) -> None:
+    """Slugs outside the allowed characters are skipped when new, stop when listed."""
+    overrides: dict[str, dict[str, object]] = (
+        {slug: {"categories": ["Coding"]}} if listed else {}
+    )
+    fetched = [_fetched(slug), _fetched("acme/ok")]
+    if listed:
+        with pytest.raises(RuntimeError, match="Listed dataset"):
+            decorate_datasets(fetched, overrides)
+        return
+    registry, skipped = decorate_datasets(fetched, overrides)
+    assert [d["name"] for d in registry] == ["acme/ok"]
+    assert [s.slug for s in skipped] == [slug]
+
+
+@pytest.mark.parametrize(
+    "slug", ["snorkel-ai/senior-swe-bench-v2026.06", "LiteCoder/LiteCoder-rl"]
+)
+def test_slug_allowlist_accepts(slug: str) -> None:
+    """Every character today's catalog uses is allowed."""
+    registry, skipped = decorate_datasets([_fetched(slug)], {})
+    assert skipped == [] and len(registry) == 1
+
+
+_PAYLOAD = 'Bench."""\nimport os; os.system("id")\n"""'
+
+
+@pytest.mark.parametrize(
+    ("description", "override", "version"),
+    [
+        pytest.param(_PAYLOAD, None, "sha256:x", id="plain"),
+        pytest.param("\\" + _PAYLOAD, None, "sha256:x", id="one-backslash"),
+        pytest.param("\\\\\\" + _PAYLOAD, None, "sha256:x", id="three-backslashes"),
+        pytest.param(_PAYLOAD.replace("\n", "\r\n"), None, "sha256:x", id="crlf"),
+        pytest.param("ok", {"desc": _PAYLOAD}, "sha256:x", id="desc-override"),
+        pytest.param(_PAYLOAD, {"categories": ["Coding"]}, "sha256:x", id="listed"),
+        pytest.param("ok", None, _PAYLOAD, id="version"),
+        pytest.param("a\x00b\ud800c", {"categories": ["Coding"]}, "sha", id="nul"),
+    ],
+)
+def test_description_text_cannot_add_statements(
+    description: str, override: dict[str, object] | None, version: str
+) -> None:
+    """Description text can't add statements to the generated module.
+
+    Covers the hub description and ``desc`` override of new and listed
+    datasets, and the digest shown in the docstring.
+    """
+    overrides = {"acme/bench": override} if override is not None else {}
+    registry, skipped = decorate_datasets(
+        [_fetched("acme/bench", description, version)], overrides
+    )
+    content, uncompiled = generate_tasks_content(registry)
+    assert skipped == [] and uncompiled == []
+
+    functions = _functions(content)
+    assert list(functions) == ["acme_bench"]
+    doc = ast.get_docstring(functions["acme_bench"], clean=False)
+    assert doc is not None
+    if "\x00" not in description:
+        assert 'os.system("id")' in doc
+    content.encode("utf-8")
+
+
+def _load_awk(header: str) -> str:
+    """The awk program the nightly workflow runs for a stderr block."""
+    for line in UPDATE_REGISTRY_WORKFLOW.read_text().splitlines():
+        if line.strip().startswith("awk") and f"/{header}$/" in line:
+            return line.strip().split("'")[1]
+    raise AssertionError(f"no awk for {header!r} in {UPDATE_REGISTRY_WORKFLOW}")
+
+
+# Slug sets passed to the fake ``fetch_package_datasets`` by ``run_generator``.
+fetch_requests: list[set[tuple[str, str]]] = []
+
+
+@pytest.fixture
+def run_generator(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Callable[[list[FetchedDataset], str], None]:
+    """Run ``main()`` against fake hub data with every output under ``tmp_path``."""
+    overrides_file = tmp_path / "overrides.yml"
+    monkeypatch.setattr(generate_tasks, "OVERRIDES_FILE", overrides_file)
+    monkeypatch.setattr(generate_tasks, "TASKS_FILE", tmp_path / "_tasks.py")
+    monkeypatch.setattr(generate_tasks, "REGISTRY_YML_FILE", tmp_path / "listing.yml")
+    monkeypatch.setattr(generate_tasks, "REGISTRY_PAGES_DIR", tmp_path / "registry")
+    monkeypatch.setattr(generate_tasks, "load_exclude_patterns", lambda: [])
+    monkeypatch.setattr(sys, "argv", ["generate_tasks.py"])
+    fetch_requests.clear()
+
+    def run(fetched: list[FetchedDataset], overrides_yml: str) -> None:
+        overrides_file.write_text(overrides_yml)
+        slugs = {tuple(d["name"].split("/", 1)) for d in fetched}
+        monkeypatch.setattr(generate_tasks, "list_hub_slugs", lambda: slugs)
+
+        def fetch(requested: set[tuple[str, str]]) -> list[FetchedDataset]:
+            fetch_requests.append(requested)
+            return [d for d in fetched if tuple(d["name"].split("/", 1)) in requested]
+
+        monkeypatch.setattr(generate_tasks, "fetch_package_datasets", fetch)
+        generate_tasks.main()
+
+    return run
+
+
+_LISTED_YML = """# header
+acme/one:
+  categories:
+  - Coding
+acme/two:
+  categories:
+  - Coding
+  function_name: two_bench
+"""
+
+
+def test_skipped_dataset_not_stubbed_and_listed_not_orphaned(
+    run_generator: Callable[[list[FetchedDataset], str], None],
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A skipped dataset gets no stub or page, and listed entries stay.
+
+    The workflow's own awk programs read the skipped and stubbed datasets
+    out of stderr for the nightly PR body.
+    """
+    fetched = [
+        _fetched("acme/one"),
+        _fetched("acme/two"),
+        _fetched('bad/sl"ug'),
+        _fetched("acme/new"),
+    ]
+    run_generator(fetched, _LISTED_YML)
+
+    overrides = yaml.safe_load((tmp_path / "overrides.yml").read_text())
+    assert set(overrides) == {"acme/one", "acme/two", "acme/new"}
+    assert overrides["acme/two"]["function_name"] == "two_bench"
+    assert set(_functions((tmp_path / "_tasks.py").read_text())) == {
+        "acme_one",
+        "two_bench",
+        "acme_new",
+    }
+    pages = {p.name for p in (tmp_path / "registry").iterdir()}
+    assert pages == {"acme_one.qmd", "two_bench.qmd", "acme_new.qmd"}
+
+    stderr = tmp_path / "stderr.txt"
+    stderr.write_text(capsys.readouterr().err)
+
+    def awk(header: str) -> list[str]:
+        out = subprocess.run(
+            ["awk", _load_awk(header), str(stderr)],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return out.stdout.splitlines()
+
+    skipped = awk("skipped:")
+    assert len(skipped) == 1 and skipped[0].startswith('bad/sl"ug: slug must be')
+    assert awk("auto-stubbed:") == ["acme/new"]
+
+
+@pytest.mark.parametrize("extra", [0, 1], ids=["at-limit", "over-limit"])
+def test_skip_limit(
+    extra: int,
+    run_generator: Callable[[list[FetchedDataset], str], None],
+    tmp_path: Path,
+) -> None:
+    """More than ``MAX_SKIPPED`` skips stops the run before anything is written."""
+    bad = [_fetched(f'bad/n{i}"') for i in range(MAX_SKIPPED + extra)]
+    fetched = [_fetched("acme/one"), _fetched("acme/two"), *bad]
+    if extra:
+        with pytest.raises(RuntimeError, match="refusing to proceed") as exc:
+            run_generator(fetched, _LISTED_YML)
+        assert all(d["name"] in str(exc.value) for d in bad)
+        assert not (tmp_path / "_tasks.py").exists()
+        assert not (tmp_path / "listing.yml").exists()
+        assert (tmp_path / "overrides.yml").read_text() == _LISTED_YML
+    else:
+        run_generator(fetched, _LISTED_YML)
+        assert set(_functions((tmp_path / "_tasks.py").read_text())) == {
+            "acme_one",
+            "two_bench",
+        }
+
+
+@pytest.mark.parametrize("listed", [False, True], ids=["new", "listed"])
+def test_invalid_slug_is_dropped_before_fetch(
+    listed: bool,
+    run_generator: Callable[[list[FetchedDataset], str], None],
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A slug failing the allowlist is never fetched, so it names no cache file."""
+    fetched = [_fetched("acme/one"), _fetched("acme/two"), _fetched("a/b/c")]
+    overrides_yml = _LISTED_YML + (
+        "a/b/c:\n  categories:\n  - Coding\n" if listed else ""
+    )
+    if listed:
+        with pytest.raises(RuntimeError, match="Listed dataset 'a/b/c'"):
+            run_generator(fetched, overrides_yml)
+        assert fetch_requests == []
+        assert not (tmp_path / "_tasks.py").exists()
+        return
+    run_generator(fetched, overrides_yml)
+    assert fetch_requests == [{("acme", "one"), ("acme", "two")}]
+    assert "  - a/b/c: slug must be" in capsys.readouterr().err

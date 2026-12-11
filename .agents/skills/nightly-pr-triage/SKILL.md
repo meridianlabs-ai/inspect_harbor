@@ -17,13 +17,13 @@ A scheduled GitHub Action (`.github/workflows/update-registry.yml`) runs every n
 gh pr list --repo meridianlabs-ai/inspect_harbor --search "update Harbor registry tasks" --state open
 ```
 
-Check out cleanly — the bot force-pushes to `update-harbor-tasks` so a stale local copy will fail to fast-forward. Always reset first:
+Triage lands on `main` in its own PR (step 7), so work in a fresh worktree branched from `main`, not in the main checkout and not on `update-harbor-tasks`. The bot force-pushes that branch on every green run, so read it from the remote rather than checking it out:
 
 ```bash
-git switch main
-git pull --ff-only
-git branch -D update-harbor-tasks 2>/dev/null || true
-gh pr checkout <pr-number> --repo meridianlabs-ai/inspect_harbor
+git fetch origin main update-harbor-tasks
+git worktree add -b triage/<yyyy-mm-dd> ../inspect_harbor-triage origin/main
+cd ../inspect_harbor-triage
+uv sync
 ```
 
 ### 2. Identify newly-stubbed slugs
@@ -31,8 +31,10 @@ gh pr checkout <pr-number> --repo meridianlabs-ai/inspect_harbor
 The PR description lists them under "Action required: fill in categories for new datasets". Or pull from the diff directly:
 
 ```bash
-git diff main..HEAD docs/overrides.yml | grep -B1 "categories: \[\]"
+git diff origin/main...origin/update-harbor-tasks -- docs/overrides.yml | grep -B1 "categories: \[\]"
 ```
+
+The PR description also lists **Skipped datasets**: new datasets that failed a name, slug or compile check and were left out of the PR entirely (they have no stub). Each one needs a decision in step 4 too. A dataset skipped on a night when no generated file changed is not in any PR body: check the latest run's warnings too (`gh run view $(gh run list --workflow update-registry.yml -L 1 --json databaseId -q '.[0].databaseId')`) and its job summary.
 
 Each newly-stubbed entry looks like:
 
@@ -62,13 +64,40 @@ When in doubt about whether something is a real benchmark vs. junk, don't guess:
 **Dedupe copies published under multiple orgs.** The same benchmark sometimes appears under several org slugs (verbatim re-uploads). Keep the copy from the **most credible / original author** — the benchmark's actual authors, or the org that owns the upstream GitHub repo — and exclude the rest. Confirm they're really the same before dropping one:
 ```bash
 uv run python -c "
-from inspect_harbor import <func_a>, <func_b>
-a, b = <func_a>().dataset, <func_b>().dataset
+from inspect_harbor import harbor
+a = harbor(package_name='<org_a>/<name_a>').dataset
+b = harbor(package_name='<org_b>/<name_b>').dataset
 print('counts:', len(a), len(b))
 print('inputs identical:', sorted(s.input for s in a) == sorted(s.input for s in b))
 "
 ```
-Identical inputs (even if sample ids are renamed) ⇒ duplicate. Example: `xiaoboai/pawbench` is a verbatim copy of `agentscope-ai/pawbench` (same 150 inputs, renamed ids) — we keep `agentscope-ai` (the author org that owns the PawBench repo) and exclude `xiaoboai/pawbench`.
+Identical inputs (even if sample ids are renamed) ⇒ duplicate.
+
+Check task digests first: they compare whole tasks (instruction, tests, environment) without building either dataset. The input comparison above is the fallback whenever the digests differ:
+```bash
+uv run python -c "
+import asyncio
+from inspect_harbor._harbor.hub import resolve_hub_dataset
+from collections import Counter
+async def digests(slug):
+    return Counter(r.content_hash for r in (await resolve_hub_dataset(slug)).task_refs)
+a, b = asyncio.run(digests('<org_a>/<name_a>')), asyncio.run(digests('<org_b>/<name_b>'))
+print('tasks:', a.total(), b.total(), '| same digests:', a == b)
+"
+```
+Same digests (`True`, with equal task counts) ⇒ duplicate. Different digests don't rule a copy out: a re-upload that renamed its tasks shares none, so run the input comparison above whenever the digests differ. Example: `xiaoboai/pawbench` is a verbatim copy of `agentscope-ai/pawbench` (same 150 inputs, renamed ids) — we keep `agentscope-ai` (the author org that owns the PawBench repo) and exclude `xiaoboai/pawbench`.
+
+**Review the task content before keeping a dataset.** Everything a dataset ships runs when someone evaluates it, so read one or two tasks before listing it: `tests/test.sh` and anything it calls, `solution/`, the `environment/Dockerfile`, and the `[verifier.env]` table in `task.toml`. Note any dataset that reads credentials or other values from the host environment, downloads and runs code at test time, or doesn't match what its description says. Flag it for the reviewer rather than keeping it silently. To fetch one task:
+```bash
+uv run python -c "from inspect_harbor import harbor; harbor(package_name='<org>/<name>', n_tasks=1)"
+uv run python -c "
+import asyncio
+from inspect_harbor._harbor.hub import hub_task_dir, resolve_hub_dataset
+refs = asyncio.run(resolve_hub_dataset('<org>/<name>')).task_refs
+print(hub_task_dir(refs[0]))   # tasks can live under another org than the dataset
+"
+```
+A `NotImplementedError` (multi-step or other unsupported tasks) comes after the download, so the task is still there to read; note the unsupported feature for the reviewer.
 
 **How to exclude.** Add a glob to `docs/exclude.yml` with a one-line comment saying *why*, prefer an org-wide glob (`ashantanu/*`, `vmax-modal/*`) for a junk account and an exact slug (`xiaoboai/pawbench`) for a single dedup. Then drop any stub the bot already added to `docs/overrides.yml` (pop it in the helper from step 5, or it'll linger as an orphan-warning). After regenerating, the slug disappears from `_tasks.py` and the listing. See the header of `docs/exclude.yml` for the existing patterns.
 
@@ -79,7 +108,7 @@ For each slug you're keeping, gather:
 | Field | Where to find it |
 |---|---|
 | `categories` | Required. Pick 1–2 from the vocabulary in `docs/overrides.yml`'s header (`Coding`, `Reasoning`, `Law`, `Multimodal`, …). See "Category picking" below. |
-| `function_name` | **Required whenever the auto-derived function name stutters** (org repeated in the name, e.g. `android_bench_android_bench`). See "Function-name dedup" below. Otherwise omit. |
+| `function_name` | **Required whenever the auto-derived function name stutters** (org repeated in the name, e.g. `android_bench_android_bench`) **or starts with `ds_`** (the generator adds that prefix to a name that would start with a digit, e.g. `21st/copy-bench` → `ds_21st_copy_bench`); `validate_overrides.py` fails until a name that had to be cleaned up like this has one. See "Function-name dedup" below. Otherwise omit. |
 | `title` | Canonical branding. Strongly suggested when the auto-derived form (just the slug suffix) is wrong-cased or non-obvious. |
 | `repo` | Canonical upstream GitHub URL. Almost always exists for benchmarks. |
 | `arxiv` | Paper URL if the benchmark has one. Many don't (especially newer ones). |
@@ -118,11 +147,16 @@ Use a secondary category when the benchmark spans clear domains (e.g. `MichaelY3
 - Greek/Unicode is fine if it's the project's own form: `τ³-bench` for `sierra-research/tau3-bench`.
 - Skip the override when the leaf slug is already a clean display name (e.g. `runebench`, `vmax-tasks`).
 
+**Skipped datasets:**
+
+Every entry under "Skipped datasets" in the PR description needs one of: an exclusion in `docs/exclude.yml` (junk, or a slug whose parts use characters outside `A-Z a-z 0-9 . _ -` or start with `.`, `_` or `-`), or an override entry with categories and, for a name problem or collision, a `function_name`. The next nightly then picks it up. More than 10 skipped datasets stops the nightly run instead of opening a PR.
+
 **Function-name dedup:**
 
 The generator derives the Python task function from the full slug (`org/name` → `org_name`), so a slug whose name repeats its org produces a stuttering identifier: `android-bench/android-bench` → `android_bench_android_bench`, `swe_bench/swe-bench-verified` → `swe_bench_swe_bench_verified`. **Whenever the auto-derived name contains this org/name duplication, always add a `function_name` override that collapses it** (`android_bench`, `swe_bench_verified`) — the function name is what users type (`inspect eval inspect_harbor/<function_name>`) and it names the generated docs page, so the stutter is pure noise. Rules:
 
 - Dedup only the repeated org prefix; keep the rest of the name intact (`swe_bench_verified`, not `verified`).
+- The name must be lowercase ASCII letters, digits and `_`, start with a letter, and not be a Python keyword or builtin or one of `task`, `harbor`, `harbor_scorer`, `oracle`. `validate_overrides.py` enforces this.
 - Before applying, check the deduped name doesn't collide with an existing function: `grep -n "^def <name>(" src/inspect_harbor/_tasks.py`. On a collision, keep the auto-derived name and flag it for the reviewer instead.
 - Regenerating in step 6 propagates the rename into `src/inspect_harbor/_tasks.py`, `docs/registry-listing.yml` (`task_function` + page path), and the per-benchmark `.qmd` page — never hand-edit those.
 
@@ -158,18 +192,32 @@ write_overrides_file(overrides)
 uv run python scripts/validate_overrides.py    # CI's gate; must report all valid
 uv run python scripts/generate_tasks.py        # regen _tasks.py + listing + per-dataset .qmd
 make check                                     # ruff (fixes _tasks.py docstring formatting)
-uv run pytest tests/ --no-header               # 167+ tests; should be 100% pass
+uv run pytest tests/ --no-header               # should be 100% pass
 ```
 
-### 7. Commit and push
+### 7. Open the triage PR against main
 
-The bot's own commit on the branch already says `fix: update Harbor registry tasks`. Your commit can be the same or `fix: fill in categories for <new datasets>`. Push to `origin update-harbor-tasks`.
+Commit only `docs/overrides.yml` and `docs/exclude.yml`; discard the regenerated files, which the next nightly rebuilds from `main`:
+
+```bash
+git checkout -- src/inspect_harbor/_tasks.py docs/registry-listing.yml
+git add docs/overrides.yml docs/exclude.yml
+git commit -m "chore: triage nightly registry datasets"
+git push -u origin triage/<yyyy-mm-dd>
+gh pr create --draft --base main
+```
+
+Once it merges, the next nightly run regenerates `update-harbor-tasks` from `main` with the curated names and categories, and its PR passes `validate_overrides.py`. Remove the worktree afterwards (`git worktree remove ../inspect_harbor-triage`).
 
 ### 8. After merge: the docs go live with the next release
 
 The user merges the PR. The release workflow publishes the docs site at https://meridianlabs-ai.github.io/inspect_harbor with each release, so the new datasets show up on the registry listing once the release that includes this PR is published. There is nothing to publish by hand.
 
 ## Gotchas
+
+### Commits on `update-harbor-tasks` don't survive
+
+The nightly workflow force-pushes `update-harbor-tasks` on every green run, so commits pushed to that branch are gone within a day. Triage always goes to `main` through its own PR (step 7).
 
 ### The catalog listing fails
 

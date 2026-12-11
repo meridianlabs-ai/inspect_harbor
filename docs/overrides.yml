@@ -46,7 +46,11 @@
 #                    Behavior
 #   function_name: override the auto-derived Python identifier  (optional)
 #                  (e.g. `swe_bench_verified` instead of
-#                  `swe_bench_swe_bench_verified`).
+#                  `swe_bench_swe_bench_verified`). Lowercase ASCII
+#                  letters, digits and `_`, starting with a letter; not a
+#                  Python keyword or builtin, and not `task`, `harbor`,
+#                  `harbor_scorer` or `oracle`. Set one for any
+#                  auto-derived `ds_…` name.
 #   arxiv:         arxiv paper URL                              (optional)
 #   repo:          canonical upstream GitHub repo               (optional)
 #   tags:          list of strings                              (optional)
