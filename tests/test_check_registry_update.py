@@ -113,6 +113,33 @@ def test_real_generated_files_pass(artifact: Path, tmp_path: Path) -> None:
             id="f-string-argument",
         ),
         pytest.param("package_ref=ref,", "package_ref=other,", id="unknown-name"),
+        pytest.param(
+            "package_ref=ref,",
+            "package_ref=ref,\n        disable_verification=True,",
+            id="extra-keyword",
+        ),
+        pytest.param(
+            'package_name="acme/bench",\n        package_ref=ref,',
+            'task_git_url="https://example.invalid/x.git",\n        path="t",',
+            id="other-source",
+        ),
+        pytest.param(
+            "package_ref=ref,",
+            "package_ref=ref,\n        package_ref=ref,",
+            id="repeated-keyword",
+        ),
+        pytest.param(
+            "n_tasks=n_tasks,\n        overwrite_cache=overwrite_cache,",
+            "overwrite_cache=overwrite_cache,\n        n_tasks=n_tasks,",
+            id="reordered-keywords",
+        ),
+        pytest.param(
+            'package_name="acme/bench",',
+            'package_name="../bench",',
+            id="package-name-not-a-slug",
+        ),
+        pytest.param('= "latest"', '= "v1"', id="other-default"),
+        pytest.param("n_tasks: int", "n_tasks: str", id="other-annotation"),
         pytest.param("package_ref=ref,", "**ref,", id="unpacked-argument"),
         pytest.param("return _harbor_base(", "return print(", id="other-call"),
         pytest.param('= "latest"', '= print("x")', id="default-expression"),

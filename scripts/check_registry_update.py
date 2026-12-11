@@ -13,23 +13,28 @@ Run it with the runner's system Python, from the repository checkout:
     python3 -I scripts/check_registry_update.py <artifact directory>
 
 The script uses only the standard library and imports nothing from the
-project. It accepts the directory only if:
+project. It reads the generator's templates from scripts/_templates.py in the
+checkout as text, without running that file. It accepts the directory only if:
 
     1. It holds exactly the files in `SIZE_LIMITS`, each a regular file (not a
        symlink, directory or anything else) no larger than its limit.
 
-    2. `_tasks.py` is what scripts/generate_tasks.py writes: a module
-       docstring, the two imports, then `@task` functions. Each function
-       takes plain parameters with simple type annotations and constant
-       defaults, returns `Task`, and its body is a docstring followed by
-       `return _harbor_base(...)` whose arguments are all keywords set to a
-       constant or to one of the function's parameters. Nothing in such a
-       module runs code of its own when it is imported.
+    2. `_tasks.py` is built from the generator's templates: the header of
+       `TASKS_TEMPLATE`, then functions that each parse to the same syntax
+       tree as `PACKAGE_TASK_TEMPLATE`. Only the three values the generator
+       fills in may differ: the function name, the docstring text, and the
+       `package_name` string, which must be a dataset slug. Everything else
+       (parameters, defaults, annotations, the decorator, and the keywords
+       passed to `_harbor_base` and their order) must match the template.
 
     3. Every line of `stubbed.txt` is a dataset slug, and every line of
        `skipped.txt` is a `slug: reason` line of printable ASCII without
        backticks, as the generator prints them. Both go into the pull
        request body.
+
+`registry-listing.yml` and `overrides.yml` are checked only by name, kind and
+size: the standard library has no YAML parser. The pull request's own CI
+parses both (the `validate-overrides` job and tests/test_generate_tasks.py).
 
 When everything passes and `GITHUB_OUTPUT` is set, the two line lists are
 written there as the step outputs `stubbed` and `skipped`, each under a
@@ -44,6 +49,7 @@ from the run.
 from __future__ import annotations
 
 import ast
+import copy
 import io
 import os
 import re
@@ -70,7 +76,9 @@ SIZE_LIMITS = {
     SKIPPED_FILE: 16 * 1024,
 }
 
-# A slug that passes the generator's `slug_error`, with a bound on its length.
+# A slug that passes the generator's `slug_error` (its `_SLUG_RE`).
+SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*")
+# The same, with a bound on its length.
 STUBBED_LINE = re.compile(
     r"(?=.{3,200}\Z)[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*"
 )
@@ -81,14 +89,13 @@ SKIPPED_LINE = re.compile(r"(?=.*: )[\x20-\x5f\x61-\x7e]{3,1000}")
 # The generator stops above this many skipped datasets (its `MAX_SKIPPED`).
 MAX_SKIPPED_LINES = 10
 
-_IMPORTS = (
-    "from inspect_ai import Task, task\n"
-    "from inspect_harbor._harbor.task import harbor as _harbor_base\n"
-)
+# The generator's templates, read as text from the checkout.
+TEMPLATES_FILE = Path(__file__).resolve().parent / "_templates.py"
 _FUNCTION_NAME = re.compile(r"[a-z][a-z0-9_]*")
-_ANNOTATION_NAMES = frozenset({"str", "int", "float", "bool", "list", "dict"})
-# Names the module itself reads, which no function or parameter may rebind.
-_USED_NAMES = _ANNOTATION_NAMES | {"Task", "task", "_harbor_base"}
+# What a function's name, docstring and slug are replaced with before its
+# syntax tree is compared with the template's.
+_PLACEHOLDER_NAME = "generated_task"
+_PLACEHOLDER_SLUG = "org/name"
 
 
 class CheckError(Exception):
@@ -130,7 +137,7 @@ def read_artifact(directory: Path) -> dict[str, bytes]:
 
 
 def check_tasks_module(source: bytes) -> int:
-    """Check that `source` is a `_tasks.py` the generator could have written.
+    """Check that `source` is a `_tasks.py` built from the generator's templates.
 
     Args:
         source: The file's bytes.
@@ -139,8 +146,8 @@ def check_tasks_module(source: bytes) -> int:
         The number of task functions.
 
     Raises:
-        CheckError: if the module holds anything but the docstring, the two
-            imports and task functions of the generated shape.
+        CheckError: if the module holds anything but the template's header
+            and functions that match the template.
     """
     try:
         return _check_tasks_module(source)
@@ -294,73 +301,114 @@ def _check_tasks_module(source: bytes) -> int:
     except (ValueError, Warning) as e:
         raise CheckError(f"{TASKS_FILE}: does not parse as Python") from e
 
-    expected_imports = ast.parse(_IMPORTS).body
-    header = module.body[: 1 + len(expected_imports)]
+    header_template, function_template, used_names = _templates()
+    header = module.body[: len(header_template)]
     functions = module.body[len(header) :]
-    if not header or not _is_docstring(header[0]):
-        raise CheckError(f"{TASKS_FILE}: must start with a module docstring")
-    if [ast.dump(s) for s in header[1:]] != [ast.dump(s) for s in expected_imports]:
+    if [ast.dump(s) for s in header] != [ast.dump(s) for s in header_template]:
         raise CheckError(
-            f"{TASKS_FILE}: the docstring must be followed by exactly the "
-            "generator's two imports"
+            f"{TASKS_FILE}: must start with the generator's module docstring "
+            "and its two imports"
         )
     if not functions:
         raise CheckError(f"{TASKS_FILE}: has no task functions")
     seen: set[str] = set()
     for statement in functions:
-        problem = _function_problem(statement, seen)
+        problem = _function_problem(statement, function_template, used_names, seen)
         if problem is not None:
             raise CheckError(f"{TASKS_FILE}: line {statement.lineno}: {problem}")
     return len(functions)
 
 
-def _function_problem(node: ast.stmt, seen: set[str]) -> str | None:
-    """Say why `node` isn't a generated task function, or return None."""
+def _templates() -> tuple[list[ast.stmt], str, frozenset[str]]:
+    """Parse the generator's templates from `TEMPLATES_FILE`.
+
+    Returns:
+        The statements of the `_tasks.py` header, the normalised dump of one
+        task function, and the global names that function reads, which no
+        generated function may rebind.
+    """
+    try:
+        tree = ast.parse(TEMPLATES_FILE.read_bytes())
+    except (OSError, SyntaxError) as e:
+        raise CheckError(f"{TEMPLATES_FILE.name}: can't be read") from e
+    text: dict[str, str] = {}
+    for node in tree.body:
+        if (
+            isinstance(node, ast.Assign)
+            and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Name)
+            and isinstance(node.value, ast.Constant)
+            and isinstance(node.value.value, str)
+        ):
+            text[node.targets[0].id] = node.value.value
+    try:
+        header = ast.parse(text["TASKS_TEMPLATE"].format(functions="")).body
+        (function,) = ast.parse(
+            text["PACKAGE_TASK_TEMPLATE"].format(
+                func_name=_PLACEHOLDER_NAME,
+                description="",
+                package_name=_PLACEHOLDER_SLUG,
+                resolved_version="",
+            )
+        ).body
+    except (KeyError, ValueError, SyntaxError) as e:
+        raise CheckError(f"{TEMPLATES_FILE.name}: has no usable templates") from e
+    if not isinstance(function, ast.FunctionDef):
+        raise CheckError(f"{TEMPLATES_FILE.name}: has no usable templates")
+    parameters = {a.arg for a in function.args.args}
+    used_names = frozenset(
+        n.id
+        for n in ast.walk(function)
+        if isinstance(n, ast.Name) and n.id not in parameters
+    )
+    dump, _ = _normalised(function)
+    return header, dump, used_names
+
+
+def _function_problem(
+    node: ast.stmt, template: str, used_names: frozenset[str], seen: set[str]
+) -> str | None:
+    """Say why `node` isn't a function built from the template, or return None."""
     if not isinstance(node, ast.FunctionDef):
         return "only @task functions may follow the imports"
-    if not _FUNCTION_NAME.fullmatch(node.name) or node.name in _USED_NAMES:
+    if not _FUNCTION_NAME.fullmatch(node.name) or node.name in used_names:
         return "the function name is not one the generator writes"
     if node.name in seen:
         return "the function name is defined twice"
     seen.add(node.name)
-    if getattr(node, "type_params", None):
-        return "the function has type parameters"
-    if len(node.decorator_list) != 1 or not _is_name(node.decorator_list[0], "task"):
-        return "the function's only decorator must be @task"
-
-    spec = node.args
-    if spec.posonlyargs or spec.kwonlyargs or spec.vararg or spec.kwarg:
-        return "the function may take only plain parameters"
-    parameters = {a.arg for a in spec.args}
-    if parameters & _USED_NAMES:
-        return "a parameter reuses a name the module reads"
-    for parameter in spec.args:
-        if parameter.annotation is None or not _is_annotation(parameter.annotation):
-            return "a parameter's annotation is not a simple type"
-    if not all(_is_constant(default) for default in spec.defaults):
-        return "a parameter's default is not a constant"
-    if node.returns is None or not _is_name(node.returns, "Task"):
-        return "the function must be annotated to return Task"
-
-    if len(node.body) != 2 or not _is_docstring(node.body[0]):
-        return "the body must be a docstring and one return statement"
-    returned = node.body[1]
-    if not isinstance(returned, ast.Return) or not isinstance(returned.value, ast.Call):
-        return "the body must end with return _harbor_base(...)"
-    call = returned.value
-    if not _is_name(call.func, "_harbor_base"):
-        return "the body must end with return _harbor_base(...)"
-    if call.args:
-        return "_harbor_base must be called with keyword arguments only"
-    for keyword in call.keywords:
-        if keyword.arg is None:
-            return "_harbor_base must be called with keyword arguments only"
-        value = keyword.value
-        if not _is_constant(value) and not (
-            isinstance(value, ast.Name) and value.id in parameters
-        ):
-            return "an argument is neither a constant nor one of the parameters"
+    dump, slug = _normalised(node)
+    if dump != template:
+        return "the function differs from the generator's template"
+    if slug is None or not SLUG.fullmatch(slug):
+        return "package_name is not a dataset slug"
     return None
+
+
+def _normalised(node: ast.FunctionDef) -> tuple[str, str | None]:
+    """Dump `node` with the values the generator fills in replaced.
+
+    Returns:
+        The dump, and the `package_name` string, if the function passes one
+        to the call it returns.
+    """
+    clone = copy.deepcopy(node)
+    clone.name = _PLACEHOLDER_NAME
+    if clone.body and _is_docstring(clone.body[0]):
+        clone.body[0] = ast.Expr(ast.Constant(""))
+    slug = None
+    returned = clone.body[-1] if clone.body else None
+    if isinstance(returned, ast.Return) and isinstance(returned.value, ast.Call):
+        for keyword in returned.value.keywords:
+            value = keyword.value
+            if (
+                keyword.arg == "package_name"
+                and isinstance(value, ast.Constant)
+                and isinstance(value.value, str)
+                and slug is None
+            ):
+                slug = value.value
+                keyword.value = ast.Constant(_PLACEHOLDER_SLUG)
+    return ast.dump(clone), slug
 
 
 def _is_docstring(node: ast.stmt) -> bool:
@@ -369,39 +417,6 @@ def _is_docstring(node: ast.stmt) -> bool:
         and isinstance(node.value, ast.Constant)
         and isinstance(node.value.value, str)
     )
-
-
-def _is_name(node: ast.expr, name: str) -> bool:
-    return isinstance(node, ast.Name) and node.id == name
-
-
-def _is_constant(node: ast.expr) -> bool:
-    """Whether `node` is a literal None, string, number or boolean."""
-    return isinstance(node, ast.Constant) and (
-        node.value is None or type(node.value) in (str, int, float, bool)
-    )
-
-
-def _is_annotation(node: ast.expr) -> bool:
-    """Whether `node` is a type built from builtin names, None, [] and |."""
-    if isinstance(node, ast.Name):
-        return node.id in _ANNOTATION_NAMES
-    if isinstance(node, ast.Constant):
-        return node.value is None
-    if isinstance(node, ast.BinOp):
-        return (
-            isinstance(node.op, ast.BitOr)
-            and _is_annotation(node.left)
-            and _is_annotation(node.right)
-        )
-    if isinstance(node, ast.Subscript):
-        items = node.slice.elts if isinstance(node.slice, ast.Tuple) else [node.slice]
-        return (
-            isinstance(node.value, ast.Name)
-            and node.value.id in _ANNOTATION_NAMES
-            and all(_is_annotation(item) for item in items)
-        )
-    return False
 
 
 if __name__ == "__main__":

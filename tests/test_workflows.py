@@ -19,6 +19,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +27,10 @@ import pytest
 import yaml
 
 REPO_ROOT = Path(__file__).parent.parent
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+
+from _templates import PACKAGE_TASK_TEMPLATE  # noqa: E402
+
 WORKFLOWS = REPO_ROOT / ".github" / "workflows"
 BUILD = WORKFLOWS / "build.yaml"
 REGISTRY = WORKFLOWS / "update-registry.yml"
@@ -331,6 +336,8 @@ def test_coverage_data_push_is_fast_forward_only(tmp_path: Path) -> None:
 # The nightly registry update: update-registry.yml.
 
 CHECKER = "scripts/check_registry_update.py"
+# The checker reads the generator's templates from the checkout.
+TEMPLATES = "scripts/_templates.py"
 GENERATED = (
     "src/inspect_harbor/_tasks.py",
     "docs/registry-listing.yml",
@@ -430,14 +437,13 @@ def test_registry_workflow_actions_are_pinned() -> None:
     assert artifact_pins <= set(PIN.findall(BUILD.read_text()))
 
 
-# A function of the generated shape, as a new dataset adds one.
-NEW_TASK = '''
-
-@task
-def acme_new(ref: str = "latest") -> Task:
-    r"""Acme."""
-    return _harbor_base(package_name="acme/new", package_ref=ref)
-'''
+# A function from the generator's template, as a new dataset adds one.
+NEW_TASK = PACKAGE_TASK_TEMPLATE.format(
+    func_name="acme_new",
+    description="Acme.",
+    package_name="acme/new",
+    resolved_version="sha256:abc",
+)
 
 
 def _step_outputs(path: Path) -> dict[str, str]:
@@ -469,7 +475,7 @@ def test_registry_handoff_uses_only_checked_files(
     change.
     """
     origin = tmp_path / "origin"
-    for path in (*GENERATED, CHECKER):
+    for path in (*GENERATED, CHECKER, TEMPLATES):
         (origin / path).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(REPO_ROOT / path, origin / path)
     _git(origin, "init", "-q", "-b", "main")
