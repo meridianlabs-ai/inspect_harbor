@@ -251,12 +251,24 @@ def load_harbor_tasks(
 def _disambiguate_sample_ids(harbor_tasks: list[HarborTask]) -> list[str]:
     """Return a unique ``Sample.id`` for each task."""
     name_counts = Counter(t.name for t in harbor_tasks)
-    return [
-        t.name
-        if name_counts[t.name] == 1
-        else f"{t.name}@{hashlib.sha256(str(t.task_dir).encode()).hexdigest()[:8]}"
-        for t in harbor_tasks
-    ]
+    used = {name for name, count in name_counts.items() if count == 1}
+    next_suffix: dict[str, int] = {}
+    ids: list[str] = []
+    for harbor_task in harbor_tasks:
+        if name_counts[harbor_task.name] == 1:
+            ids.append(harbor_task.name)
+            continue
+
+        digest = hashlib.sha256(str(harbor_task.task_dir).encode()).hexdigest()[:8]
+        base = f"{harbor_task.name}@{digest}"
+        sample_id = base
+        while sample_id in used:
+            suffix = next_suffix.get(base, 2)
+            sample_id = f"{base}#{suffix}"
+            next_suffix[base] = suffix + 1
+        used.add(sample_id)
+        ids.append(sample_id)
+    return ids
 
 
 def _build_harbor_tasks(
