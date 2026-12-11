@@ -1272,7 +1272,7 @@ dev = [
 requires-dist = [
     { name = "griffe", marker = "extra == 'doc'", specifier = ">=2" },
     { name = "httpx" },
-    { name = "inspect-ai", specifier = ">=0.3.264" },
+    { name = "inspect-ai", specifier = ">=0.3.289" },
     { name = "jupyter", marker = "extra == 'doc'" },
     { name = "markdown", marker = "extra == 'doc'" },
     { name = "packaging" },
