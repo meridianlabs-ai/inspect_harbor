@@ -25,7 +25,9 @@ checkout as text, without running that file. It accepts the directory only if:
        fills in may differ: the function name, which must pass the
        generator's `function_name_error` rule, the docstring text, and the
        `package_name` string, which must be a dataset slug. Every name in
-       the source is ASCII, so the text a reviewer reads is what is compared. Everything else
+       the source is ASCII, so the text a reviewer reads is what is compared,
+       and the comments are the templates' own (comments never reach the
+       syntax tree, but tool directives in them change what CI checks). Everything else
        (parameters, defaults, annotations, the decorator, and the keywords
        passed to `_harbor_base` and their order) must match the template.
 
@@ -44,8 +46,8 @@ When everything passes and `GITHUB_OUTPUT` is set, the two line lists are
 written there as the step outputs `stubbed` and `skipped`, each under a
 delimiter drawn at random for that write.
 
-On the first mismatch the script exits non-zero and names the file, the line
-and the rule. Messages never quote the files: the runner reads workflow
+On the first mismatch the script exits non-zero and names the file and the
+rule. Messages never quote the files: the runner reads workflow
 commands out of a step's output. To see the content, download the artifact
 from the run.
 """
@@ -312,7 +314,7 @@ def _check_tasks_module(source: bytes) -> int:
     # Python folds identifiers to NFKC, so `ｏracle` in the source is `oracle`
     # in the tree. Names must be ASCII, so the source shows what is compared.
     try:
-        tokens = list(tokenize.tokenize(io.BytesIO(source).readline))
+        tokens = _tokens(source)
     except (tokenize.TokenError, SyntaxError) as e:
         # `ast.parse` accepts some sources, such as two carriage returns in
         # a row, that the tokenizer rejects.
@@ -323,7 +325,9 @@ def _check_tasks_module(source: bytes) -> int:
                 f"{TASKS_FILE}: line {token.start[0]}: a name is not ASCII"
             )
 
-    header_template, function_template = _templates()
+    header_template, function_template, header_comments, function_comments = (
+        _templates()
+    )
     header = module.body[: len(header_template)]
     functions = module.body[len(header) :]
     if [ast.dump(s) for s in header] != [ast.dump(s) for s in header_template]:
@@ -338,15 +342,29 @@ def _check_tasks_module(source: bytes) -> int:
         problem = _function_problem(statement, function_template, seen)
         if problem is not None:
             raise CheckError(f"{TASKS_FILE}: line {statement.lineno}: {problem}")
+    # Comments never reach the syntax tree, but a tool directive such as
+    # `# ruff: noqa` or `# fmt: off` changes what the pull request's CI checks.
+    # The comments must be the templates' own.
+    expected = header_comments + function_comments * len(functions)
+    for token in tokens:
+        if token.type == tokenize.COMMENT and (
+            not expected or token.string != expected.pop(0)
+        ):
+            raise CheckError(
+                f"{TASKS_FILE}: line {token.start[0]}: a comment is not one "
+                "the templates write"
+            )
+    if expected:
+        raise CheckError(f"{TASKS_FILE}: a comment the templates write is missing")
     return len(functions)
 
 
-def _templates() -> tuple[list[ast.stmt], str]:
+def _templates() -> tuple[list[ast.stmt], str, list[str], list[str]]:
     """Parse the generator's templates from `TEMPLATES_FILE`.
 
     Returns:
-        The statements of the `_tasks.py` header, and the normalised dump of
-        one task function.
+        The statements of the `_tasks.py` header, the normalised dump of one
+        task function, and the comments of the header and of one function.
     """
     try:
         tree = ast.parse(TEMPLATES_FILE.read_bytes())
@@ -363,21 +381,31 @@ def _templates() -> tuple[list[ast.stmt], str]:
         ):
             text[node.targets[0].id] = node.value.value
     try:
-        header = ast.parse(text["TASKS_TEMPLATE"].format(functions="")).body
-        (function,) = ast.parse(
-            text["PACKAGE_TASK_TEMPLATE"].format(
-                func_name=_PLACEHOLDER_NAME,
-                description="",
-                package_name=_PLACEHOLDER_SLUG,
-                resolved_version="",
-            )
-        ).body
-    except (KeyError, ValueError, SyntaxError) as e:
+        header_text = text["TASKS_TEMPLATE"].format(functions="")
+        function_text = text["PACKAGE_TASK_TEMPLATE"].format(
+            func_name=_PLACEHOLDER_NAME,
+            description="",
+            package_name=_PLACEHOLDER_SLUG,
+            resolved_version="",
+        )
+        header = ast.parse(header_text).body
+        (function,) = ast.parse(function_text).body
+        header_comments = _comments(_tokens(header_text.encode()))
+        function_comments = _comments(_tokens(function_text.encode()))
+    except (KeyError, ValueError, SyntaxError, tokenize.TokenError) as e:
         raise CheckError(f"{TEMPLATES_FILE.name}: has no usable templates") from e
     if not isinstance(function, ast.FunctionDef):
         raise CheckError(f"{TEMPLATES_FILE.name}: has no usable templates")
     dump, _ = _normalised(function)
-    return header, dump
+    return header, dump, header_comments, function_comments
+
+
+def _tokens(source: bytes) -> list[tokenize.TokenInfo]:
+    return list(tokenize.tokenize(io.BytesIO(source).readline))
+
+
+def _comments(tokens: list[tokenize.TokenInfo]) -> list[str]:
+    return [t.string for t in tokens if t.type == tokenize.COMMENT]
 
 
 def _function_problem(node: ast.stmt, template: str, seen: set[str]) -> str | None:

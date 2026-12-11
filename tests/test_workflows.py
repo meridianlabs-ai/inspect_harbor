@@ -497,6 +497,10 @@ def test_registry_handoff_uses_only_checked_files(
     if artifact != "unchanged":
         with open(generate / GENERATED[0], "a") as f:
             f.write(NEW_TASK)
+        # The YAML files change too, so a missing copy shows below.
+        for path in GENERATED[1:]:
+            with open(generate / path, "a") as f:
+                f.write("# changed\n")
     stubbed = "" if artifact == "unchanged" else "acme/new\n"
     (generate_temp / "stubbed.txt").write_text(stubbed)
     (generate_temp / "skipped.txt").write_text("")
@@ -537,7 +541,10 @@ def test_registry_handoff_uses_only_checked_files(
     if artifact == "changed":
         assert outputs == {"stubbed": "acme/new", "skipped": "", "changed": "true"}
         # All the pull request step would commit.
-        assert _git(open_pr, "status", "--porcelain") == f"M {GENERATED[0]}"
+        status = _git(open_pr, "status", "--porcelain").splitlines()
+        assert sorted(line.strip() for line in status) == sorted(
+            f"M {path}" for path in GENERATED
+        )
         assert (open_pr / GENERATED[0]).read_text().endswith(NEW_TASK)
     else:
         assert outputs == {"stubbed": "", "skipped": ""}

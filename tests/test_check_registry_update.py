@@ -34,16 +34,16 @@ REAL_FILES = {
     "overrides.yml": REPO_ROOT / "docs" / "overrides.yml",
 }
 
+# Text that must never reach the step's output: the runner would act on it.
+COMMAND = "##[set-output name=stubbed;]x"
 FUNCTION = PACKAGE_TASK_TEMPLATE.format(
     func_name="acme_bench",
-    description="Acme bench.",
+    description=f"Acme bench. {COMMAND}",
     package_name="acme/bench",
     resolved_version="sha256:abc",
 )
 # One task function, exactly as the generator's templates write it.
 MODULE = TASKS_TEMPLATE.format(functions=FUNCTION)
-# Text that must never reach the step's output: the runner would act on it.
-COMMAND = "##[set-output name=stubbed;]x"
 
 
 @pytest.fixture
@@ -176,15 +176,30 @@ def test_real_generated_files_pass(artifact: Path, tmp_path: Path) -> None:
         pytest.param(FUNCTION, "", id="no-functions"),
         pytest.param("def acme_bench(", "def acme_bench(:", id="syntax-error"),
         pytest.param("", "\r\r\n", id="does-not-tokenize"),
+        pytest.param(
+            "# ruff: noqa: D205, D400, D401, D403, D404",
+            "# ruff: noqa\n# fmt: off",
+            id="other-header-comment",
+        ),
+        pytest.param(
+            "# ruff: noqa: D205, D400, D401, D403, D404\n", "", id="no-comment"
+        ),
+        pytest.param("", f"# {COMMAND}\n", id="extra-comment"),
+        pytest.param(
+            "package_ref=ref,", "package_ref=ref,  # noqa", id="comment-in-function"
+        ),
     ],
 )
 def test_module_of_another_shape_is_rejected(old: str, new: str) -> None:
-    """Anything but the docstring, the imports and generated functions fails."""
-    comment = f"# {COMMAND}\n"
-    assert old in MODULE and check.check_tasks_module((MODULE + comment).encode())
+    """Anything but the docstring, the imports and generated functions fails.
+
+    The function's docstring carries a workflow command, which no message
+    may quote.
+    """
+    assert old in MODULE and check.check_tasks_module(MODULE.encode())
     altered = MODULE.replace(old, new, 1) if old else MODULE + new
     with pytest.raises(check.CheckError) as error:
-        check.check_tasks_module((altered + comment).encode())
+        check.check_tasks_module(altered.encode())
     assert "##[" not in str(error.value)
 
 
