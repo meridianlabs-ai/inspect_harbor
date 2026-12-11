@@ -22,7 +22,8 @@ checkout as text, without running that file. It accepts the directory only if:
     2. `_tasks.py` is built from the generator's templates: the header of
        `TASKS_TEMPLATE`, then functions that each parse to the same syntax
        tree as `PACKAGE_TASK_TEMPLATE`. Only the three values the generator
-       fills in may differ: the function name, the docstring text, and the
+       fills in may differ: the function name, which must pass the
+       generator's `function_name_error` rule, the docstring text, and the
        `package_name` string, which must be a dataset slug. Everything else
        (parameters, defaults, annotations, the decorator, and the keywords
        passed to `_harbor_base` and their order) must match the template.
@@ -33,8 +34,10 @@ checkout as text, without running that file. It accepts the directory only if:
        request body.
 
 `registry-listing.yml` and `overrides.yml` are checked only by name, kind and
-size: the standard library has no YAML parser. The pull request's own CI
-parses both (the `validate-overrides` job and tests/test_generate_tasks.py).
+size: the standard library has no YAML parser. On a pull request to `main`,
+Build parses both (the `validate-overrides` job and
+tests/test_generate_tasks.py). A manual run on another branch opens its pull
+request against that branch, where Build does not run.
 
 When everything passes and `GITHUB_OUTPUT` is set, the two line lists are
 written there as the step outputs `stubbed` and `skipped`, each under a
@@ -49,8 +52,10 @@ from the run.
 from __future__ import annotations
 
 import ast
+import builtins
 import copy
 import io
+import keyword
 import os
 import re
 import secrets
@@ -91,7 +96,11 @@ MAX_SKIPPED_LINES = 10
 
 # The generator's templates, read as text from the checkout.
 TEMPLATES_FILE = Path(__file__).resolve().parent / "_templates.py"
+# The generator's `function_name_error` rule: this pattern, not a keyword,
+# not a builtin and not one of these names, which would replace the decorator
+# or a package export through `from inspect_harbor._tasks import *`.
 _FUNCTION_NAME = re.compile(r"[a-z][a-z0-9_]*")
+RESERVED_FUNCTION_NAMES = frozenset({"task", "harbor", "harbor_scorer", "oracle"})
 # What a function's name, docstring and slug are replaced with before its
 # syntax tree is compared with the template's.
 _PLACEHOLDER_NAME = "generated_task"
@@ -301,7 +310,7 @@ def _check_tasks_module(source: bytes) -> int:
     except (ValueError, Warning) as e:
         raise CheckError(f"{TASKS_FILE}: does not parse as Python") from e
 
-    header_template, function_template, used_names = _templates()
+    header_template, function_template = _templates()
     header = module.body[: len(header_template)]
     functions = module.body[len(header) :]
     if [ast.dump(s) for s in header] != [ast.dump(s) for s in header_template]:
@@ -313,19 +322,18 @@ def _check_tasks_module(source: bytes) -> int:
         raise CheckError(f"{TASKS_FILE}: has no task functions")
     seen: set[str] = set()
     for statement in functions:
-        problem = _function_problem(statement, function_template, used_names, seen)
+        problem = _function_problem(statement, function_template, seen)
         if problem is not None:
             raise CheckError(f"{TASKS_FILE}: line {statement.lineno}: {problem}")
     return len(functions)
 
 
-def _templates() -> tuple[list[ast.stmt], str, frozenset[str]]:
+def _templates() -> tuple[list[ast.stmt], str]:
     """Parse the generator's templates from `TEMPLATES_FILE`.
 
     Returns:
-        The statements of the `_tasks.py` header, the normalised dump of one
-        task function, and the global names that function reads, which no
-        generated function may rebind.
+        The statements of the `_tasks.py` header, and the normalised dump of
+        one task function.
     """
     try:
         tree = ast.parse(TEMPLATES_FILE.read_bytes())
@@ -355,23 +363,20 @@ def _templates() -> tuple[list[ast.stmt], str, frozenset[str]]:
         raise CheckError(f"{TEMPLATES_FILE.name}: has no usable templates") from e
     if not isinstance(function, ast.FunctionDef):
         raise CheckError(f"{TEMPLATES_FILE.name}: has no usable templates")
-    parameters = {a.arg for a in function.args.args}
-    used_names = frozenset(
-        n.id
-        for n in ast.walk(function)
-        if isinstance(n, ast.Name) and n.id not in parameters
-    )
     dump, _ = _normalised(function)
-    return header, dump, used_names
+    return header, dump
 
 
-def _function_problem(
-    node: ast.stmt, template: str, used_names: frozenset[str], seen: set[str]
-) -> str | None:
+def _function_problem(node: ast.stmt, template: str, seen: set[str]) -> str | None:
     """Say why `node` isn't a function built from the template, or return None."""
     if not isinstance(node, ast.FunctionDef):
         return "only @task functions may follow the imports"
-    if not _FUNCTION_NAME.fullmatch(node.name) or node.name in used_names:
+    if (
+        not _FUNCTION_NAME.fullmatch(node.name)
+        or keyword.iskeyword(node.name)
+        or node.name in vars(builtins)
+        or node.name in RESERVED_FUNCTION_NAMES
+    ):
         return "the function name is not one the generator writes"
     if node.name in seen:
         return "the function name is defined twice"
@@ -398,16 +403,16 @@ def _normalised(node: ast.FunctionDef) -> tuple[str, str | None]:
     slug = None
     returned = clone.body[-1] if clone.body else None
     if isinstance(returned, ast.Return) and isinstance(returned.value, ast.Call):
-        for keyword in returned.value.keywords:
-            value = keyword.value
+        for argument in returned.value.keywords:
+            value = argument.value
             if (
-                keyword.arg == "package_name"
+                argument.arg == "package_name"
                 and isinstance(value, ast.Constant)
                 and isinstance(value.value, str)
                 and slug is None
             ):
                 slug = value.value
-                keyword.value = ast.Constant(_PLACEHOLDER_SLUG)
+                argument.value = ast.Constant(_PLACEHOLDER_SLUG)
     return ast.dump(clone), slug
 
 

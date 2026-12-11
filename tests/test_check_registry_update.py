@@ -18,7 +18,11 @@ sys.path.insert(0, str(Path(__file__).parent.parent / "scripts"))
 
 import check_registry_update as check  # noqa: E402
 from _templates import PACKAGE_TASK_TEMPLATE, TASKS_TEMPLATE  # noqa: E402
-from generate_tasks import MAX_SKIPPED, _one_line  # noqa: E402
+from generate_tasks import (  # noqa: E402
+    MAX_SKIPPED,
+    RESERVED_FUNCTION_NAMES,
+    _one_line,
+)
 
 REPO_ROOT = Path(__file__).parent.parent
 SCRIPT = REPO_ROOT / "scripts" / "check_registry_update.py"
@@ -150,6 +154,10 @@ def test_real_generated_files_pass(artifact: Path, tmp_path: Path) -> None:
         pytest.param("def acme_bench(", "async def acme_bench(", id="async"),
         pytest.param("def acme_bench(", "def task(", id="replaces-the-decorator"),
         pytest.param("def acme_bench(", "def str(", id="replaces-a-type"),
+        pytest.param("def acme_bench(", "def oracle(", id="replaces-an-export"),
+        pytest.param("def acme_bench(", "def harbor(", id="replaces-the-task"),
+        pytest.param("def acme_bench(", "def print(", id="replaces-a-builtin"),
+        pytest.param("def acme_bench(", "def dict(", id="replaces-an-unused-type"),
         pytest.param(
             "import harbor as _harbor_base",
             "import oracle as _harbor_base",
@@ -250,6 +258,7 @@ def test_line_list_off_pattern_is_rejected(
 def test_generator_lines_fit_the_patterns() -> None:
     """What the generator prints for the pull request body passes the check."""
     assert check.MAX_SKIPPED_LINES == MAX_SKIPPED
+    assert check.RESERVED_FUNCTION_NAMES == RESERVED_FUNCTION_NAMES
     listed = yaml.safe_load(REAL_FILES["overrides.yml"].read_text())
     assert all(check.STUBBED_LINE.fullmatch(slug) for slug in listed)
     # A skipped dataset's slug failed the slug check, so it can be any text.
