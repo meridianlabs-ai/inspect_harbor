@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.0.2](https://github.com/meridianlabs-ai/inspect_harbor/compare/v1.0.1...v1.0.2) (2026-12-11)
+
+
+### Bug Fixes
+
+* require inspect-ai &gt;=0.3.289 ([#273](https://github.com/meridianlabs-ai/inspect_harbor/issues/273)) ([b97c911](https://github.com/meridianlabs-ai/inspect_harbor/commit/b97c9116f6fc32502c1d7e446b6a07c2645f3d5b))
+* validate hub task identifiers and archive paths ([#272](https://github.com/meridianlabs-ai/inspect_harbor/issues/272)) ([06c4f67](https://github.com/meridianlabs-ai/inspect_harbor/commit/06c4f67e829bc499c4dcd110465c50fa4b5813bd))
+
 ## [1.0.1](https://github.com/meridianlabs-ai/inspect_harbor/compare/v1.0.0...v1.0.1) (2026-12-08)
 
 
