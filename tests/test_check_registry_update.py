@@ -175,6 +175,7 @@ def test_real_generated_files_pass(artifact: Path, tmp_path: Path) -> None:
         pytest.param("", FUNCTION, id="function-defined-twice"),
         pytest.param(FUNCTION, "", id="no-functions"),
         pytest.param("def acme_bench(", "def acme_bench(:", id="syntax-error"),
+        pytest.param("", "\r\r\n", id="does-not-tokenize"),
     ],
 )
 def test_module_of_another_shape_is_rejected(old: str, new: str) -> None:

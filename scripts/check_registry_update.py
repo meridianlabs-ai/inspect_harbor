@@ -311,7 +311,13 @@ def _check_tasks_module(source: bytes) -> int:
         raise CheckError(f"{TASKS_FILE}: does not parse as Python") from e
     # Python folds identifiers to NFKC, so `ｏracle` in the source is `oracle`
     # in the tree. Names must be ASCII, so the source shows what is compared.
-    for token in tokenize.tokenize(io.BytesIO(source).readline):
+    try:
+        tokens = list(tokenize.tokenize(io.BytesIO(source).readline))
+    except (tokenize.TokenError, SyntaxError) as e:
+        # `ast.parse` accepts some sources, such as two carriage returns in
+        # a row, that the tokenizer rejects.
+        raise CheckError(f"{TASKS_FILE}: does not tokenize as Python") from e
+    for token in tokens:
         if token.type == tokenize.NAME and not token.string.isascii():
             raise CheckError(
                 f"{TASKS_FILE}: line {token.start[0]}: a name is not ASCII"
