@@ -22,6 +22,8 @@ from generate_tasks import (  # noqa: E402
     MAX_SKIPPED,
     RESERVED_FUNCTION_NAMES,
     _one_line,
+    drop_invalid_slugs,
+    slug_error,
 )
 
 REPO_ROOT = Path(__file__).parent.parent
@@ -227,7 +229,6 @@ def test_artifact_of_another_layout_is_rejected(
         pytest.param("stubbed.txt", "acme/new", id="stubbed-no-newline"),
         pytest.param("stubbed.txt", "acme/new\r\n", id="stubbed-carriage-return"),
         pytest.param("stubbed.txt", "acme/new\n\nEOF\n", id="stubbed-blank-line"),
-        pytest.param("stubbed.txt", f"a/{'b' * 199}\n", id="stubbed-too-long"),
         pytest.param("skipped.txt", f"a/b: {COMMAND}\n```\n", id="skipped-backticks"),
         pytest.param("skipped.txt", "a/b: \x1b[31mx\n", id="skipped-control"),
         pytest.param("skipped.txt", "a/b: café\n", id="skipped-not-ascii"),
@@ -265,3 +266,11 @@ def test_generator_lines_fit_the_patterns() -> None:
     slug = "bad/`sl\x1b[31mug‮\n::error::x"
     line = f"{_one_line(slug)}: {_one_line('does not compile: `x`')}"
     assert check.SKIPPED_LINE.fullmatch(line)
+
+    # No length bound: a long valid slug, and a long name the generator skips
+    # and escapes to a line of over 1,000 characters, both pass.
+    long_slug = "acme/" + "b" * 300
+    assert slug_error(long_slug) is None and check.STUBBED_LINE.fullmatch(long_slug)
+    _, (skipped,) = drop_invalid_slugs({("acme", "測" * 160)}, {})
+    line = f"{_one_line(skipped.slug)}: {_one_line(skipped.reason)}"
+    assert len(line) > 1000 and check.SKIPPED_LINE.fullmatch(line)

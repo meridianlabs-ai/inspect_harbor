@@ -83,14 +83,13 @@ SIZE_LIMITS = {
 
 # A slug that passes the generator's `slug_error` (its `_SLUG_RE`).
 SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*")
-# The same, with a bound on its length.
-STUBBED_LINE = re.compile(
-    r"(?=.{3,200}\Z)[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*"
-)
+# The line patterns set no length: the generator sets none, and a line it
+# printed must not stop the run. `SIZE_LIMITS` bounds each file.
+STUBBED_LINE = SLUG
 # What the generator's `_one_line` leaves: printable ASCII with no backtick,
 # so a line can't close the code block it sits in. A slug that failed the
 # generator's checks can be any such text.
-SKIPPED_LINE = re.compile(r"(?=.*: )[\x20-\x5f\x61-\x7e]{3,1000}")
+SKIPPED_LINE = re.compile(r"(?=.*: )[\x20-\x5f\x61-\x7e]{3,}")
 # The generator stops above this many skipped datasets (its `MAX_SKIPPED`).
 MAX_SKIPPED_LINES = 10
 
