@@ -16,7 +16,6 @@ from inspect_harbor._harbor.models import MAIN_SERVICE_NAME, TaskConfig
 from inspect_harbor._harbor.paths import EnvironmentPaths
 from inspect_harbor._harbor.sandbox_utils import (
     cleanup_sandbox_directories,
-    cleanup_sandbox_env_vars,
     copy_directory_to_sandbox,
     resolve_env_vars,
 )
@@ -147,8 +146,9 @@ def harbor_scorer(
             metadata={"reward_dict": reward_dict} if reward_dict else None,
         )
 
+        # The verifier env needs no cleanup: it was passed to the one exec that
+        # ran the script and was never part of the sandbox's own environment.
         await cleanup_sandbox_directories("/tests", "/logs/verifier", "/logs/artifacts")
-        await cleanup_sandbox_env_vars(list(verifier_env.keys()))
 
         return score_result
 
