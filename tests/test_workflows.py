@@ -1,4 +1,4 @@
-"""Tests for Build's permissions.
+"""Tests for the workflows' permissions.
 
 Build runs every same-repository pull request's code, including its build and
 dependency configuration (pyproject.toml, uv.lock). So no Build job that
@@ -7,18 +7,33 @@ checks out the branch may hold a write permission or leave the job token in
 py-test computes main's coverage data read-only and hands the commit to the
 `coverage` job as a git bundle; that handoff is run here against local
 repositories with the workflow's own step scripts.
+
+The nightly registry update has the same shape. Its `generate` job installs
+the project and runs the generator read-only, and hands the generated files
+to `open-pr` as an artifact. `open-pr` holds the write permissions and the
+pull request token, and runs only git, cp and the standard-library check of
+that artifact. That handoff is run here too.
 """
 
 import os
+import re
+import shutil
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
 import pytest
 import yaml
 
-WORKFLOWS = Path(__file__).parent.parent / ".github" / "workflows"
+REPO_ROOT = Path(__file__).parent.parent
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+
+from _templates import PACKAGE_TASK_TEMPLATE  # noqa: E402
+
+WORKFLOWS = REPO_ROOT / ".github" / "workflows"
 BUILD = WORKFLOWS / "build.yaml"
+REGISTRY = WORKFLOWS / "update-registry.yml"
 
 # The `main` ruleset's required status checks.
 REQUIRED_CHECKS = {
@@ -76,8 +91,9 @@ def test_build_keeps_the_required_check_names() -> None:
     assert checks == REQUIRED_CHECKS
 
 
-def _steps(job: str) -> dict[str, dict[str, Any]]:
-    return {s.get("id", s.get("name")): s for s in _load(BUILD)["jobs"][job]["steps"]}
+def _steps(job: str, workflow: Path = BUILD) -> dict[str, dict[str, Any]]:
+    steps = _load(workflow)["jobs"][job]["steps"]
+    return {s.get("id", s.get("name")): s for s in steps}
 
 
 MAIN_PUSH = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
@@ -170,9 +186,11 @@ def _git(cwd: Path, *args: str) -> str:
     ).stdout.strip()
 
 
-def _run_step(cwd: Path, job: str, name: str, env: dict[str, str]) -> None:
+def _run_step(
+    cwd: Path, job: str, name: str, env: dict[str, str], workflow: Path = BUILD
+) -> None:
     subprocess.run(
-        ["bash", "-euo", "pipefail", "-c", _steps(job)[name]["run"]],
+        ["bash", "-euo", "pipefail", "-c", _steps(job, workflow)[name]["run"]],
         cwd=cwd,
         env={**os.environ, **GIT_ENV, **env},
         check=True,
@@ -313,3 +331,221 @@ def test_coverage_data_push_is_fast_forward_only(tmp_path: Path) -> None:
             {"BRANCH": BRANCH, "ORIGIN": str(origin), "GH_TOKEN": "not-a-token"},
         )
     assert _git(origin, "rev-parse", f"refs/heads/{BRANCH}") == moved
+
+
+# The nightly registry update: update-registry.yml.
+
+CHECKER = "scripts/check_registry_update.py"
+# The checker reads the generator's templates from the checkout.
+TEMPLATES = "scripts/_templates.py"
+GENERATED = (
+    "src/inspect_harbor/_tasks.py",
+    "docs/registry-listing.yml",
+    "docs/overrides.yml",
+)
+ARTIFACT = "${{ runner.temp }}/registry-update"
+PIN = re.compile(r"^\s*(?:- )?uses: (\S+)@(\S+)(.*)$", re.MULTILINE)
+
+
+def test_registry_generator_runs_without_write_credentials() -> None:
+    """Only `open-pr` can write or read a secret, and it runs nothing installed.
+
+    `generate`, which installs the project and runs the generator, is
+    read-only, keeps no token in .git/config and passes on one artifact.
+    """
+    workflow = _load(REGISTRY)
+    # Permissions are set per job.
+    assert "permissions" not in workflow
+    assert list(workflow["jobs"]) == ["generate", "open-pr"]
+    generate, open_pr = workflow["jobs"].values()
+    assert generate["permissions"] == {"contents": "read"}
+    assert open_pr["permissions"] == {"contents": "write", "pull-requests": "write"}
+    assert open_pr["needs"] == "generate"
+    for job in (generate, open_pr):
+        (checkout,) = [
+            s for s in job["steps"] if s.get("uses", "").startswith("actions/checkout@")
+        ]
+        # No `ref`: both jobs check out the commit the run started from.
+        assert checkout["with"] == {"persist-credentials": False}
+
+    # Nothing but the artifact passes from `generate` to `open-pr`, and it is
+    # downloaded outside the checkout.
+    assert "outputs" not in generate
+    assert "needs." not in str(open_pr)
+    upload = _steps("generate", REGISTRY)["Store the generated files"]
+    assert upload["with"] == {
+        "name": "registry-update",
+        "path": ARTIFACT,
+        "if-no-files-found": "error",
+    }
+    steps = _steps("open-pr", REGISTRY)
+    assert list(steps) == [
+        "Checkout repository",
+        "Download the generated files",
+        "check",
+        "Copy the generated files into place",
+        "git-check",
+        "Create Pull Request",
+    ]
+    # A failed step stops the job: nothing may run after a rejected check.
+    for job in (generate, open_pr):
+        assert "continue-on-error" not in job and "if" not in job
+        for step in job["steps"]:
+            assert "continue-on-error" not in step, step
+    assert [name for name, s in steps.items() if "if" in s] == ["Create Pull Request"]
+    assert steps["Download the generated files"]["with"] == {
+        "name": "registry-update",
+        "path": ARTIFACT,
+    }
+
+    # `open-pr` has no install step, and its scripts call no installed tool:
+    # the one Python it runs is the runner's, on the standard-library check.
+    assert _actions(open_pr) == [
+        "actions/checkout",
+        "actions/download-artifact",
+        "peter-evans/create-pull-request",
+    ]
+    runs = [s["run"] for s in steps.values() if "run" in s]
+    for run in runs:
+        assert not re.search(r"\b(uv|uvx|pip|pipx)\b", run), run
+    assert [line for run in runs for line in run.splitlines() if "python" in line] == [
+        f'python3 -I {CHECKER} "$RUNNER_TEMP/registry-update"'
+    ]
+
+    # The only secret is the token of the step that opens the pull request.
+    outside_jobs = {k: v for k, v in workflow.items() if k != "jobs"}
+    assert "secrets." not in str(outside_jobs).lower()
+    assert "secrets." not in str(generate).lower()
+    assert [name for name, s in steps.items() if "secrets." in str(s).lower()] == [
+        "Create Pull Request"
+    ]
+
+    # The pull request's expressions name earlier steps of its own job. The
+    # handoff test below reads back the outputs those steps write.
+    pull_request = steps["Create Pull Request"]
+    assert set(
+        re.findall(
+            r"steps\.([\w-]+)\.outputs\.(\w+)",
+            pull_request["if"] + pull_request["with"]["body"],
+        )
+    ) == {("git-check", "changed"), ("check", "stubbed"), ("check", "skipped")}
+
+
+def test_registry_workflow_actions_are_pinned() -> None:
+    """Each action is pinned to a commit; the artifact actions match Build's."""
+    pins = PIN.findall(REGISTRY.read_text())
+    assert len(pins) == 6
+    for action, ref, comment in pins:
+        assert re.fullmatch(r"[0-9a-f]{40}", ref), action
+        assert re.fullmatch(r" # \S+", comment), action
+    artifact_pins = {pin for pin in pins if pin[0].endswith("-artifact")}
+    assert len(artifact_pins) == 2
+    assert artifact_pins <= set(PIN.findall(BUILD.read_text()))
+
+
+# A function from the generator's template, as a new dataset adds one.
+NEW_TASK = PACKAGE_TASK_TEMPLATE.format(
+    func_name="acme_new",
+    description="Acme.",
+    package_name="acme/new",
+    resolved_version="sha256:abc",
+)
+
+
+def _step_outputs(path: Path) -> dict[str, str]:
+    """Read a GITHUB_OUTPUT file: `name=value` lines and delimited blocks."""
+    outputs: dict[str, str] = {}
+    lines = iter(path.read_text().splitlines() if path.exists() else [])
+    for line in lines:
+        name, block, delimiter = line.partition("<<")
+        if block and "=" not in name:
+            value: list[str] = []
+            for row in lines:
+                if row == delimiter:
+                    break
+                value.append(row)
+            outputs[name] = "\n".join(value)
+        else:
+            name, _, outputs[name] = line.partition("=")
+    return outputs
+
+
+@pytest.mark.parametrize("artifact", ["changed", "unchanged", "extra file", "symlink"])
+def test_registry_handoff_uses_only_checked_files(
+    tmp_path: Path, artifact: str
+) -> None:
+    """`open-pr` copies in only an artifact that passed the check.
+
+    Runs the workflow's own step scripts: `generate` collects its files, and
+    `open-pr` checks them, copies them into its checkout and tests for a
+    change.
+    """
+    origin = tmp_path / "origin"
+    for path in (*GENERATED, CHECKER, TEMPLATES):
+        (origin / path).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(REPO_ROOT / path, origin / path)
+    _git(origin, "init", "-q", "-b", "main")
+    _git(origin, "add", ".")
+    _git(origin, "commit", "-q", "-m", "main")
+    generate, open_pr = tmp_path / "generate", tmp_path / "open-pr"
+    for checkout in (generate, open_pr):
+        _git(tmp_path, "clone", "-q", str(origin), str(checkout))
+
+    # What the generator and the "Generate tasks" step leave behind.
+    generate_temp = tmp_path / "generate-temp"
+    generate_temp.mkdir()
+    if artifact != "unchanged":
+        with open(generate / GENERATED[0], "a") as f:
+            f.write(NEW_TASK)
+        # The YAML files change too, so a missing copy shows below.
+        for path in GENERATED[1:]:
+            with open(generate / path, "a") as f:
+                f.write("# changed\n")
+    stubbed = "" if artifact == "unchanged" else "acme/new\n"
+    (generate_temp / "stubbed.txt").write_text(stubbed)
+    (generate_temp / "skipped.txt").write_text("")
+    _run_step(
+        generate,
+        "generate",
+        "Collect the generated files",
+        {"RUNNER_TEMP": str(generate_temp)},
+        REGISTRY,
+    )
+
+    # The upload and download move that one directory and nothing else.
+    open_pr_temp = tmp_path / "open-pr-temp"
+    received = open_pr_temp / "registry-update"
+    shutil.copytree(generate_temp / "registry-update", received)
+    if artifact == "extra file":
+        (received / "conftest.py").write_text("raise SystemExit\n")
+    elif artifact == "symlink":
+        (received / "overrides.yml").unlink()
+        (received / "overrides.yml").symlink_to(open_pr / ".git" / "config")
+    output = tmp_path / "github-output"
+
+    def run(step: str) -> None:
+        env = {"RUNNER_TEMP": str(open_pr_temp), "GITHUB_OUTPUT": str(output)}
+        _run_step(open_pr, "open-pr", step, env, REGISTRY)
+
+    if artifact in ("extra file", "symlink"):
+        with pytest.raises(subprocess.CalledProcessError):
+            run("check")
+        # The job stops here, with nothing copied and no output written.
+        assert _git(open_pr, "status", "--porcelain") == ""
+        assert _step_outputs(output) == {}
+        return
+
+    for step in ("check", "Copy the generated files into place", "git-check"):
+        run(step)
+    outputs = _step_outputs(output)
+    if artifact == "changed":
+        assert outputs == {"stubbed": "acme/new", "skipped": "", "changed": "true"}
+        # All the pull request step would commit.
+        status = _git(open_pr, "status", "--porcelain").splitlines()
+        assert sorted(line.strip() for line in status) == sorted(
+            f"M {path}" for path in GENERATED
+        )
+        assert (open_pr / GENERATED[0]).read_text().endswith(NEW_TASK)
+    else:
+        assert outputs == {"stubbed": "", "skipped": ""}
+        assert _git(open_pr, "status", "--porcelain") == ""

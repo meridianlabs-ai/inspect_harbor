@@ -6,20 +6,28 @@ on:
     - cron: '0 0 * * *'
   workflow_dispatch:  # Allow manual trigger
 
-permissions:
-  contents: write
-  pull-requests: write
-
+# Two jobs, so the registry generator runs without write credentials.
+# `generate` installs the project and runs the generator, ruff and pyright
+# with a read-only token and no secret, then uploads the files it produced.
+# `open-pr` holds the write permissions and the token that opens the pull
+# request; it installs nothing and runs nothing from the project except one
+# standard-library script that checks those files before they are used.
+# tests/test_workflows.py asserts this shape. Permissions are set per job.
 jobs:
-  update-tasks:
-    name: Generate and update registry tasks
+  generate:
+    name: Generate registry tasks
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      # This job can write, so it restores no Actions cache.
+      # What this job produces goes into a pull request, so it restores no
+      # Actions cache.
       - name: Install dependencies
         uses: meridianlabs-ai/actions/install-python-dependencies@6fe6acfaeb946d22dd4fb673c744a3591eab0d91 # main
         with:
@@ -29,10 +37,7 @@ jobs:
           actions-cache: none
 
       - name: Generate tasks
-        id: generate
         run: |
-          # Write workflow-only artifacts under $RUNNER_TEMP so they never
-          # enter the working tree and get committed by create-pull-request.
           # Print stderr before failing: when the generator stops on purpose
           # (too many skips, or a listed dataset fails a check), its reason
           # is only in this file.
@@ -60,14 +65,6 @@ jobs:
               echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
           fi
-          {
-            echo "stubbed<<EOF"
-            cat "$RUNNER_TEMP/stubbed.txt"
-            echo "EOF"
-            echo "skipped<<EOF"
-            cat "$RUNNER_TEMP/skipped.txt"
-            echo "EOF"
-          } >> "$GITHUB_OUTPUT"
 
       - name: Apply linting fixes and formatting
         run: |
@@ -77,10 +74,70 @@ jobs:
       - name: Run type checks
         run: uv run --no-sync pyright src/inspect_harbor/_tasks.py
 
+      # All that leaves this job: the three generated files and the two
+      # line lists for the pull request body, in one flat directory.
+      - name: Collect the generated files
+        run: |
+          git --no-pager diff --stat -- src/inspect_harbor/_tasks.py docs/registry-listing.yml docs/overrides.yml
+          mkdir "$RUNNER_TEMP/registry-update"
+          cp src/inspect_harbor/_tasks.py docs/registry-listing.yml docs/overrides.yml \
+            "$RUNNER_TEMP/stubbed.txt" "$RUNNER_TEMP/skipped.txt" \
+            "$RUNNER_TEMP/registry-update/"
+
+      - name: Store the generated files
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: registry-update
+          path: ${{ runner.temp }}/registry-update
+          if-no-files-found: error
+
+  # Opens the pull request from the files `generate` stored. The only job
+  # that can write and the only one that reads a secret, so it runs no
+  # installed code: git, cp and scripts/check_registry_update.py from the
+  # checkout, on the runner's own Python.
+  open-pr:
+    name: Open the registry update pull request
+    needs: generate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+
+    steps:
+      # No `ref`, as in `generate`: both jobs check out the commit the run
+      # started from, so the files are compared with the tree they were
+      # generated from.
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Outside the checkout: nothing reaches the working tree unchecked.
+      - name: Download the generated files
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: registry-update
+          path: ${{ runner.temp }}/registry-update
+
+      # Fails unless the directory holds exactly the five files, _tasks.py
+      # has the generated shape and every line of the two lists matches its
+      # pattern. Then writes the lists as the outputs `stubbed` and `skipped`
+      # for the body below. -I: the script imports only the standard library.
+      - name: Check the generated files
+        id: check
+        run: python3 -I scripts/check_registry_update.py "$RUNNER_TEMP/registry-update"
+
+      - name: Copy the generated files into place
+        run: |
+          cp "$RUNNER_TEMP/registry-update/_tasks.py" src/inspect_harbor/_tasks.py
+          cp "$RUNNER_TEMP/registry-update/registry-listing.yml" docs/registry-listing.yml
+          cp "$RUNNER_TEMP/registry-update/overrides.yml" docs/overrides.yml
+
       - name: Check for changes
         id: git-check
         run: |
-          git diff --exit-code src/inspect_harbor/_tasks.py docs/registry-listing.yml docs/overrides.yml || echo "changed=true" >> $GITHUB_OUTPUT
+          # --quiet keeps the generated text out of this job's log.
+          git diff --exit-code --quiet -- src/inspect_harbor/_tasks.py docs/registry-listing.yml docs/overrides.yml || echo "changed=true" >> "$GITHUB_OUTPUT"
 
       - name: Create Pull Request
         if: steps.git-check.outputs.changed == 'true'
@@ -103,7 +160,7 @@ jobs:
             The following datasets were added to `docs/overrides.yml` with empty `categories`. Fill in one or more categories (see vocabulary in the file's header) before merging, or the `validate-overrides` CI check will block this PR:
 
             ```
-            ${{ steps.generate.outputs.stubbed || '(none — all datasets already had overrides)' }}
+            ${{ steps.check.outputs.stubbed || '(none — all datasets already had overrides)' }}
             ```
 
             ### Skipped datasets
@@ -111,7 +168,7 @@ jobs:
             These new datasets failed a name, slug or compile check and were left out of this PR. Exclude each in `docs/exclude.yml` or, for a name problem, add a `function_name:` override in `docs/overrides.yml`:
 
             ```
-            ${{ steps.generate.outputs.skipped || '(none)' }}
+            ${{ steps.check.outputs.skipped || '(none)' }}
             ```
 
             ### 📤 After merging: docs go live with the next release
