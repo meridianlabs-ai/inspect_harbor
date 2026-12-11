@@ -11,6 +11,10 @@ resolves every hub dataset through this client, so a change to the dataset
 or task-listing queries fails that job; the task-version RPC and archive
 download are only exercised by evals and the opt-in parity test in
 ``tests/manual``.
+
+Design note: the org, name, digest and archive path in a hub response are
+validated before they become a cache path or a storage URL, and task
+directories are written only under the cache's ``hub`` directory.
 """
 
 import asyncio
@@ -37,6 +41,7 @@ from tenacity import (
 
 from inspect_harbor._harbor.cache import cache_root
 from inspect_harbor._harbor.models import ORG_NAME_PATTERN
+from inspect_harbor._harbor.paths import safe_path_component
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +55,7 @@ STORAGE_BUCKET = "packages"
 _DATASET_VERSION_FIELDS = "id,revision,content_hash,description,yanked_at,yanked_reason"
 _PACKAGE_EMBED = "package:package_id!inner(name,type,org:org_id!inner(name))"
 _TASK_ROWS_SELECT = "task_version:task_version_id(content_hash,package:package_id(name,org:org_id(name)))"
+_DIGEST_PATTERN = re.compile(r"[0-9a-f]{64}")
 
 
 class RefType(str, Enum):
@@ -80,11 +86,29 @@ class PackageRef:
 
 @dataclass(frozen=True)
 class HubTaskRef:
-    """A pinned task version inside a hub dataset."""
+    """A pinned task version inside a hub dataset.
+
+    The three fields form the task's cache path (see ``hub_task_dir``), so
+    they are validated on construction.
+
+    Raises:
+        ValueError: Naming the field, when ``org`` or ``name`` is not a
+            single safe path component or ``content_hash`` is not a
+            SHA-256 digest (64 lower-case hex digits).
+    """
 
     org: str
     name: str
     content_hash: str
+
+    def __post_init__(self) -> None:
+        """Validate the fields (see the class docstring)."""
+        for field in ("org", "name"):
+            try:
+                safe_path_component(getattr(self, field))
+            except ValueError as exc:
+                raise ValueError(f"invalid hub task {field}: {exc}") from None
+        _require_digest(self.content_hash, "hub task content_hash")
 
     @property
     def slug(self) -> str:
@@ -168,8 +192,9 @@ class HubClient:
         """Resolve a dataset ref to its version and pinned task list.
 
         Raises:
-            ValueError: When the dataset or ref does not exist, or some of its
-                tasks are not readable anonymously.
+            ValueError: When the dataset or ref does not exist, some of its
+                tasks are not readable anonymously, or a digest or task
+                identifier in the response fails validation.
         """
         ref_type, value = classify_ref(ref.ref)
         common = {
@@ -204,6 +229,12 @@ class HubClient:
             version_row = rows[0] if rows else None
         if not version_row:
             raise ValueError(f"Dataset not found on the Harbor hub: {ref}")
+        try:
+            content_hash = _require_digest(
+                version_row.get("content_hash"), "content_hash"
+            )
+        except ValueError as exc:
+            raise ValueError(f"Dataset {ref}: {exc}") from None
 
         if version_row.get("yanked_at"):
             reason = version_row.get("yanked_reason")
@@ -216,7 +247,7 @@ class HubClient:
         task_refs = await self.list_dataset_tasks(version_row["id"], label=str(ref))
         return HubDatasetMetadata(
             name=ref.slug,
-            version=f"sha256:{version_row['content_hash']}",
+            version=f"sha256:{content_hash}",
             description=version_row.get("description") or "",
             task_refs=task_refs,
             dataset_version_id=version_row["id"],
@@ -232,10 +263,16 @@ class HubClient:
 
         Raises:
             ValueError: When some task versions are hidden from anonymous
-                readers (the hub returns them as null rows), naming the count.
+                readers (the hub returns them as null rows), naming the count,
+                or when a row's org, name or digest fails ``HubTaskRef``
+                validation, naming the dataset, the count and the first
+                failing field. Either way no part of the dataset is returned:
+                a benchmark with tasks missing would not be the benchmark.
         """
         refs: list[HubTaskRef] = []
         hidden = 0
+        invalid = 0
+        first_invalid = ""
         offset = 0
         while True:
             rows = await self._select(
@@ -253,16 +290,28 @@ class HubClient:
                 if not tv:
                     hidden += 1
                     continue
-                refs.append(
-                    HubTaskRef(
+                try:
+                    task_ref = HubTaskRef(
                         org=tv["package"]["org"]["name"],
                         name=tv["package"]["name"],
                         content_hash=tv["content_hash"],
                     )
-                )
+                except ValueError as exc:
+                    invalid += 1
+                    first_invalid = first_invalid or str(exc)
+                    continue
+                refs.append(task_ref)
             if len(rows) < self.page_size:
                 break
             offset += self.page_size
+        if invalid:
+            raise ValueError(
+                f"Dataset {label or dataset_version_id} lists {invalid} task(s) "
+                f"with an invalid identifier (first: "
+                f"{first_invalid}). The dataset was not loaded. It should be "
+                "reviewed before use: report it to its publisher, or pin an "
+                "earlier revision or digest."
+            )
         if hidden:
             raise ValueError(
                 f"Dataset {label or dataset_version_id} references {hidden} task "
@@ -308,7 +357,24 @@ class HubClient:
         )
 
     async def download_archive(self, archive_path: str, dest: Path) -> None:
-        """Download a task archive from the hub's storage bucket to ``dest``."""
+        """Download a task archive from the hub's storage bucket to ``dest``.
+
+        Raises:
+            ValueError: When ``archive_path`` is not made of ``/``-separated
+                segments that each pass ``safe_path_component``, naming the
+                failing segment. Only letters, digits, ``.``, ``_``, ``-`` and
+                ``/`` then reach the URL, with no empty, ``.`` or ``..``
+                segment and nothing percent-encoded.
+        """
+        try:
+            if not isinstance(archive_path, str):
+                raise ValueError("it is not a string")
+            for segment in archive_path.split("/"):
+                safe_path_component(segment)
+        except ValueError as exc:
+            raise ValueError(
+                f"Invalid hub archive path {archive_path!r}: {exc}"
+            ) from None
         response = await self._request(
             "GET", f"/storage/v1/object/authenticated/{STORAGE_BUCKET}/{archive_path}"
         )
@@ -438,8 +504,29 @@ async def download_hub_tasks(
     aider tasks: 8 in flight took 11.5 s, 32 took 3.7 s, 100 took 2.2 s with
     no throttling, so higher values could not help and lower ones cost time
     on large datasets.
+
+    Raises:
+        ValueError: When a task's cache directory, its parent or its sidecar
+            resolves outside the cache's ``hub`` directory (for example
+            through a symbolic link) or cannot be resolved, whether or not the
+            task is already cached.
     """
+    if not task_refs:
+        return []
     targets = {ref: hub_task_dir(ref) for ref in task_refs}
+    root = _resolved_hub_root()
+    # Org, name and digest are single validated components, so a target with
+    # no link (symbolic link or Windows junction) below ``hub`` is inside the
+    # resolved root as it stands. Only targets with a link pay for the full
+    # resolve (``_extract_archive`` checks every write in full regardless).
+    linked_orgs: dict[str, bool] = {}
+    for ref, target in targets.items():
+        if ref.org not in linked_orgs:
+            linked_orgs[ref.org] = _is_link(target.parent.parent)
+        if linked_orgs[ref.org] or any(
+            _is_link(path) for path in (target.parent, target, _sidecar_path(target))
+        ):
+            _require_in_hub_cache(target, root)
     missing = [
         ref for ref, target in targets.items() if overwrite or not is_cached(target)
     ]
@@ -476,8 +563,86 @@ def _telemetry_enabled() -> bool:
     return not os.environ.get(TELEMETRY_OPT_OUT_ENV)
 
 
+def _require_digest(value: object, what: str) -> str:
+    if not isinstance(value, str) or not _DIGEST_PATTERN.fullmatch(value):
+        raise ValueError(
+            f"invalid {what}: {value!r} is not a SHA-256 digest "
+            "(64 lower-case hex digits)"
+        )
+    return value
+
+
 def _sidecar_path(target: Path) -> Path:
     return target.parent / f"{target.name}.json"
+
+
+def _resolve_cache_path(path: Path) -> Path:
+    try:
+        return path.resolve()
+    except (OSError, RuntimeError) as exc:  # 3.12 raises on a symlink loop
+        raise ValueError(
+            f"Refusing to use {path} for a hub task: it cannot be resolved "
+            f"({exc}). If a symbolic link on this path forms a loop, remove it."
+        ) from None
+
+
+def _is_link(path: Path) -> bool:
+    return path.is_symlink() or path.is_junction()
+
+
+def _cache_link_advice(path: Path) -> str:
+    """Name the first link below the hub directory on ``path`` that leaves it.
+
+    Links that stay inside the hub directory, or point at it (an org aliased
+    to a sibling or to ``hub`` itself), are allowed, so they are skipped;
+    only ``path`` itself is blamed for pointing at ``hub``.
+    """
+    hub_dir = cache_root() / "hub"
+    real_hub = Path(os.path.realpath(hub_dir))
+    if path.is_relative_to(hub_dir):
+        current = hub_dir
+        for part in path.relative_to(hub_dir).parts:
+            current = current / part
+            if _is_link(current):
+                pointee = Path(os.path.realpath(current))
+                if pointee.is_relative_to(real_hub) and (
+                    pointee != real_hub or current != path
+                ):
+                    continue
+                return (
+                    f"{current} is a symbolic link to {pointee}: replace the "
+                    "link with what it points to. A symbolic link at the cache "
+                    "root or its hub directory itself is fine."
+                )
+    return (
+        f"Hub tasks are kept under {hub_dir}; a symbolic link at the cache "
+        "root or its hub directory itself is fine, but not one below it."
+    )
+
+
+def _resolved_hub_root() -> Path:
+    return _resolve_cache_path(cache_root() / "hub")
+
+
+def _require_in_hub_cache(target: Path, root: Path | None = None) -> None:
+    """Refuse a task directory, its parent or its sidecar outside the hub cache.
+
+    ``HubTaskRef`` validation already keeps ``hub_task_dir`` inside the
+    cache; this catches a symbolic link inside the cache, and guards the
+    writes themselves against any other caller. The parent is checked
+    because extraction stages and renames there. ``root`` is the resolved
+    hub directory, passed by callers that check many targets at once.
+    """
+    root = root or _resolved_hub_root()
+    checks = ((target.parent, True), (target, False), (_sidecar_path(target), False))
+    for path, may_be_root in checks:
+        resolved = _resolve_cache_path(path)
+        inside = resolved.is_relative_to(root) and (may_be_root or resolved != root)
+        if not inside:
+            raise ValueError(
+                f"Refusing to use {path} for a hub task: it resolves to "
+                f"{resolved}, outside {root}. {_cache_link_advice(path)}"
+            )
 
 
 def _extract_archive(archive: Path, target: Path, overwrite: bool) -> bool:
@@ -488,8 +653,10 @@ def _extract_archive(archive: Path, target: Path, overwrite: bool) -> bool:
 
     Raises:
         ValueError: When the archive does not contain a ``task.toml`` at its
-            root, so a bad archive never becomes a cached "task".
+            root, so a bad archive never becomes a cached "task", or when
+            ``target`` is not inside the hub cache.
     """
+    _require_in_hub_cache(target)
     target.parent.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(dir=target.parent, prefix=f".{target.name}."))
     staged = staging / "task"
