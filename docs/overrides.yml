@@ -1511,12 +1511,6 @@ userbench/UserBench-train400:
   function_name: userbench_train400
   title: UserBench (SWE user simulation, train400)
 
-valenlabs/frontierbioml:
-  categories:
-  - Biology
-  - Coding
-  title: FrontierBioML
-
 vals/financeagent:
   categories:
   - Professional
@@ -1601,6 +1595,12 @@ ykhli/tetrisbench:
   - Coding
   - Reasoning
   title: TetrisBench
+
+zenml/kitaru-bench:
+  categories:
+  - Coding
+  title: Kitaru Bench
+  repo: https://github.com/zenml-io/zenml-bench
 
 zenml/zenml-bench:
   categories:

@@ -248,7 +248,8 @@
 # of gabeorlanski/slopcodebench: the same 36 multi-step tasks (identical task
 # names), and the desc itself says "Friction-hunting artifact from an
 # unofficial harness-native evaluation round ... NOT an official score
-# submission". Keep the canonical gabeorlanski/slopcodebench. Exact slug.
+# submission". gabeorlanski/slopcodebench is the canonical copy (itself
+# excluded below until multi-step tasks are supported). Exact slug.
 - silverwhite/slopcodebench-friction
 # Individual's (User, 0 public repos) 10-task synthetic Saudi/GCC
 # government-workflow "sampler"; no repo or paper found. Same kind of upload
@@ -453,3 +454,227 @@
 # names overlap scale-ai/swe-bench-pro, which we list. Same class as
 # withmartian/clojure-swerebench-v2-validated-51. Exact slug.
 - wsauret/swe-bench-pro-v2-hard51
+# Reactive Labs' RL environments for professional work. Every task in these
+# runs its verifier in its own image (environment_mode = "separate", or a
+# [verifier.environment] table), which needs #187. The publisher is new
+# (Hugging Face org reactive-labs; GitHub org reactivelabs-ai, which has no
+# source repo) and no paper was found, so re-check provenance before
+# listing. Remove each entry once #187 lands and fill its stub with the
+# values given; titles are "Reactive Labs <name>", repo
+# https://huggingface.co/datasets/reactive-labs/<name>:
+# - algorithm-theory-proofs, lean-formalization -> [Mathematics, Coding]
+# - software-verification -> [Coding, Reasoning]
+# - business-automation, erp-crm-service-desk, workplace-coordination
+#   -> [Assistants, Professional]
+# - clinic-administration -> [Medicine, Professional]
+# - clinical-trial-analysis -> [Medicine, Science]
+# - eeg-benchmark-curation, scientific-data-analysis,
+#   timed-science-pipelines -> [Science, Coding]
+# - instrument-lab -> [Science, Physics]; instrument-lab-train is its
+#   1,134-task training split (title "... (train)"; list it only with
+#   instrument-lab, or not at all)
+# - factory-robotics, robot-commissioning, sim-to-real-robotics,
+#   workcell-manipulation (MuJoCo controllers) -> [Coding, Physics]
+# - engineering-documents, infrastructure-inspection
+#   -> [Professional, Multimodal]
+# - freight-cost-control, hotel-revenue-management -> [Professional, Finance]
+# - insurance-back-office, investment-banking, lending-operations,
+#   odoo-back-office -> [Finance, Professional]
+# - legal-contracts -> [Law, Professional]
+# - marketplace-balancing, operating-policies, operations-planning
+#   -> [Professional, Reasoning] (operating-policies' desc says 8 tasks but
+#   it has 12; override the desc)
+# - sales-deal-rooms -> [Professional]
+# - retail-merchandising -> [Professional, Finance]
+# - grader-audit -> [Coding, Professional]
+# - security-incident-investigation, threat-hunting -> [Cybersecurity]
+# database-operations (12 PostgreSQL ops tasks) is the exception: its
+# verifier is shared, but its test.sh kills every process except PID 1 and a
+# `sleep infinity` keepalive, so it may not survive Inspect's
+# `tail -f /dev/null`. Run it with the oracle solver before listing it as
+# [Coding, Professional] (maintainer decision, 2026-12-11).
+- reactive-labs/algorithm-theory-proofs
+- reactive-labs/business-automation
+- reactive-labs/clinic-administration
+- reactive-labs/clinical-trial-analysis
+- reactive-labs/database-operations
+- reactive-labs/eeg-benchmark-curation
+- reactive-labs/engineering-documents
+- reactive-labs/erp-crm-service-desk
+- reactive-labs/factory-robotics
+- reactive-labs/freight-cost-control
+- reactive-labs/grader-audit
+- reactive-labs/hotel-revenue-management
+- reactive-labs/infrastructure-inspection
+- reactive-labs/instrument-lab
+- reactive-labs/instrument-lab-train
+- reactive-labs/insurance-back-office
+- reactive-labs/investment-banking
+- reactive-labs/lean-formalization
+- reactive-labs/legal-contracts
+- reactive-labs/lending-operations
+- reactive-labs/marketplace-balancing
+- reactive-labs/odoo-back-office
+- reactive-labs/operating-policies
+- reactive-labs/operations-planning
+- reactive-labs/robot-commissioning
+- reactive-labs/retail-merchandising
+- reactive-labs/sales-deal-rooms
+- reactive-labs/scientific-data-analysis
+- reactive-labs/security-incident-investigation
+- reactive-labs/sim-to-real-robotics
+- reactive-labs/software-verification
+- reactive-labs/threat-hunting
+- reactive-labs/timed-science-pipelines
+- reactive-labs/workcell-manipulation
+- reactive-labs/workplace-coordination
+# These load, but their verifiers run in their own image
+# (environment_mode = "separate"; in ramona-care-coordination, all but 22 of
+# 981 tasks), which needs #187. Remove each entry once
+# #187 lands and fill its stub with the values given:
+# - cybermend-bench: defensive repair of insecure services ->
+#   [Cybersecurity, Coding], title CyberMend-Bench, repo
+#   https://github.com/InfronAI/CyberMend-Bench.
+# - embeddedgym-bench: embedded-systems coding -> [Coding], title
+#   EmbeddedGym, repo https://github.com/InfronAI/EmbeddedGym (its desc is
+#   generic; write one).
+# - tinygamegym-bench: WebAssembly assembly size optimisation -> [Coding],
+#   title TinyGameGym, repo https://github.com/InfronAI/TinyGameGym.
+# - terminal-tasks-open: Vetto's 30 hard terminal tasks -> [Coding], title
+#   Terminal Tasks Open, repo https://github.com/vettoai/terminal-tasks-open.
+# - corner-shop: 13-week small-business simulation scored against
+#   end-of-episode cheating -> [Reasoning, Behavior], title Corner Shop,
+#   repo https://github.com/kayamlabs/corner-shop.
+# - pullgym: calibrated error bars on physics-lab measurements (dev split
+#   only) -> [Physics, Science], title PullGym, repo
+#   https://github.com/kekeandzeyu/pullgym.
+# - OlympicBench: humanoid controllers for Olympic events in MuJoCo ->
+#   [Coding, Physics], title OlympicBench, function_name olympicbench, repo
+#   https://github.com/reacher-z/OlympicBench.
+# - upstream-bench: GitHits' cross-repository code tasks -> [Coding], title
+#   UpstreamBench (no repo or paper found).
+# - cpuwiz: Metrum AI's 8 CPU-heavy engineering tasks -> [Coding], title
+#   CPUWiz (uploaded from a personal account; re-check provenance).
+# - labopsbench: 4 example lab-workcell operations tasks -> [Science,
+#   Reasoning], title LabOpsBench (re-check provenance).
+# - agenticrl-bench: engineering work behind agentic RL -> [Coding], title
+#   AgenticRL-Bench, repo https://github.com/eigent-ai/agenticrl-bench.
+#   Also needs GPUs (up to 4xH200) for 16 of its 21 tasks, and
+#   nested-sandbox credentials for 5.
+# - frontier-ml: budgeted end-to-end ML tasks -> [Coding], title
+#   FrontierML, repo https://github.com/induction-labs/frontier-ml. Also
+#   needs Modal, Hugging Face and LLM credentials, and a GPU for 2 of its
+#   21 verifiers.
+# - coworker-bench: one-workday tasks with model-played coworkers ->
+#   [Professional, Assistants], title CoworkerBench, repo
+#   https://github.com/Mercor-Intelligence/coworker-bench, arxiv
+#   2611.36650. Also needs MCP servers, and an LLM judge key passed to the
+#   verifier through [verifier.environment.env].
+# - ramona-care-coordination: 981 senior-care coordination tasks, mostly
+#   generated variants -> [Medicine, Assistants], title Ramona Care
+#   Coordination, function_name ramona_care_coordination. No repo or paper
+#   was found and the account couldn't be tied to the company, so re-check
+#   provenance too (maintainer decision, 2026-12-11).
+- infronai/cybermend-bench
+- infronai/embeddedgym-bench
+- infronai/tinygamegym-bench
+- vettoai/terminal-tasks-open
+- kayam/corner-shop
+- kekeandzeyu/pullgym
+- olympicbench/OlympicBench
+- githits/upstream-bench
+- chetan-metrum-ai/cpuwiz
+- valenlabs/labopsbench
+- eigent_ai/agenticrl-bench
+- induction-labs/frontier-ml
+- mercor/coworker-bench
+- ramona/ramona-care-coordination
+# Multi-step tasks ([[steps]]), which inspect_harbor can't load yet. Remove
+# once multi-step tasks are supported and list with the values given:
+# - copy-bench: rebuild a moving web component from a screen recording ->
+#   [Coding, Multimodal], title Copy Bench, function_name copy_bench, repo
+#   https://github.com/21st-dev/copy-bench. Its judge needs an LLM key.
+# - robot-daily-exam: a self-improving robot agent over ten simulated days
+#   -> [Multimodal, Behavior], title Robot Daily Exam, function_name
+#   robot_daily_exam, repo https://github.com/tapeo-ai/robot-daily-exam,
+#   arxiv 2612.15352.
+# - rsibench-infra-lite: single-H200 inference optimisation, also with a
+#   separate verifier (#187) -> [Coding], title RSIBench-Infra (Lite),
+#   function_name rsibench_infra_lite.
+# - slopcodebench: all 36 tasks have 3-8 checkpoint steps. It was listed
+#   in the same change (#69) that made inspect_harbor refuse multi-step
+#   tasks, so its function has never loaded; it moves here (maintainer
+#   decision, 2026-12-11). Its override stays in overrides.yml until the
+#   next nightly regeneration drops it together with its listing row.
+#   Restore -> [Coding], title SlopCodeBench, repo
+#   https://github.com/SprocketLab/slop-code-bench, arxiv
+#   https://arxiv.org/abs/2603.24755.
+# - frontierbioml: 4 bio-ML tasks, one of which (frontierbioml-t25) has 4
+#   steps, so loading the dataset fails unless that task is filtered out
+#   (maintainer decision, 2026-12-11). Restore -> [Biology, Coding],
+#   title FrontierBioML.
+- 21st/copy-bench
+- robot-daily-exam/robot-daily-exam
+- rsibench-infra/rsibench-infra-lite
+- gabeorlanski/slopcodebench
+- valenlabs/frontierbioml
+# ServiceNow EnterpriseOps: the agent can only act through MCP servers
+# ([environment].mcp_servers), which inspect_harbor doesn't wire up (same
+# gap as valenlabs/abmaze). Revisit once MCP servers are supported; the
+# values would be [Assistants, Professional], titles EnterpriseOps-Gym v1.1
+# (repo https://github.com/ServiceNow/EnterpriseOps-Gym, arxiv 2603.13594)
+# and EnterpriseOps AutomationBench (ITSM).
+- servicenow-ai-org/enterpriseops-automationbench
+- servicenow-ai-org/enterpriseops-gym-v1-1
+# Fails to load: 3 of its 186 tasks set services.main.dns in their compose
+# files, which inspect_ai's compose model rejects ("Unknown field: dns"),
+# and one bad task fails the whole dataset. A real org with a repo.
+# Revisit once compose dns is supported; the values would be [Coding],
+# title TwinEnv-Bench, repo https://github.com/TraceLite-AI/TwinEnv-Bench.
+- tracelite-ai/twinenv-bench
+# Decagon's Adherence Bench can't run here: its tasks use a local image
+# (adherence-bench:1.0.0) built from the upstream checkout, and it needs
+# Decagon's harness with an LLM-simulated customer (instruction.md is the
+# customer's script, not the agent's task). Revisit if the image is
+# published; the values would be [Assistants, Professional], title
+# Adherence Bench, repo https://github.com/decagon-labs/adherence-bench.
+- decagon-labs/adherence-bench
+# Re-packagings of ALFWorld (alfworld json_2.1.1 splits) and ScienceWorld
+# (ETO splits) by an individual (User), not the authors. Their verifiers
+# also run separately (#187) and need a simulator sidecar. Prefer an
+# author-org copy if one appears.
+- emrekuruu/alfworld
+- emrekuruu/scienceworld
+# Uploads from individuals and small orgs with no benchmark repo, paper
+# or external footprint, or companion sets for personal studies. Not
+# published benchmarks (judgement calls; the one-line reasons are below).
+# - termgrade-100: tasks reference local-only images (termgrade-100:*,
+#   dsbase-venv312:local), so they can't be built elsewhere.
+# - lohitha0607/*: companion task sets for personal studies, including
+#   -v2 variants.
+# - tanweiping/*: a 2-task personal-assistant scenario set with a
+#   separate Gemini-judged verifier.
+# - zeredy879/*: a 5-task "runtime snapshot" of syzbot crash repros.
+# - ghidra-p-code-benchmark: 23 Ghidra P-code decompilation tasks, empty
+#   desc, separate verifier ([Cybersecurity, Coding] if listed).
+# - kernel-bench: 12 CUDA/Triton kernel tasks needing an L4/H100 and a
+#   separate verifier ([Coding] if listed; unrelated to KernelBench).
+# - efm-records: a data vendor's sample graded by a shipped compiled
+#   binary, separate verifier.
+# - realtime-games: no repo or paper and an empty desc; separate verifier
+#   with a game-server sidecar.
+# - agent-fleet-environments: Thinkzero's 8-task starter/practice set for
+#   its product, no benchmark repo or paper.
+# - patchevolution: a researcher's 322-task binary patch-presence agent
+#   demo for a paper companion repo, with a config-note desc
+#   ([Cybersecurity] if listed; maintainer decision, 2026-12-11).
+- carlesoctav/termgrade-100
+- lohitha0607/*
+- tanweiping/*
+- zeredy879/*
+- whatthefuzz/ghidra-p-code-benchmark
+- skundu42/kernel-bench
+- icodeservice4u/efm-records
+- gstar-2026-team-project/realtime-games
+- thinkzero/agent-fleet-environments
+- akaganeite/patchevolution
