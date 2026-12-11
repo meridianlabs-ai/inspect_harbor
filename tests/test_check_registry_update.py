@@ -160,6 +160,12 @@ def test_real_generated_files_pass(artifact: Path, tmp_path: Path) -> None:
         pytest.param("def acme_bench(", "def harbor(", id="replaces-the-task"),
         pytest.param("def acme_bench(", "def print(", id="replaces-a-builtin"),
         pytest.param("def acme_bench(", "def dict(", id="replaces-an-unused-type"),
+        pytest.param("def acme_bench(", "def acme_\uff42ench(", id="non-ascii-name"),
+        pytest.param(
+            "return _harbor_base(",
+            "return _harbor_\uff42ase(",
+            id="non-ascii-call",
+        ),
         pytest.param(
             "import harbor as _harbor_base",
             "import oracle as _harbor_base",

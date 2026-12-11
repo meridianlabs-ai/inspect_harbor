@@ -387,6 +387,12 @@ def test_registry_generator_runs_without_write_credentials() -> None:
         "git-check",
         "Create Pull Request",
     ]
+    # A failed step stops the job: nothing may run after a rejected check.
+    for job in (generate, open_pr):
+        assert "continue-on-error" not in job and "if" not in job
+        for step in job["steps"]:
+            assert "continue-on-error" not in step, step
+    assert [name for name, s in steps.items() if "if" in s] == ["Create Pull Request"]
     assert steps["Download the generated files"]["with"] == {
         "name": "registry-update",
         "path": ARTIFACT,

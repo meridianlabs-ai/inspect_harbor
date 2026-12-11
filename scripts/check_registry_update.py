@@ -24,7 +24,8 @@ checkout as text, without running that file. It accepts the directory only if:
        tree as `PACKAGE_TASK_TEMPLATE`. Only the three values the generator
        fills in may differ: the function name, which must pass the
        generator's `function_name_error` rule, the docstring text, and the
-       `package_name` string, which must be a dataset slug. Everything else
+       `package_name` string, which must be a dataset slug. Every name in
+       the source is ASCII, so the text a reviewer reads is what is compared. Everything else
        (parameters, defaults, annotations, the decorator, and the keywords
        passed to `_harbor_base` and their order) must match the template.
 
@@ -308,6 +309,13 @@ def _check_tasks_module(source: bytes) -> int:
         raise CheckError(f"{TASKS_FILE}: does not parse as Python{where}") from e
     except (ValueError, Warning) as e:
         raise CheckError(f"{TASKS_FILE}: does not parse as Python") from e
+    # Python folds identifiers to NFKC, so `ｏracle` in the source is `oracle`
+    # in the tree. Names must be ASCII, so the source shows what is compared.
+    for token in tokenize.tokenize(io.BytesIO(source).readline):
+        if token.type == tokenize.NAME and not token.string.isascii():
+            raise CheckError(
+                f"{TASKS_FILE}: line {token.start[0]}: a name is not ASCII"
+            )
 
     header_template, function_template = _templates()
     header = module.body[: len(header_template)]
