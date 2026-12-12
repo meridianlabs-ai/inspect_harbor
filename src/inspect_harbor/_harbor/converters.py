@@ -117,6 +117,7 @@ def harbor_to_compose_config(
 
     if MAIN_SERVICE_NAME in compose_config.services:
         _complete_main_service(compose_config.services[MAIN_SERVICE_NAME], harbor_task)
+    _anchor_build_contexts(compose_config, Path(env_dir))
     default_name, default_service = _find_default_service(compose_config)
     if default_name != "default":
         # Inspect's Docker provider only recognises a service named
@@ -307,6 +308,35 @@ def _complete_main_service(main: ComposeService, harbor_task: HarborTask) -> Non
         main.build.context = str(harbor_task.paths.environment_dir)
     if main.command is None:
         main.command = ["sh", "-c", "sleep infinity"]
+
+
+def _anchor_build_contexts(config: ComposeConfig, environment_dir: Path) -> None:
+    """Resolve relative build contexts against the task's environment directory.
+
+    Harbor runs compose with the environment directory as the project
+    directory, so ``build: ./service`` or ``context: .`` in a task's compose
+    file names a path inside it, and a ``build:`` without ``context`` means
+    the environment directory itself. Inspect writes the generated compose
+    file elsewhere and resolves a relative context against the working
+    directory, so every service's context is made absolute here. Absolute
+    paths, URLs and contexts that still hold a ``${VAR}`` are left as written.
+    """
+    for service in config.services.values():
+        if isinstance(service.build, str):
+            service.build = _anchor_build_context(service.build, environment_dir)
+        elif service.build is not None:
+            service.build.context = _anchor_build_context(
+                service.build.context or ".", environment_dir
+            )
+
+
+def _anchor_build_context(context: str, environment_dir: Path) -> str:
+    """One build context, absolute when it was a relative local path."""
+    if "$" in context or "://" in context or context.startswith(("git@", "~")):
+        return context
+    if os.path.isabs(context):
+        return context
+    return os.path.normpath(environment_dir / context)
 
 
 def _environment_dict(

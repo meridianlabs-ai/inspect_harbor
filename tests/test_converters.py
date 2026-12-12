@@ -2310,3 +2310,46 @@ services:
     assert len(calls) == 1
     assert result.services["main"].image == _hb(mock_task)
     assert result.services["verifier"].image == _hb(mock_task, "verifier")
+
+
+@pytest.mark.parametrize(
+    "build_yaml,expected",
+    [
+        ("    build: ./sub\n", "{env}/sub"),
+        ("    build:\n      context: .\n", "{env}"),
+        (
+            "    build:\n      context: ./sub\n      dockerfile: Dockerfile\n",
+            "{env}/sub",
+        ),
+        ("    build:\n      dockerfile: Dockerfile.db\n", "{env}"),
+        ("    build:\n      context: /srv/db\n", "/srv/db"),
+        ("    build:\n      context: ${DB_CONTEXT_UNSET}\n", "${DB_CONTEXT_UNSET}"),
+        ("    build: https://example.com/db.git\n", "https://example.com/db.git"),
+    ],
+    ids=[
+        "string-form",
+        "dot",
+        "subdirectory",
+        "no-context",
+        "absolute",
+        "unresolved-variable",
+        "url",
+    ],
+)
+def test_compose_yaml_relative_build_context_resolves_in_environment_dir(
+    tmp_path: Path, build_yaml: str, expected: str
+):
+    """A relative build context names a path inside the task's environment dir.
+
+    Harbor runs compose with the environment directory as the project
+    directory. Inspect stores the generated compose file elsewhere and resolves
+    a relative context against the working directory, so the converter has to
+    hand it an absolute one for every service, not only ``main``.
+    """
+    compose_yaml = f"services:\n  main:\n    image: python:3.11\n  db:\n{build_yaml}"
+    mock_task = _write_compose_task(tmp_path, compose_yaml)
+
+    build = harbor_to_compose_config(mock_task).services["db"].build
+
+    context = build if isinstance(build, str) else build.context if build else None
+    assert context == expected.replace("{env}", str(tmp_path / "environment"))
