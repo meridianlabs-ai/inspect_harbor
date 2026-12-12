@@ -619,13 +619,6 @@ futurehouse/labbench:
   desc: 'LAB-Bench (Language Agent Biology Benchmark): questions across 8 categories (literature QA, database lookup, sequence manipulation, figure/table reasoning, protocols) testing LLMs on biology-research tasks.'
   title: LAB-Bench
 
-gabeorlanski/slopcodebench:
-  categories:
-  - Coding
-  arxiv: https://arxiv.org/abs/2603.24755
-  repo: https://github.com/SprocketLab/slop-code-bench
-  title: SlopCodeBench
-
 gaia/gaia:
   categories:
   - Assistants
