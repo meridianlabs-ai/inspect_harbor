@@ -133,7 +133,7 @@ def test_harbor_to_compose_config_with_dockerfile():
         assert service.mem_limit == "6144m"
         assert service.command == ["sh", "-c", "sleep infinity"]
         assert service.x_default is True
-        assert service.network_mode is None  # compose default: bridge
+        assert service.network_mode == "bridge"
 
 
 def test_harbor_to_compose_config_dockerfile_image_tag_is_deterministic():
@@ -343,7 +343,7 @@ def test_harbor_to_compose_config_omitted_resources_impose_no_limits():
         assert service.cpus is None
         assert service.mem_limit is None
         assert service.deploy is None
-        assert service.network_mode is None  # compose default: bridge
+        assert service.network_mode == "bridge"
 
 
 def test_harbor_to_compose_config_omitted_resources_compose_yaml_defaults():
@@ -552,7 +552,7 @@ def test_harbor_to_compose_config_network_mode_field_allows_network(
 
     with patch("pathlib.Path.exists", return_value=False):
         result = harbor_to_compose_config(mock_task)
-        assert result.services["main"].network_mode is None
+        assert result.services["main"].network_mode == "bridge"
 
 
 def test_harbor_to_compose_config_deprecated_allow_internet_isolated():

@@ -109,8 +109,17 @@ def harbor_to_compose_config(
     else:
         # Dockerfile-only (or prebuilt-image) task: Harbor's base overlay is
         # the whole compose project, so start from an empty ``main`` and let
-        # ``_complete_main_service`` fill it in like any other.
-        compose_config = ComposeConfig(services={MAIN_SERVICE_NAME: ComposeService()})
+        # ``_complete_main_service`` fill it in like any other. With no
+        # sibling services to reach, a networked ``main`` joins Docker's
+        # default bridge; left unset, compose would create a network per
+        # sample, and Docker's address pools hold only a few dozen of those.
+        compose_config = ComposeConfig(
+            services={
+                MAIN_SERVICE_NAME: ComposeService(
+                    network_mode=None if _is_no_network(env_config) else "bridge"
+                )
+            }
+        )
 
     if not compose_config.services:
         return compose_config
