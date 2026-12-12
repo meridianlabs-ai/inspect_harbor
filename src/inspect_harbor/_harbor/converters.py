@@ -297,6 +297,12 @@ def _complete_main_service(main: ComposeService, harbor_task: HarborTask) -> Non
     that case, but the merged service still carries the ``build:``, so
     ``compose up`` builds it anyway wherever the prebuilt image is not already
     present locally; building is the deterministic reading of that.
+
+    When the keep-alive command is ours, the service also gets ``init: true``
+    unless the task set ``init`` itself. The overlay does not set it, but the
+    keep-alive runs as PID 1 and ignores SIGTERM there, so without an init
+    process every sample waits out Docker's stop timeout at teardown, and
+    nothing reaps the processes an agent leaves behind.
     """
     docker_image = harbor_task.config.environment.docker_image
     if main.build is None and not main.image:
@@ -308,6 +314,8 @@ def _complete_main_service(main: ComposeService, harbor_task: HarborTask) -> Non
         main.build.context = str(harbor_task.paths.environment_dir)
     if main.command is None:
         main.command = ["sh", "-c", "sleep infinity"]
+        if main.init is None:
+            main.init = True
 
 
 def _anchor_build_contexts(config: ComposeConfig, environment_dir: Path) -> None:

@@ -2356,6 +2356,30 @@ def test_compose_yaml_relative_build_context_resolves_in_environment_dir(
     assert context == expected.replace("{env}", str(tmp_path / "environment"))
 
 
+@pytest.mark.parametrize(
+    "main_yaml,expected_init",
+    [
+        ("    depends_on: [db]\n", True),
+        ("    init: false\n", False),
+        ("    command: tail -f /dev/null\n", None),
+    ],
+    ids=["keep-alive-supplied", "task-sets-init", "task-sets-command"],
+)
+def test_compose_yaml_main_keep_alive_runs_under_init(
+    tmp_path: Path, main_yaml: str, expected_init: bool | None
+):
+    """The keep-alive the converter supplies runs under an init process.
+
+    As PID 1 it would ignore SIGTERM, and every sample would wait out Docker's
+    stop timeout at teardown. A task that sets ``init`` or its own command is
+    left as written.
+    """
+    compose_yaml = f"services:\n  main:\n{main_yaml}  db:\n    image: postgres:16\n"
+    mock_task = _write_compose_task(tmp_path, compose_yaml)
+
+    assert harbor_to_compose_config(mock_task).services["main"].init is expected_init
+
+
 def test_overlay_task_fixture_converts_to_a_runnable_project():
     """The overlay fixture, as the oracle runs it.
 
