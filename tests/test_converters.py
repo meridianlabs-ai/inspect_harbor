@@ -26,6 +26,7 @@ from inspect_harbor._harbor.paths import (
     environment_content_hash,
     sanitize_docker_image_name,
 )
+from inspect_harbor._harbor.task_dir import HarborTask
 
 
 def _hb(mock_task: Any, service: str | None = None) -> str:
@@ -2353,3 +2354,32 @@ def test_compose_yaml_relative_build_context_resolves_in_environment_dir(
 
     context = build if isinstance(build, str) else build.context if build else None
     assert context == expected.replace("{env}", str(tmp_path / "environment"))
+
+
+def test_overlay_task_fixture_converts_to_a_runnable_project():
+    """The overlay fixture, as the oracle runs it.
+
+    Its compose file lists a sidecar first and gives ``main`` only
+    ``depends_on``, ``environment`` and a ``HOST_*`` mount. The converted
+    project must name ``main`` as the agent's service, build both images from
+    inside the environment directory, let ``task.toml`` win the shared
+    variable, and share one named volume between the services.
+    """
+    task_dir = Path(__file__).parent / "fixtures" / "overlay_task"
+    env_dir = task_dir / "environment"
+
+    config = harbor_to_compose_config(HarborTask(task_dir))
+
+    assert list(config.services) == ["sidecar", "main"]
+    main, sidecar = config.services["main"], config.services["sidecar"]
+    assert main.x_default is True
+    assert main.build == ComposeBuild(context=str(env_dir))
+    assert main.command == ["sh", "-c", "sleep infinity"]
+    assert main.environment == {
+        "GREETING": "from-task-toml",
+        "COMPOSE_ONLY": "compose",
+        "TASK_ONLY": "task-toml",
+    }
+    assert sidecar.build == str(env_dir / "sidecar")
+    assert main.volumes == sidecar.volumes == ["harbor-verifier-logs:/logs/verifier"]
+    assert config.volumes == {"harbor-verifier-logs": {}}

@@ -1,0 +1,13 @@
+services:
+  sidecar:
+    build: ./sidecar
+    volumes:
+      - ${HOST_VERIFIER_LOGS_PATH}:${ENV_VERIFIER_LOGS_PATH}
+  main:
+    depends_on:
+      - sidecar
+    environment:
+      - GREETING=from-compose
+      - COMPOSE_ONLY=compose
+    volumes:
+      - ${HOST_VERIFIER_LOGS_PATH}:${ENV_VERIFIER_LOGS_PATH}
