@@ -16,6 +16,11 @@ scripts_dir = Path(__file__).parent.parent / "scripts"
 sys.path.insert(0, str(scripts_dir))
 
 import generate_tasks  # noqa: E402
+from check_registry_update import (  # noqa: E402
+    SKIPPED_LINE,
+    STUBBED_LINE,
+    check_tasks_module,
+)
 from generate_tasks import (  # noqa: E402
     HUB_API_VERSION,
     MAX_SKIPPED,
@@ -823,7 +828,8 @@ def test_description_text_cannot_add_statements(
     assert doc is not None
     if "\x00" not in description:
         assert 'os.system("id")' in doc
-    content.encode("utf-8")
+    # The nightly workflow's check of the generated module accepts it.
+    assert check_tasks_module(content.encode("utf-8")) == 1
 
 
 def _load_awk(header: str) -> str:
@@ -922,6 +928,8 @@ def test_skipped_dataset_not_stubbed_and_listed_not_orphaned(
     skipped = awk("skipped:")
     assert len(skipped) == 1 and skipped[0].startswith('bad/sl"ug: slug must be')
     assert awk("auto-stubbed:") == ["acme/new"]
+    # The workflow's check of both line lists accepts them.
+    assert SKIPPED_LINE.fullmatch(skipped[0]) and STUBBED_LINE.fullmatch("acme/new")
 
 
 @pytest.mark.parametrize("extra", [0, 1], ids=["at-limit", "over-limit"])
