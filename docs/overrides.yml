@@ -68,12 +68,6 @@ Enterprise-Bench/l1-l2-bench:
   title: Enterprise-Bench (L1-L2)
   desc: 'Enterprise-Bench (L1-L2): DevRev''s enterprise agent benchmark — answering L1/L2 support-tier questions (ticket SLAs, triage, customer-account data) over fragmented enterprise systems.'
 
-Enterprise-Bench/l1-l2-bench-v2:
-  categories:
-  - Assistants
-  - Professional
-  title: Enterprise-Bench v2 (L1-L2)
-
 LiteCoder/LiteCoder-rl:
   categories:
   - Coding
@@ -516,11 +510,6 @@ elfsong/mercury-eval:
   title: Mercury
   repo: https://github.com/Elfsong/Mercury
   arxiv: https://arxiv.org/abs/2402.07844
-
-evaligo/swe-pair:
-  categories:
-  - Coding
-  title: SWE-Pair
 
 evaligo/swe-race:
   categories:
@@ -1003,12 +992,6 @@ nvats/codeskills-bench:
   - Coding
   repo: https://github.com/namanvats/codeskills-bench
   title: CodeSkills-Bench
-
-obtuseorion/geoworld:
-  categories:
-  - Coding
-  - Professional
-  title: GeoWorld
 
 openai/mmmlu:
   categories:

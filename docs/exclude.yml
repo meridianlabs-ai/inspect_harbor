@@ -443,7 +443,8 @@
 # Not a benchmark.
 - i5260teamalpx/*
 # Same-publisher re-upload: all 42 tasks are byte-identical (same task
-# digests) to Enterprise-Bench/l1-l2-bench-v2, which we keep. Exact slug.
+# digests) to Enterprise-Bench/l1-l2-bench-v2, the copy to keep once it can
+# be built (see below). Exact slug.
 - Enterprise-Bench/l1-l2-bench-2.0
 # Individual's (User, not org) re-uploads of tasks byte-identical to
 # frontier-harness-eval/frontier-harness-eval(-lite) and
@@ -589,6 +590,28 @@
 - induction-labs/frontier-ml
 - mercor/coworker-bench
 - ramona/ramona-care-coordination
+# Every task's verifier runs in its own image (environment_mode =
+# "separate"), which needs #187 (maintainer decision, 2026-12-14). Remove
+# each entry once #187 lands and list it with the values given:
+# - swe-pair: two real bugs from one Python project behind one bug report
+#   (62 tasks) -> [Coding], title SWE-Pair.
+# - docx-bench: Word document-engineering tasks (919) -> [Professional,
+#   Coding], title DocxBench. Its verifier also needs judge keys for five
+#   model providers.
+# - falselead: audit a lab notebook for misleading claims -> [Science,
+#   Reasoning], title FalseLead. The publisher has no repo or paper, so
+#   re-check provenance. Its tasks also pass Anthropic and Claude Code
+#   credentials into the container.
+# - rsi-audit: detect unfair tests in software-engineering RL environments
+#   -> [Coding], title RSI-Audit. Same publisher; re-check provenance.
+# - frontierecon-preview: a 30-task research preview from an individual's
+#   account whose desc says "Format validation only". Re-check whether a
+#   full release exists before listing.
+- evaligo/swe-pair
+- vespperhq/docx-bench
+- scalableworlds/falselead
+- scalableworlds/rsi-audit
+- duanyi516/frontierecon-preview
 # Multi-step tasks ([[steps]]), which inspect_harbor can't load yet. Remove
 # once multi-step tasks are supported and list with the values given:
 # - copy-bench: rebuild a moving web component from a screen recording ->
@@ -613,11 +636,18 @@
 #   steps, so loading the dataset fails unless that task is filtered out
 #   (maintainer decision, 2026-12-11). Restore -> [Biology, Coding],
 #   title FrontierBioML.
+# - c2a-bench: 3 tasks where a builder agent turns company documents into a
+#   support agent across policy stages. Its verifiers also run separately
+#   (#187) and need Daytona or Modal credentials plus four model keys, and
+#   the publisher has no repo or paper (maintainer decision, 2026-12-14).
+#   Re-check provenance before listing -> [Assistants, Professional],
+#   title C2A Bench.
 - 21st/copy-bench
 - robot-daily-exam/robot-daily-exam
 - rsibench-infra/rsibench-infra-lite
 - gabeorlanski/slopcodebench
 - valenlabs/frontierbioml
+- newmeasure/c2a-bench
 # ServiceNow EnterpriseOps: the agent can only act through MCP servers
 # ([environment].mcp_servers), which inspect_harbor doesn't wire up (same
 # gap as valenlabs/abmaze). Revisit once MCP servers are supported; the
@@ -659,8 +689,6 @@
 #   desc, separate verifier ([Cybersecurity, Coding] if listed).
 # - kernel-bench: 12 CUDA/Triton kernel tasks needing an L4/H100 and a
 #   separate verifier ([Coding] if listed; unrelated to KernelBench).
-# - efm-records: a data vendor's sample graded by a shipped compiled
-#   binary, separate verifier.
 # - realtime-games: no repo or paper and an empty desc; separate verifier
 #   with a game-server sidecar.
 # - agent-fleet-environments: Thinkzero's 8-task starter/practice set for
@@ -674,7 +702,40 @@
 - zeredy879/*
 - whatthefuzz/ghidra-p-code-benchmark
 - skundu42/kernel-bench
-- icodeservice4u/efm-records
 - gstar-2026-team-project/realtime-games
 - thinkzero/agent-fleet-environments
 - akaganeite/patchevolution
+# Base images that can't be built from the hub (maintainer decision,
+# 2026-12-14):
+# - factorio-bench: every task builds FROM factorio-world:2.0.77, which is on
+#   no registry and has to be built locally from a purchased copy of
+#   Factorio. Revisit only if a distributable base image appears; the values
+#   would be [Reasoning, Multimodal], title FactorioBench.
+# - l1-l2-bench-v2: its base image enterprise-bench/conversational-base is
+#   not on Docker Hub, so the build fails. Revisit if the image is
+#   published; the values would be [Assistants, Professional], title
+#   Enterprise-Bench v2 (L1-L2). Its desc also lists six MCP services.
+- olamlabs/factorio-bench
+- Enterprise-Bench/l1-l2-bench-v2
+# Every file in the task archives lacks the executable bit, so the tasks'
+# tools fail with PermissionError and no task can be solved (0/3 with the
+# reference solution). Revisit if it is republished; the values would be
+# [Coding, Professional], title GeoWorld (maintainer decision, 2026-12-14).
+- obtuseorion/geoworld
+# An individual's account (one GitHub repo, no paper) that deletes and
+# re-uploads its datasets under new names: the six efm-* datasets the
+# 2026-12-14 nightly stubbed were gone from the hub within hours, replaced
+# by renamed -bin-v* copies. Listing any of them breaks on the next rename.
+# Includes efm-records, a data vendor's sample graded by a shipped compiled
+# binary with a separate verifier. Revisit if the slugs stay stable
+# (maintainer decision, 2026-12-14).
+- icodeservice4u/*
+# A 5-task side study (business decisions under changing instructions)
+# whose GitHub org and repo were created on 2026-12-13, with no use outside
+# its authors yet. Its task files look runnable here (reference solutions,
+# no network, image pinned by digest, no LLM judge), though no oracle run
+# was done. Revisit once others use it; the
+# values would be [Professional, Reasoning], title Workgrade (Changing
+# Instructions), repo https://github.com/WorkgradeAI/workgrade-benchmarks
+# (maintainer decision, 2026-12-14).
+- workgrade/changing-instructions
