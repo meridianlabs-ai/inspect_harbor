@@ -385,6 +385,7 @@ def test_registry_generator_runs_without_write_credentials() -> None:
         "check",
         "Copy the generated files into place",
         "git-check",
+        "app-token",
         "Create Pull Request",
     ]
     # A failed step stops the job: nothing may run after a rejected check.
@@ -392,7 +393,10 @@ def test_registry_generator_runs_without_write_credentials() -> None:
         assert "continue-on-error" not in job and "if" not in job
         for step in job["steps"]:
             assert "continue-on-error" not in step, step
-    assert [name for name, s in steps.items() if "if" in s] == ["Create Pull Request"]
+    assert [name for name, s in steps.items() if "if" in s] == [
+        "app-token",
+        "Create Pull Request",
+    ]
     assert steps["Download the generated files"]["with"] == {
         "name": "registry-update",
         "path": ARTIFACT,
@@ -403,6 +407,7 @@ def test_registry_generator_runs_without_write_credentials() -> None:
     assert _actions(open_pr) == [
         "actions/checkout",
         "actions/download-artifact",
+        "actions/create-github-app-token",
         "peter-evans/create-pull-request",
     ]
     runs = [s["run"] for s in steps.values() if "run" in s]
@@ -412,13 +417,25 @@ def test_registry_generator_runs_without_write_credentials() -> None:
         f'python3 -I {CHECKER} "$RUNNER_TEMP/registry-update"'
     ]
 
-    # The only secret is the token of the step that opens the pull request.
+    # The only secrets are the release bot's App credentials, read by the step
+    # that mints the token the pull request is opened with.
     outside_jobs = {k: v for k, v in workflow.items() if k != "jobs"}
     assert "secrets." not in str(outside_jobs).lower()
     assert "secrets." not in str(generate).lower()
     assert [name for name, s in steps.items() if "secrets." in str(s).lower()] == [
-        "Create Pull Request"
+        "app-token"
     ]
+    assert steps["app-token"]["with"] == {
+        "app-id": "${{ secrets.RELEASE_PLEASE_APP_ID }}",
+        "private-key": "${{ secrets.RELEASE_PLEASE_APP_PRIVATE_KEY }}",
+        "permission-contents": "write",
+        "permission-pull-requests": "write",
+    }
+    assert steps["app-token"]["if"] == steps["Create Pull Request"]["if"]
+    assert (
+        steps["Create Pull Request"]["with"]["token"]
+        == "${{ steps.app-token.outputs.token }}"
+    )
 
     # The pull request's expressions name earlier steps of its own job. The
     # handoff test below reads back the outputs those steps write.
@@ -434,7 +451,7 @@ def test_registry_generator_runs_without_write_credentials() -> None:
 def test_registry_workflow_actions_are_pinned() -> None:
     """Each action is pinned to a commit; the artifact actions match Build's."""
     pins = PIN.findall(REGISTRY.read_text())
-    assert len(pins) == 6
+    assert len(pins) == 7
     for action, ref, comment in pins:
         assert re.fullmatch(r"[0-9a-f]{40}", ref), action
         assert re.fullmatch(r" # \S+", comment), action
