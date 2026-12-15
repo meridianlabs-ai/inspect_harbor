@@ -385,7 +385,7 @@ services:
 
 
 def test_harbor_to_compose_config_compose_yaml_no_network_respects_explicit_network_mode():
-    """A service's own ``network_mode`` survives ``no-network``, as in Harbor.
+    """A service's own ``network_mode`` survives ``no-network``.
 
     Harbor only routes services without their own ``network_mode``/``networks``
     through its egress control; task-authored networking is respected.
