@@ -95,7 +95,9 @@ are worth knowing about:
 - The resolved values are part of the sample's sandbox configuration, which
   Inspect records in the eval log.
 - On the Docker sandbox, Compose substitutes the `$` references that remain in
-  a value (`-j${THREADS:-4}` becomes `-j4`), as it does in Harbor.
+  a value, and does not read `[environment].env` for them: `-j${THREADS:-4}`
+  becomes `-j4` when `THREADS` is unset on the host, even if the task also sets
+  `THREADS`.
 
 ## LLM Judges in Verification
 

@@ -269,11 +269,9 @@ def _image_name(harbor_task: HarborTask, service: str | None = None) -> str:
     """The ``hb__<environment hash>`` name for a task's built image.
 
     It has the form of the name Harbor exports to compose files as
-    ``MAIN_IMAGE_NAME``. The hash covers the files under the task's
-    ``environment/`` directory (an empty directory hashes the image
-    reference instead), so two revisions of a task whose environment
-    directories differ get different tags. Extra compose services that
-    build their own image get a ``__<service>`` suffix.
+    ``MAIN_IMAGE_NAME``. The hash is ``environment_content_hash`` of the
+    task's ``environment/`` directory. Extra compose services that build
+    their own image get a ``__<service>`` suffix.
     """
     digest = environment_content_hash(
         Path(harbor_task.paths.environment_dir),
