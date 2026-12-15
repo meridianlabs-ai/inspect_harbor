@@ -181,10 +181,12 @@ def harbor_to_compose_config(
     # services into one shared egress-sidecar network namespace, where
     # they still reach each other over localhost; ``network_mode:
     # none`` isolates them from each other as well (documented in
-    # docs/datasets.qmd).
+    # docs/datasets.qmd). An empty ``network_mode`` or ``networks`` is not
+    # networking of the service's own: Compose would put such a service on
+    # the project's default network.
     if _is_no_network(env_config):
         for service in compose_config.services.values():
-            if service.networks or service.network_mode is not None:
+            if service.networks or service.network_mode:
                 continue
             service.network_mode = "none"
 

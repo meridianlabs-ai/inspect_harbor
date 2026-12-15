@@ -687,6 +687,23 @@ def test_compose_yaml_no_network_still_isolates_services_without_networks():
     assert result.services["helper"].network_mode == "none"
 
 
+def test_compose_yaml_no_network_isolates_service_with_empty_network_mode(
+    tmp_path: Path,
+):
+    """An empty ``network_mode`` is not networking of the service's own.
+
+    Compose drops an empty mode and puts the service on the project's default
+    network, so under ``no-network`` it is isolated like a service with none.
+    """
+    compose_yaml = 'services:\n  main:\n    image: python:3.11\n    network_mode: ""\n'
+    mock_task = _write_compose_task(tmp_path, compose_yaml)
+    mock_task.config.environment.network_mode = "no-network"
+
+    result = harbor_to_compose_config(mock_task)
+
+    assert result.services["main"].network_mode == "none"
+
+
 def test_harbor_task_to_sample_metadata_preserved():
     """Test Harbor task to Sample conversion with all metadata preserved."""
     # Setup mock Harbor task
