@@ -1,7 +1,8 @@
 """Load a Harbor task from its directory.
 
 A task directory holds ``task.toml``, ``instruction.md``, an ``environment/``
-directory with a Dockerfile or compose file, and ``tests/test.sh`` that the
+directory with a Dockerfile or compose file (optional when ``task.toml``
+names a prebuilt ``docker_image``), and ``tests/test.sh`` that the
 verifier runs after the agent finishes (see ``paths.TaskPaths``).
 """
 
@@ -70,10 +71,16 @@ class HarborTask:
         dataset directory.
         """
         paths = TaskPaths(task_dir)
-        if not paths.config_path.exists() or not paths.environment_dir.exists():
+        if not paths.config_path.exists():
             return False
         try:
             config = load_task_config(paths.config_path)
+            # A prebuilt image needs no environment directory.
+            if (
+                not config.environment.docker_image
+                and not paths.environment_dir.is_dir()
+            ):
+                return False
             _validate_input_paths(config, paths)
         except (OSError, ValueError, RuntimeError):
             return False
