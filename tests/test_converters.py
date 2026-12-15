@@ -2356,28 +2356,75 @@ def test_compose_yaml_relative_build_context_resolves_in_environment_dir(
     assert context == expected.replace("{env}", str(tmp_path / "environment"))
 
 
+_KEEP_ALIVE = ["sh", "-c", "sleep infinity"]
+
+
 @pytest.mark.parametrize(
-    "main_yaml,expected_init",
+    "main_yaml,expected_command,expected_init",
     [
-        ("    depends_on: [db]\n", True),
-        ("    init: false\n", False),
-        ("    command: tail -f /dev/null\n", None),
+        ("    depends_on: [db]\n", _KEEP_ALIVE, True),
+        ("    init: false\n", _KEEP_ALIVE, False),
+        ("    command: tail -f /dev/null\n", "tail -f /dev/null", None),
+        ("    command: null\n", None, None),
+        ("    command: []\n", [], None),
     ],
-    ids=["keep-alive-supplied", "task-sets-init", "task-sets-command"],
+    ids=[
+        "keep-alive-supplied",
+        "task-sets-init",
+        "task-sets-command",
+        "task-clears-command",
+        "task-empties-command",
+    ],
 )
 def test_compose_yaml_main_keep_alive_runs_under_init(
-    tmp_path: Path, main_yaml: str, expected_init: bool | None
+    tmp_path: Path,
+    main_yaml: str,
+    expected_command: list[str] | str | None,
+    expected_init: bool | None,
 ):
     """The keep-alive the converter supplies runs under an init process.
 
     As PID 1 it would ignore SIGTERM, and every sample would wait out Docker's
     stop timeout at teardown. A task that sets ``init`` or its own command is
-    left as written.
+    left as written, and so is one that writes ``command: null``: in Harbor
+    that clears the overlay's keep-alive, so the image's own command runs.
     """
     compose_yaml = f"services:\n  main:\n{main_yaml}  db:\n    image: postgres:16\n"
     mock_task = _write_compose_task(tmp_path, compose_yaml)
 
-    assert harbor_to_compose_config(mock_task).services["main"].init is expected_init
+    main = harbor_to_compose_config(mock_task).services["main"]
+
+    assert main.command == expected_command
+    assert main.init is expected_init
+
+
+@pytest.mark.parametrize(
+    "agent_yaml,agent_service",
+    [
+        ("  default:\n    image: python:3.11\n", "default"),
+        ("  app:\n    image: python:3.11\n    x-default: true\n", "app"),
+    ],
+    ids=["named-default", "x-default"],
+)
+def test_compose_yaml_main_beside_the_agent_service_is_left_as_written(
+    tmp_path: Path, agent_yaml: str, agent_service: str
+):
+    """Only the agent's service gets the overlay defaults.
+
+    A compose file written for Inspect can run the agent in ``default`` or an
+    ``x-default`` service and still have a service called ``main``. That one
+    is an ordinary sidecar: giving it the keep-alive would replace the command
+    its image starts with.
+    """
+    compose_yaml = f"services:\n{agent_yaml}  main:\n    image: nginx:1.27\n"
+    mock_task = _write_compose_task(tmp_path, compose_yaml)
+
+    services = harbor_to_compose_config(mock_task).services
+
+    assert services["main"].model_dump(exclude_none=True) == {"image": "nginx:1.27"}
+    assert [name for name, svc in services.items() if svc.x_default] == (
+        [] if agent_service == "default" else [agent_service]
+    )
 
 
 def test_overlay_task_fixture_converts_to_a_runnable_project():

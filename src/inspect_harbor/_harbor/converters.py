@@ -124,10 +124,14 @@ def harbor_to_compose_config(
     if not compose_config.services:
         return compose_config
 
-    if MAIN_SERVICE_NAME in compose_config.services:
-        _complete_main_service(compose_config.services[MAIN_SERVICE_NAME], harbor_task)
-    _anchor_build_contexts(compose_config, Path(env_dir))
     default_name, default_service = _find_default_service(compose_config)
+    if default_name == MAIN_SERVICE_NAME:
+        # Only the agent's service stands on Harbor's base overlay. In a
+        # compose file written for Inspect, where ``default`` or an
+        # ``x-default`` service is the agent's, a service called ``main`` is
+        # an ordinary sidecar and stays as written.
+        _complete_main_service(default_service, harbor_task)
+    _anchor_build_contexts(compose_config, Path(env_dir))
     if default_name != "default":
         # Inspect's Docker provider only recognises a service named
         # ``default`` or one flagged ``x-default``; Harbor's is ``main``.
@@ -299,7 +303,9 @@ def _complete_main_service(main: ComposeService, harbor_task: HarborTask) -> Non
     a task may declare ``main`` with only ``depends_on`` or ``environment``
     and still get an image, a build context and a keep-alive command.
     Compose merges mappings, so a task ``build:`` that omits ``context`` picks
-    up the environment directory too. The task's own values always win.
+    up the environment directory too. The task's own values always win, and
+    that includes ``command: null``: written out, it clears the overlay's
+    keep-alive in the merge, so the image's own command runs.
 
     The overlay's ``pull_policy: build`` is not reproduced: Inspect's Docker
     provider runs ``compose build`` itself before ``up``, unless the run
@@ -325,7 +331,7 @@ def _complete_main_service(main: ComposeService, harbor_task: HarborTask) -> Non
             main.build = ComposeBuild(context=str(harbor_task.paths.environment_dir))
     elif isinstance(main.build, ComposeBuild) and not main.build.context:
         main.build.context = str(harbor_task.paths.environment_dir)
-    if main.command is None:
+    if "command" not in main.model_fields_set:
         main.command = ["sh", "-c", "sleep infinity"]
         if main.init is None:
             main.init = True
