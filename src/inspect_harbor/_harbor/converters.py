@@ -319,9 +319,10 @@ def _complete_main_service(main: ComposeService, harbor_task: HarborTask) -> Non
 
     The build overlay sets a build and no image, so a task ``image:`` on
     ``main`` does not replace the build: it names the tag the build gets
-    (``image: ${MAIN_IMAGE_NAME}`` is the usual form). The one exception is a
-    ``main`` with an image in a task that has no Dockerfile. There is nothing
-    to build there, so it stays an image to pull.
+    (``image: ${MAIN_IMAGE_NAME}`` is the usual form). There are two
+    exceptions, and in both the image stays one to pull: a task with no
+    Dockerfile has nothing to build, and an image pinned by digest
+    (``name@sha256:...``) is not a name a build can be tagged with.
 
     The overlay's ``pull_policy: build`` is not reproduced: Inspect's Docker
     provider runs ``compose build`` itself before ``up``, unless the run
@@ -345,7 +346,9 @@ def _complete_main_service(main: ComposeService, harbor_task: HarborTask) -> Non
         if docker_image:
             if not main.image:
                 main.image = docker_image
-        elif not main.image or (environment_dir / "Dockerfile").exists():
+        elif not main.image or (
+            "@" not in main.image and (environment_dir / "Dockerfile").exists()
+        ):
             main.build = ComposeBuild(context=str(environment_dir))
     elif isinstance(main.build, ComposeBuild) and not main.build.context:
         main.build.context = str(environment_dir)

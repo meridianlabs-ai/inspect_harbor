@@ -2121,6 +2121,22 @@ def test_compose_yaml_image_only_main_without_dockerfile_is_left_as_written(
     assert main.image == "python:3.11"
 
 
+def test_compose_yaml_main_pinned_by_digest_is_left_as_written(tmp_path: Path):
+    """An image-only ``main`` pinned by digest gets no build.
+
+    A digest names content that already exists, and a build cannot be tagged
+    with one, so the image stays one to pull even with a Dockerfile present.
+    """
+    image = "python@sha256:" + "a" * 64
+    compose_yaml = f"services:\n  main:\n    image: {image}\n"
+    mock_task = _write_compose_task(tmp_path, compose_yaml)
+
+    main = harbor_to_compose_config(mock_task).services["main"]
+
+    assert main.build is None
+    assert main.image == image
+
+
 @pytest.mark.parametrize(
     "environment_yaml",
     [
