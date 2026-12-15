@@ -240,6 +240,19 @@ def sample_sandbox_count() -> int | None:
     return len(environments) if environments else None
 
 
+def host_env_var_names(env_dict: dict[str, str]) -> list[str]:
+    """Names of the host variables ``resolve_env_vars`` would read for ``env_dict``.
+
+    Sorted and without duplicates. Reads nothing from the host environment.
+    """
+    names: set[str] = set()
+    for value in env_dict.values():
+        match = _ENV_TEMPLATE_PATTERN.fullmatch(value)
+        if match:
+            names.add(match.group(1))
+    return sorted(names)
+
+
 async def cleanup_sandbox_directories(*paths: str) -> None:
     """Removes the specified directories from the sandbox.
 
