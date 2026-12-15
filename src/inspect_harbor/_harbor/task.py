@@ -28,6 +28,22 @@ from inspect_harbor._harbor.task_dir import HarborTask
 logger = logging.getLogger(__name__)
 
 
+class UnsupportedTaskFeatureError(NotImplementedError):
+    """Tasks use Harbor features that inspect_harbor does not run.
+
+    Attributes:
+        reasons: One entry per feature, each naming the tasks that use it.
+    """
+
+    def __init__(self, reasons: list[str]) -> None:
+        """Build the message from ``reasons``."""
+        self.reasons = list(reasons)
+        super().__init__(
+            "Harbor task features not yet supported by inspect_harbor:\n  - "
+            + "\n  - ".join(self.reasons)
+        )
+
+
 @task
 def harbor(
     path: str | Path | None = None,
@@ -324,10 +340,7 @@ def _build_harbor_tasks(
             f"Prior-context tasks (trajectory.json beside instruction.md): {prior_context}"
         )
     if blocking:
-        raise NotImplementedError(
-            "Harbor task features not yet supported by inspect_harbor:\n  - "
-            + "\n  - ".join(blocking)
-        )
+        raise UnsupportedTaskFeatureError(blocking)
 
     degraded: list[str] = []
     if mcp_servers:
