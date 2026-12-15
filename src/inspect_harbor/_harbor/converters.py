@@ -428,6 +428,9 @@ def _resolve_log_volumes(config: ComposeConfig, task_name: str) -> None:
                     mount.source = root
                     if mount.type in (None, "bind"):
                         mount.type = "volume"
+                        # ``create_host_path`` and ``propagation`` describe
+                        # the bind this was.
+                        mount.bind = None
                 kept.append(mount)
         if service.volumes is not None:
             service.volumes = kept

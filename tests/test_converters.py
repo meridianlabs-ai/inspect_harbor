@@ -2223,6 +2223,8 @@ services:
       - type: bind
         source: ${HOST_VERIFIER_LOGS_PATH}
         target: ${ENV_VERIFIER_LOGS_PATH}
+        bind:
+          create_host_path: true
 """
     mock_task = _write_compose_task(tmp_path, compose_yaml)
 
@@ -2235,6 +2237,8 @@ services:
         "harbor-verifier-logs",
         "/logs/verifier",
     )
+    # Options of the bind it used to be do not belong on a volume mount.
+    assert mount.bind is None
     assert result.volumes == {"harbor-verifier-logs": {}}
 
 
