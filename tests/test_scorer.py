@@ -2,25 +2,53 @@
 
 import json
 import logging
+import math
+import os
+import subprocess
+import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, Mock, patch
 
+import anyio
+import anyio.lowlevel
 import pytest
-from inspect_ai.scorer import Target
+from inspect_ai._util.registry import RegistryInfo
+from inspect_ai.event import InfoEvent, SandboxEvent, SpanBeginEvent, SpanEndEvent
+from inspect_ai.log._samples import (
+    _sample_active,  # pyright: ignore[reportPrivateUsage]
+)
+from inspect_ai.log._transcript import Transcript, init_transcript, transcript
+from inspect_ai.scorer import Score, Target
 from inspect_ai.solver import TaskState
+from inspect_ai.util import ExecResult, SandboxEnvironment
+from inspect_ai.util._sandbox import SandboxConnection, SandboxTimeoutError
+from inspect_ai.util._sandbox.context import (
+    sandbox_default_context_var,
+    sandbox_environments_context_var,
+)
+from inspect_ai.util._sandbox.docker.docker import DockerSandboxEnvironment
+from inspect_ai.util._sandbox.docker.util import ComposeProject
+from inspect_ai.util._sandbox.events import SandboxEnvironmentProxy
 from inspect_harbor._harbor.sandbox_utils import (
     cleanup_sandbox_directories,
-    cleanup_sandbox_env_vars,
     copy_directory_to_sandbox,
+    live_provider_name,
     resolve_env_vars,
+    resolve_env_vars_with_sources,
 )
 from inspect_harbor._harbor.scorer import (
     CopyTestsDirError,
     RewardFileEmptyError,
     RewardFileNotFoundError,
+    VerifierExecError,
     VerifierOutputParseError,
     _parse_reward_file,
+    _run_test_script,
+    _scrub,
     harbor_scorer,
 )
 
@@ -289,12 +317,19 @@ async def test_cleanup_sandbox_directories():
         assert calls[1][0][0] == ["rm", "-rf", "/logs/verifier"]
 
 
+class _ProviderError(Exception):
+    """Stands in for a provider client error outside the builtin hierarchy."""
+
+
 @pytest.mark.asyncio
-async def test_cleanup_sandbox_directories_handles_errors():
+@pytest.mark.parametrize(
+    "error", [RuntimeError("Sandbox exec failed"), _ProviderError("client error")]
+)
+async def test_cleanup_sandbox_directories_handles_errors(error: Exception):
     """Test cleanup handles errors gracefully without raising exceptions."""
     mock_sandbox = Mock()
     # Simulate exec failures
-    mock_sandbox.exec = AsyncMock(side_effect=RuntimeError("Sandbox exec failed"))
+    mock_sandbox.exec = AsyncMock(side_effect=error)
 
     with patch(
         "inspect_harbor._harbor.sandbox_utils.sandbox", return_value=mock_sandbox
@@ -500,8 +535,7 @@ async def test_harbor_scorer_calls_cleanup_after_scoring(tmp_path: Path):
             # Verify cleanup was called AFTER scoring. Sequence:
             # mkdir /logs/agent, mkdir /logs/verifier, mkdir /logs/artifacts,
             # run test.sh (chmod + direct exec),
-            # rm /tests, rm /logs/verifier, rm /logs/artifacts, then unset each
-            # default env var (currently just TEST_DIR).
+            # rm /tests, rm /logs/verifier, rm /logs/artifacts.
             assert exec_calls[0] == ["mkdir", "-p", "/logs/agent"]
             assert exec_calls[1] == ["mkdir", "-p", "/logs/verifier"]
             assert exec_calls[2] == [
@@ -513,7 +547,7 @@ async def test_harbor_scorer_calls_cleanup_after_scoring(tmp_path: Path):
             assert exec_calls[4] == ["rm", "-rf", "/tests"]
             assert exec_calls[5] == ["rm", "-rf", "/logs/verifier"]
             assert exec_calls[6] == ["rm", "-rf", "/logs/artifacts"]
-            assert ["unset", "TEST_DIR"] in exec_calls[7:]
+            assert len(exec_calls) == 7
 
 
 @pytest.mark.asyncio
@@ -668,75 +702,6 @@ def test_resolve_env_vars_default_syntax(monkeypatch: pytest.MonkeyPatch):
 
 
 @pytest.mark.asyncio
-async def test_harbor_scorer_passes_verifier_env_to_exec(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
-    """Test that harbor_scorer passes resolved verifier_env to sandbox().exec()."""
-    # Set up test environment variable
-    monkeypatch.setenv("TEST_SCORER_API_KEY", "sk-test-scorer-123")
-
-    # Create temporary test directory
-    tests_dir = tmp_path / "tests"
-    tests_dir.mkdir()
-    test_script = tests_dir / "test.sh"
-    test_script.write_text("#!/bin/bash\necho 'test'")
-
-    # Setup mock state with verifier_env
-    mock_state = Mock(spec=TaskState)
-    mock_state.metadata = {
-        "tests_dir": str(tests_dir),
-        "test_path": str(test_script),
-        "verifier_timeout_sec": 60,
-        "verifier_env": {
-            "OPENAI_API_KEY": "${TEST_SCORER_API_KEY}",
-            "MODEL_NAME": "gpt-4o",
-        },
-    }
-
-    mock_target = Mock(spec=Target)
-
-    # Setup mock sandbox
-    mock_sandbox = Mock()
-    mock_sandbox.write_file = AsyncMock()
-
-    # Track exec calls to verify env was passed
-    exec_calls: list[dict[str, Any]] = []
-
-    async def track_exec(cmd: list[str], **kwargs: object) -> Mock:
-        exec_calls.append({"cmd": cmd, "kwargs": kwargs})
-        mock_result = Mock()
-        mock_result.returncode = 0
-        mock_result.stdout = "test output"
-        mock_result.stderr = ""
-        return mock_result
-
-    mock_sandbox.exec = AsyncMock(side_effect=track_exec)
-    mock_sandbox.read_file = AsyncMock(side_effect=_reader({REWARD_TXT: "1.0"}))
-
-    with patch("inspect_harbor._harbor.scorer.sandbox", return_value=mock_sandbox):
-        with patch(
-            "inspect_harbor._harbor.sandbox_utils.sandbox",
-            return_value=mock_sandbox,
-        ):
-            scorer = harbor_scorer()
-            result = await scorer(mock_state, mock_target)
-
-            # Verify scoring completed successfully
-            assert result is not None
-            assert result.value == 1.0
-
-            test_exec_call = next(
-                call for call in exec_calls if call["cmd"] == RUN_TEST
-            )
-
-            # Verify env was passed with resolved values
-            assert "env" in test_exec_call["kwargs"]
-            passed_env = test_exec_call["kwargs"]["env"]
-            assert passed_env["OPENAI_API_KEY"] == "sk-test-scorer-123"
-            assert passed_env["MODEL_NAME"] == "gpt-4o"
-
-
-@pytest.mark.asyncio
 async def test_harbor_scorer_no_verifier_env(tmp_path: Path):
     """Test that harbor_scorer works when verifier_env is not in metadata."""
     # Create temporary test directory
@@ -849,162 +814,6 @@ async def test_harbor_scorer_empty_verifier_env(tmp_path: Path):
             # Empty verifier_env, but defaults (TEST_DIR) are still injected.
             assert "env" in test_exec_call["kwargs"]
             assert test_exec_call["kwargs"]["env"] == {"TEST_DIR": "/tests"}
-
-
-@pytest.mark.asyncio
-async def test_cleanup_sandbox_env_vars():
-    """Test cleanup_sandbox_env_vars unsets specified environment variables."""
-    mock_sandbox = Mock()
-    mock_exec_result = Mock()
-    mock_exec_result.success = True
-    mock_sandbox.exec = AsyncMock(return_value=mock_exec_result)
-
-    with patch(
-        "inspect_harbor._harbor.sandbox_utils.sandbox", return_value=mock_sandbox
-    ):
-        await cleanup_sandbox_env_vars(["API_KEY", "SECRET_TOKEN", "MODEL_NAME"])
-
-        # Should call unset for each environment variable
-        assert mock_sandbox.exec.call_count == 3
-        calls = mock_sandbox.exec.call_args_list
-
-        # Check each unset call
-        assert calls[0][0][0] == ["unset", "API_KEY"]
-        assert calls[1][0][0] == ["unset", "SECRET_TOKEN"]
-        assert calls[2][0][0] == ["unset", "MODEL_NAME"]
-
-
-@pytest.mark.asyncio
-async def test_cleanup_sandbox_env_vars_handles_errors():
-    """Test cleanup_sandbox_env_vars handles errors gracefully without raising exceptions."""
-    mock_sandbox = Mock()
-    # Simulate exec failures
-    mock_sandbox.exec = AsyncMock(side_effect=RuntimeError("Sandbox exec failed"))
-
-    with patch(
-        "inspect_harbor._harbor.sandbox_utils.sandbox", return_value=mock_sandbox
-    ):
-        # Should not raise exception
-        await cleanup_sandbox_env_vars(["VAR1", "VAR2"])
-
-        # Should still attempt both cleanups despite errors
-        assert mock_sandbox.exec.call_count == 2
-
-
-@pytest.mark.asyncio
-async def test_cleanup_sandbox_env_vars_partial_failure():
-    """Test cleanup_sandbox_env_vars continues even if first unset fails."""
-    mock_sandbox = Mock()
-    # First call fails, second succeeds
-    mock_exec_success = Mock()
-    mock_exec_success.success = True
-    mock_sandbox.exec = AsyncMock(
-        side_effect=[OSError("Variable not found"), mock_exec_success]
-    )
-
-    with patch(
-        "inspect_harbor._harbor.sandbox_utils.sandbox", return_value=mock_sandbox
-    ):
-        # Should not raise exception
-        await cleanup_sandbox_env_vars(["VAR1", "VAR2"])
-
-        # Should attempt both cleanups
-        assert mock_sandbox.exec.call_count == 2
-
-
-@pytest.mark.asyncio
-async def test_cleanup_sandbox_env_vars_empty_list():
-    """Test cleanup_sandbox_env_vars handles empty list gracefully."""
-    mock_sandbox = Mock()
-    mock_sandbox.exec = AsyncMock()
-
-    with patch(
-        "inspect_harbor._harbor.sandbox_utils.sandbox", return_value=mock_sandbox
-    ):
-        await cleanup_sandbox_env_vars([])
-
-        # Should not call exec for empty list
-        assert mock_sandbox.exec.call_count == 0
-
-
-@pytest.mark.asyncio
-async def test_harbor_scorer_cleans_up_env_vars_after_scoring(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
-    """Test that harbor_scorer cleans up environment variables after scoring."""
-    # Set up test environment variable
-    monkeypatch.setenv("TEST_CLEANUP_KEY", "sk-test-cleanup-456")
-
-    # Create temporary test directory
-    tests_dir = tmp_path / "tests"
-    tests_dir.mkdir()
-    test_script = tests_dir / "test.sh"
-    test_script.write_text("#!/bin/bash\necho 'test'")
-
-    # Setup mock state with verifier_env
-    mock_state = Mock(spec=TaskState)
-    mock_state.metadata = {
-        "tests_dir": str(tests_dir),
-        "test_path": str(test_script),
-        "verifier_timeout_sec": 60,
-        "verifier_env": {
-            "OPENAI_API_KEY": "${TEST_CLEANUP_KEY}",
-            "MODEL_NAME": "gpt-4o",
-        },
-    }
-
-    mock_target = Mock(spec=Target)
-
-    # Setup mock sandbox
-    mock_sandbox = Mock()
-    mock_sandbox.write_file = AsyncMock()
-
-    # Track exec calls to verify env cleanup was called
-    exec_calls: list[list[str]] = []
-
-    async def track_exec(cmd: list[str], **_kwargs: object) -> Mock:
-        exec_calls.append(cmd)
-        mock_result = Mock()
-        mock_result.returncode = 0
-        mock_result.stdout = "test output"
-        mock_result.stderr = ""
-        return mock_result
-
-    mock_sandbox.exec = AsyncMock(side_effect=track_exec)
-    mock_sandbox.read_file = AsyncMock(side_effect=_reader({REWARD_TXT: "1.0"}))
-
-    with patch("inspect_harbor._harbor.scorer.sandbox", return_value=mock_sandbox):
-        with patch(
-            "inspect_harbor._harbor.sandbox_utils.sandbox",
-            return_value=mock_sandbox,
-        ):
-            scorer = harbor_scorer()
-            result = await scorer(mock_state, mock_target)
-
-            # Verify scoring completed successfully
-            assert result is not None
-            assert result.value == 1.0
-
-            # Verify cleanup was called AFTER scoring. Expected sequence:
-            # mkdir /logs/agent, mkdir /logs/verifier, mkdir /logs/artifacts,
-            # bash test.sh, rm /tests, rm /logs/verifier, rm /logs/artifacts,
-            # then unset for each
-            # env var (TEST_DIR default + the two user-supplied).
-            assert exec_calls[0] == ["mkdir", "-p", "/logs/agent"]
-            assert exec_calls[1] == ["mkdir", "-p", "/logs/verifier"]
-            assert exec_calls[2] == [
-                "sh",
-                "-c",
-                "mkdir -p /logs/artifacts && chmod 0777 /logs/artifacts",
-            ]
-            assert exec_calls[3] == RUN_TEST
-            assert exec_calls[4] == ["rm", "-rf", "/tests"]
-            assert exec_calls[5] == ["rm", "-rf", "/logs/verifier"]
-            assert exec_calls[6] == ["rm", "-rf", "/logs/artifacts"]
-            # Check cleanup was called for all env vars (user + defaults).
-            env_cleanup_calls = exec_calls[7:]
-            assert ["unset", "OPENAI_API_KEY"] in env_cleanup_calls
-            assert ["unset", "MODEL_NAME"] in env_cleanup_calls
 
 
 @pytest.mark.asyncio
@@ -1530,3 +1339,935 @@ async def test_non_finite_rewards_are_rejected(
     with patch("inspect_harbor._harbor.scorer.sandbox", return_value=mock_sandbox):
         with pytest.raises(VerifierOutputParseError, match="[Nn]on-"):
             await _parse_reward_file(exit_code=0)
+
+
+# A dummy value, never a real credential.
+HOST_KEY = "sk-dummy-judge-key-0123456789"
+PLACEHOLDER = "[redacted: JUDGE_KEY]"
+# A value that ``repr`` and JSON both spell differently from the value itself.
+ESCAPED_KEY = 'sk-it\'s a "dummy"\\key-0123\x01456789'
+JUDGE_ENV = {"JUDGE_KEY": "${HOST_JUDGE_KEY}"}
+CLEANUP_CMDS = [
+    ["rm", "-rf", "/tests"],
+    ["rm", "-rf", "/logs/verifier"],
+    ["rm", "-rf", "/logs/artifacts"],
+]
+# Prints the key on both streams, then whatever is left on standard input.
+PRINT_KEY = (
+    "printf 'out %s\\n' \"$JUDGE_KEY\"\n"
+    "printf 'err %s\\n' \"$JUDGE_KEY\" >&2\n"
+    "printf 'dir %s\\n' \"$TEST_DIR\"\n"
+    "cat\n"
+)
+
+
+class _FakeSandbox(SandboxEnvironment):
+    """A sandbox whose test script really runs, in a local shell.
+
+    The scorer's own command line and standard input are executed as they
+    are, with ``/tests/test.sh`` pointing at ``script``. The shell gets only
+    the environment the scorer passed to ``exec``, so a variable the script
+    sees was delivered by the scorer.
+    """
+
+    def __init__(
+        self,
+        tmp_path: Path,
+        script: str = "",
+        *,
+        rewards: dict[str, str] | None = None,
+        test_error: Exception | None = None,
+        hang: bool = False,
+        cleanup_error: Exception | None = None,
+        cleanup_delay: float = 0,
+        drop_input: bool = False,
+    ) -> None:
+        # Not ``super()``: a fake that is also a provider's class keeps that
+        # class's constructor out of it.
+        SandboxEnvironment.__init__(self)
+        self.script_path = tmp_path / "grader.sh"
+        self.script_path.write_text(script)
+        self.rewards = {REWARD_TXT: "1.0"} if rewards is None else rewards
+        self.test_error = test_error
+        self.hang = hang
+        self.cleanup_error = cleanup_error
+        self.cleanup_delay = cleanup_delay
+        self.removed: list[str] = []
+        self.drop_input = drop_input
+        self.cmds: list[list[str]] = []
+        self.test_call: dict[str, Any] = {}
+        self.raw: ExecResult[str] | None = None
+
+    async def exec(
+        self,
+        cmd: list[str],
+        input: str | bytes | None = None,
+        cwd: str | None = None,
+        env: dict[str, str] | None = None,
+        user: str | None = None,
+        timeout: int | None = None,
+        timeout_retry: bool = True,
+        concurrency: bool = True,
+    ) -> ExecResult[str]:
+        # A checkpoint, as a real provider has: a cancelled caller stops here.
+        await anyio.lowlevel.checkpoint()
+        self.cmds.append(cmd)
+        if cmd[0] == "rm" and self.cleanup_error is not None:
+            raise self.cleanup_error
+        if cmd[0] == "rm":
+            await anyio.sleep(self.cleanup_delay)
+            self.removed.append(cmd[-1])
+        if cmd[:2] != ["sh", "-c"] or "/tests/test.sh" not in cmd[2]:
+            return ExecResult(True, 0, "", "")
+
+        self.test_call = {"cmd": cmd, "input": input, "env": env}
+        if self.hang:
+            await anyio.sleep_forever()
+        if self.test_error is not None:
+            raise self.test_error
+        assert input is None or isinstance(input, str)
+        done = subprocess.run(
+            ["sh", "-c", cmd[2].replace("/tests/test.sh", str(self.script_path))],
+            input="" if self.drop_input else (input or ""),
+            env={"PATH": os.environ["PATH"], **(env or {})},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.raw = ExecResult(
+            done.returncode == 0, done.returncode, done.stdout, done.stderr
+        )
+        return self.raw
+
+    async def write_file(
+        self, file: str, contents: str | bytes, *, user: str | None = None
+    ) -> None:
+        pass
+
+    async def read_file(  # type: ignore[override]
+        self, file: str, text: bool = True, *, user: str | None = None
+    ) -> str:
+        if file in self.rewards:
+            return self.rewards[file]
+        raise FileNotFoundError(file)
+
+    @classmethod
+    async def sample_cleanup(
+        cls,
+        task_name: str,
+        config: Any,
+        environments: dict[str, SandboxEnvironment],
+        interrupted: bool,
+    ) -> None:
+        pass
+
+
+async def _score(
+    tmp_path: Path,
+    fake: _FakeSandbox,
+    verifier_env: dict[str, str] | None = None,
+    *,
+    connection: str | None = None,
+    sandboxes: int = 1,
+    run_id: str = "run-1",
+) -> Score | None:
+    """Run the scorer against ``sandbox()`` as a sample sees it.
+
+    The fake sandbox sits behind Inspect's event-recording wrapper and a fresh
+    transcript, so ``transcript().events`` afterwards holds what an eval log
+    would. The sample's own state is as Inspect keeps it: ``sandboxes``
+    environments, and for the default one a stored connection of type
+    ``connection`` (none when the provider gives no connection).
+    """
+    tests_dir = tmp_path / "tests"
+    tests_dir.mkdir()
+    (tests_dir / "test.sh").write_text("#!/bin/bash\n")
+    state = Mock(spec=TaskState)
+    state.metadata = {
+        "tests_dir": str(tests_dir),
+        "test_path": str(tests_dir / "test.sh"),
+        "verifier_env": verifier_env or {},
+    }
+    proxy = SandboxEnvironmentProxy(fake)
+    init_transcript(Transcript())
+    with (
+        _live_sample(fake, connection=connection, sandboxes=sandboxes, run_id=run_id),
+        patch("inspect_harbor._harbor.scorer.sandbox", return_value=proxy),
+        patch("inspect_harbor._harbor.sandbox_utils.sandbox", return_value=proxy),
+    ):
+        return await harbor_scorer()(state, Mock(spec=Target))
+
+
+@contextmanager
+def _live_sample(
+    default: SandboxEnvironment,
+    *,
+    connection: str | None = None,
+    sandboxes: int = 1,
+    run_id: str = "run-1",
+) -> Iterator[None]:
+    """Inspect's per-sample state: its sandboxes and their stored connections."""
+    environments = {"default": default}
+    environments.update({f"sidecar-{i}": default for i in range(1, sandboxes)})
+    connections = (
+        {"default": SandboxConnection(type=connection, command="")}
+        if connection
+        else {}
+    )
+    active: Any = SimpleNamespace(sandboxes=connections, run_id=run_id)
+    tokens = (
+        (sandbox_default_context_var, sandbox_default_context_var.set("default")),
+        (
+            sandbox_environments_context_var,
+            sandbox_environments_context_var.set(environments),
+        ),
+        (_sample_active, _sample_active.set(active)),
+    )
+    try:
+        yield
+    finally:
+        for var, token in tokens:
+            var.reset(token)  # type: ignore[arg-type]
+
+
+def _provider_fake(
+    module: str, name: str, *, registered: str | None = None, docker: bool = False
+) -> type[_FakeSandbox]:
+    """A fake sandbox class that looks, from outside, like a provider's own.
+
+    Args:
+        module: The module the provider defines the class in.
+        name: The class name.
+        registered: The provider name the class is registered under, if any.
+        docker: Whether the class is a subclass of Inspect's Docker sandbox.
+    """
+    bases = (_FakeSandbox, DockerSandboxEnvironment) if docker else (_FakeSandbox,)
+    attrs: dict[str, Any] = {"__module__": module}
+    if registered:
+        attrs["__registry_info__"] = RegistryInfo(type="sandboxenv", name=registered)
+    return type(name, bases, attrs)
+
+
+_SANDBOXES = "inspect_sandboxes"
+FAKE_DOCKER = _provider_fake("some_package.docker", "CustomDocker", docker=True)
+FAKE_MODAL = _provider_fake(
+    f"{_SANDBOXES}.modal._modal", "ModalSandboxEnvironment", registered="modal"
+)
+FAKE_DAYTONA = _provider_fake(
+    f"{_SANDBOXES}.daytona._single_env", "DaytonaSingleServiceEnvironment"
+)
+FAKE_E2B = _provider_fake(
+    f"{_SANDBOXES}.e2b._single_env", "E2BSingleServiceEnvironment"
+)
+FAKE_DAYTONA_DIND = _provider_fake(
+    f"{_SANDBOXES}.daytona._dind_env", "DaytonaDinDServiceEnvironment"
+)
+FAKE_E2B_DIND = _provider_fake(
+    f"{_SANDBOXES}.e2b._dind_env", "E2BDinDServiceEnvironment"
+)
+# Classes a provider might name differently one day.
+FAKE_DAYTONA_RENAMED = _provider_fake(f"{_SANDBOXES}.daytona._env", "DaytonaService")
+FAKE_OTHER = _provider_fake("some_package.k8s", "K8sSandbox", registered="k8s")
+ALLOW_EXPOSED = "INSPECT_HARBOR_ALLOW_EXPOSED_VERIFIER_ENV"
+
+
+@pytest.fixture(autouse=True)
+def _fresh_run_warnings(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each test starts with no once-per-run warning given."""
+    monkeypatch.setattr("inspect_harbor._harbor.scorer._warned", set())
+    monkeypatch.delenv(ALLOW_EXPOSED, raising=False)
+
+
+@pytest.mark.parametrize(
+    ("fake_class", "connection", "sandboxes", "route", "warning"),
+    [
+        pytest.param(FAKE_DOCKER, "docker", 1, "stdin", None, id="docker"),
+        pytest.param(FAKE_DOCKER, "docker", 2, "stdin", None, id="docker-multi"),
+        pytest.param(FAKE_MODAL, "modal", 1, "stdin", None, id="modal"),
+        pytest.param(FAKE_DAYTONA, "daytona", 1, "env", None, id="daytona-single"),
+        pytest.param(FAKE_E2B, "e2b", 1, "env", None, id="e2b-single"),
+        # A single sandbox whose connection could not be stored.
+        pytest.param(FAKE_E2B, None, 1, "env", None, id="e2b-single-no-connection"),
+        pytest.param(FAKE_DAYTONA_DIND, None, 3, "refused", None, id="daytona-dind"),
+        pytest.param(FAKE_E2B_DIND, None, 2, "refused", None, id="e2b-dind"),
+        # The class alone says multi-service; so does the sandbox count alone.
+        pytest.param(FAKE_E2B_DIND, None, 1, "refused", None, id="e2b-dind-by-class"),
+        pytest.param(
+            FAKE_DAYTONA_RENAMED, None, 2, "refused", None, id="daytona-dind-by-count"
+        ),
+        pytest.param(
+            FAKE_DAYTONA_RENAMED, "daytona", 1, "env", None, id="daytona-renamed"
+        ),
+        pytest.param(
+            _FakeSandbox, None, 1, "stdin", "of _FakeSandbox is not one", id="unknown"
+        ),
+        pytest.param(FAKE_OTHER, "k8s", 1, "stdin", "'k8s' is not one", id="other"),
+    ],
+)
+async def test_host_verifier_key_route_follows_the_provider(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    fake_class: type[_FakeSandbox],
+    connection: str | None,
+    sandboxes: int,
+    route: str,
+    warning: str | None,
+) -> None:
+    """Standard input, exec environment or a refusal, by the live provider."""
+    monkeypatch.setenv("HOST_JUDGE_KEY", HOST_KEY)
+    fake = fake_class(tmp_path, PRINT_KEY)
+
+    if route == "refused":
+        with pytest.raises(VerifierExecError, match="was not run") as caught:
+            await _score(
+                tmp_path, fake, JUDGE_ENV, connection=connection, sandboxes=sandboxes
+            )
+        assert ALLOW_EXPOSED in str(caught.value)
+        assert HOST_KEY not in str(caught.value)
+        assert fake.test_call == {}
+        assert fake.cmds[-3:] == CLEANUP_CMDS
+        return
+
+    score = await _score(
+        tmp_path, fake, JUDGE_ENV, connection=connection, sandboxes=sandboxes
+    )
+
+    # The script saw the value, by the one route chosen.
+    assert fake.raw is not None and fake.raw.stdout == f"out {HOST_KEY}\ndir /tests\n"
+    if route == "stdin":
+        assert HOST_KEY in fake.test_call["input"]
+        assert fake.test_call["env"] == {"TEST_DIR": "/tests"}
+    else:
+        assert fake.test_call["input"] is None
+        assert fake.test_call["env"] == {"TEST_DIR": "/tests", "JUDGE_KEY": HOST_KEY}
+    assert not any(HOST_KEY in arg for arg in fake.test_call["cmd"])
+
+    # Whatever the route, the value is in neither the score nor the events.
+    assert score is not None and score.value == 1.0
+    assert not any(HOST_KEY in s for s in _strings(score.model_dump(mode="json")))
+    assert f"out {PLACEHOLDER}\n" in (score.explanation or "")
+    assert not any(HOST_KEY in s for s in _recorded())
+    assert not any(
+        "test.sh" in (e.cmd or "")
+        for e in transcript().events
+        if isinstance(e, SandboxEvent)
+    )
+    (exec_record,) = _info_records("exec")
+    assert exec_record["env"] == {"JUDGE_KEY": "[redacted]", "TEST_DIR": "[redacted]"}
+    if warning is None:
+        assert "[verifier].env" not in caplog.text
+    else:
+        assert warning in caplog.text
+
+
+@pytest.mark.parametrize("fake_class", [FAKE_DAYTONA_DIND, FAKE_E2B_DIND])
+async def test_multi_service_refusal_can_be_overridden(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    fake_class: type[_FakeSandbox],
+) -> None:
+    """With the opt-in set the value goes through the exec environment, once warned."""
+    monkeypatch.setenv("HOST_JUDGE_KEY", HOST_KEY)
+    monkeypatch.setenv(ALLOW_EXPOSED, "1")
+
+    for sample in ("a", "b"):
+        (tmp_path / sample).mkdir()
+        fake = fake_class(tmp_path / sample, PRINT_KEY)
+        score = await _score(tmp_path / sample, fake, JUDGE_ENV, sandboxes=2)
+
+        assert score is not None and score.value == 1.0
+        assert fake.test_call["input"] is None
+        assert fake.test_call["env"]["JUDGE_KEY"] == HOST_KEY
+        assert not any(HOST_KEY in s for s in _recorded())
+
+    assert caplog.text.count(f"{ALLOW_EXPOSED}=1") == 1
+    assert HOST_KEY not in caplog.text
+
+
+async def test_multi_service_sandbox_without_host_values_is_graded(
+    tmp_path: Path,
+) -> None:
+    """The refusal is about host values: a task without them runs as ever."""
+    fake = FAKE_DAYTONA_DIND(tmp_path, PRINT_KEY)
+
+    score = await _score(tmp_path, fake, {"JUDGE_KEY": "literal-value"}, sandboxes=2)
+
+    assert score is not None and score.value == 1.0
+    assert fake.test_call["env"] == {"TEST_DIR": "/tests", "JUDGE_KEY": "literal-value"}
+
+
+async def test_unknown_provider_warning_is_given_once_per_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Two samples of one run share a warning; another run gets its own."""
+    monkeypatch.setenv("HOST_JUDGE_KEY", HOST_KEY)
+
+    for sample, run_id in (("a", "run-1"), ("b", "run-1"), ("c", "run-2")):
+        (tmp_path / sample).mkdir()
+        fake = _FakeSandbox(tmp_path / sample, PRINT_KEY)
+        await _score(tmp_path / sample, fake, JUDGE_ENV, run_id=run_id)
+
+    assert caplog.text.count("is not one inspect_harbor knows") == 2
+
+
+async def test_env_route_accepts_a_name_a_shell_would_reject(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only standard input needs a shell name; the exec environment takes any."""
+    monkeypatch.setenv("HOST_JUDGE_KEY", HOST_KEY)
+    fake = FAKE_DAYTONA(tmp_path)
+
+    score = await _score(
+        tmp_path, fake, {"JUDGE-KEY": "${HOST_JUDGE_KEY}"}, connection="daytona"
+    )
+
+    assert score is not None and score.value == 1.0
+    assert fake.test_call["env"]["JUDGE-KEY"] == HOST_KEY
+    assert not any(HOST_KEY in s for s in _recorded())
+
+
+async def test_env_route_exec_error_is_scrubbed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An exec failure on the exec-environment route is scrubbed like any other."""
+    monkeypatch.setenv("HOST_JUDGE_KEY", HOST_KEY)
+    fake = FAKE_E2B(tmp_path, test_error=_ProviderError(f"exec failed: {HOST_KEY}"))
+
+    with pytest.raises(VerifierExecError) as caught:
+        await _score(tmp_path, fake, JUDGE_ENV, connection="e2b")
+
+    assert fake.test_call["env"]["JUDGE_KEY"] == HOST_KEY
+    assert PLACEHOLDER in str(caught.value) and HOST_KEY not in str(caught.value)
+    assert caught.value.__cause__ is None and caught.value.__context__ is None
+    assert not any(HOST_KEY in s for s in _recorded())
+
+
+@pytest.mark.parametrize(
+    ("fake_class", "connection", "expected"),
+    [
+        pytest.param(FAKE_MODAL, "modal", "modal", id="agree"),
+        pytest.param(FAKE_MODAL, "docker", None, id="disagree"),
+        pytest.param(FAKE_MODAL, None, "modal", id="class-only"),
+        pytest.param(FAKE_DAYTONA, "daytona", "daytona", id="connection-only"),
+        pytest.param(FAKE_DOCKER, None, "docker", id="subclass-of-registered"),
+        pytest.param(_FakeSandbox, None, None, id="neither"),
+    ],
+)
+def test_live_provider_name(
+    tmp_path: Path,
+    fake_class: type[_FakeSandbox],
+    connection: str | None,
+    expected: str | None,
+) -> None:
+    """The class's registered name and the stored connection must not disagree."""
+    fake = fake_class(tmp_path)
+    fake.connection = AsyncMock(side_effect=AssertionError("connection() called"))  # type: ignore[method-assign]
+
+    with _live_sample(fake, connection=connection):
+        assert live_provider_name(fake) == expected
+        assert live_provider_name(SandboxEnvironmentProxy(fake)) == expected
+
+
+def _strings(value: Any) -> list[str]:
+    """Every string in a decoded JSON value, dict keys included."""
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        return [s for item in value.items() for part in item for s in _strings(part)]
+    if isinstance(value, list):
+        return [s for item in value for s in _strings(item)]
+    return []
+
+
+def _recorded() -> list[str]:
+    """Every string the current transcript would write to an eval log."""
+    return _strings([event.model_dump(mode="json") for event in transcript().events])
+
+
+def _info_records(action: str) -> list[dict[str, Any]]:
+    return [
+        event.data
+        for event in transcript().events
+        if isinstance(event, InfoEvent)
+        and isinstance(event.data, dict)
+        and event.data.get("action") == action
+    ]
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        pytest.param(HOST_KEY, id="plain"),
+        pytest.param('it\'s a "dummy"  key $HOME `id`\nsecond line\\', id="quoting"),
+    ],
+)
+async def test_host_verifier_key_reaches_only_the_test_script(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, key: str
+) -> None:
+    """A host [verifier].env value is on stdin, not in argv, env, score or events."""
+    monkeypatch.setenv("HOST_JUDGE_KEY", key)
+
+    fake = _FakeSandbox(tmp_path, PRINT_KEY)
+    score = await _score(tmp_path, fake, JUDGE_ENV)
+
+    # The script saw the exact value and an empty standard input.
+    assert fake.raw is not None
+    assert fake.raw.stdout == f"out {key}\ndir /tests\n"
+    assert fake.raw.stderr == f"err {key}\n"
+    # It was delivered on standard input only.
+    assert fake.test_call["env"] == {"TEST_DIR": "/tests"}
+    assert not any(key in arg for arg in fake.test_call["cmd"])
+
+    assert score is not None and score.value == 1.0
+    assert not any(key in s for s in _strings(score.model_dump(mode="json")))
+    assert f"out {PLACEHOLDER}\n" in (score.explanation or "")
+    assert f"err {PLACEHOLDER}\n" in (score.explanation or "")
+
+    events = transcript().events
+    assert not any(key in s for s in _recorded())
+    # Other execs keep their sandbox events. The test script's exec and the
+    # reward reads are each replaced by one record, inside the "verifier" span.
+    sandbox_events = [e for e in events if isinstance(e, SandboxEvent)]
+    sandbox_cmds = [e.cmd or "" for e in sandbox_events]
+    assert "mkdir -p /logs/verifier" in sandbox_cmds
+    assert "rm -rf /tests" in sandbox_cmds
+    assert not any("test.sh" in cmd for cmd in sandbox_cmds)
+    assert not any(e.action == "read_file" for e in sandbox_events)
+    (exec_record,) = _info_records("exec")
+    assert "/tests/test.sh" in exec_record["cmd"]
+    assert exec_record["returncode"] == 0
+    assert exec_record["env"] == {"JUDGE_KEY": "[redacted]", "TEST_DIR": "[redacted]"}
+    assert f"out {PLACEHOLDER}" in exec_record["stdout"]
+    assert f"err {PLACEHOLDER}" in exec_record["stderr"]
+    assert _info_records("read_reward") == [
+        {"action": "read_reward", "file": REWARD_TXT, "size": 3, "parsed": True}
+    ]
+    assert isinstance(events[0], SpanBeginEvent) and events[0].name == "verifier"
+    assert isinstance(events[-1], SpanEndEvent)
+
+
+@pytest.mark.parametrize(
+    ("raw", "host_value", "printed", "on_stdin"),
+    [
+        pytest.param("${HOST_JUDGE_KEY}", "short-7", "short-7", True, id="under-8"),
+        pytest.param(
+            "a-fixed-long-value", None, "a-fixed-long-value", False, id="literal"
+        ),
+        pytest.param(
+            "${HOST_JUDGE_KEY:-default-long-value}",
+            None,
+            "default-long-value",
+            False,
+            id="template-default",
+        ),
+    ],
+)
+async def test_short_and_task_written_values_are_not_scrubbed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    raw: str,
+    host_value: str | None,
+    printed: str,
+    on_stdin: bool,
+) -> None:
+    """Only host values of 8+ characters are scrubbed; only host values use stdin."""
+    monkeypatch.delenv("HOST_JUDGE_KEY", raising=False)
+    if host_value is not None:
+        monkeypatch.setenv("HOST_JUDGE_KEY", host_value)
+
+    fake = _FakeSandbox(tmp_path, PRINT_KEY)
+    score = await _score(tmp_path, fake, {"JUDGE_KEY": raw})
+
+    assert score is not None
+    assert f"out {printed}\n" in (score.explanation or "")
+    assert any(f"out {printed}" in s for s in _recorded())
+    assert ("JUDGE_KEY" not in fake.test_call["env"]) == on_stdin
+    assert (fake.test_call["input"] is not None) == on_stdin
+
+
+def test_scrub_replaces_longest_value_first() -> None:
+    """A value that contains another is replaced whole, under its own name."""
+    secrets = {"SHORT": "abcdefgh", "LONG": "abcdefgh-ijklmnop"}
+
+    assert (
+        _scrub("abcdefgh-ijklmnop and abcdefgh", secrets)
+        == "[redacted: LONG] and [redacted: SHORT]"
+    )
+
+
+def test_resolve_env_vars_with_sources(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only a template that the host environment satisfied is a host value."""
+    monkeypatch.setenv("HOST_JUDGE_KEY", HOST_KEY)
+    monkeypatch.delenv("HOST_UNSET", raising=False)
+
+    resolved, from_host = resolve_env_vars_with_sources(
+        {
+            "A": "${HOST_JUDGE_KEY}",
+            "B": "${HOST_UNSET:-fallback}",
+            "C": "literal ${HOST_JUDGE_KEY}",
+        }
+    )
+
+    assert resolved == {
+        "A": HOST_KEY,
+        "B": "fallback",
+        "C": "literal ${HOST_JUDGE_KEY}",
+    }
+    assert from_host == {"A"}
+
+
+@pytest.mark.parametrize(
+    "cleanup_error", [None, _ProviderError("rm failed")], ids=["clean", "rm-fails"]
+)
+async def test_cleanup_runs_when_test_script_exec_raises(
+    tmp_path: Path, cleanup_error: Exception | None
+) -> None:
+    """The scoring directories are removed, and a failed removal hides nothing."""
+    fake = _FakeSandbox(
+        tmp_path, test_error=RuntimeError("exec failed"), cleanup_error=cleanup_error
+    )
+
+    with pytest.raises(RuntimeError, match="exec failed"):
+        await _score(tmp_path, fake)
+
+    assert fake.cmds[-3:] == CLEANUP_CMDS
+    # The failed run is still on record.
+    (record,) = _info_records("exec")
+    assert record["error"] == "RuntimeError"
+
+
+async def test_cleanup_runs_when_scorer_is_cancelled(tmp_path: Path) -> None:
+    """A scoring timeout cancels the test script but not the clean-up."""
+    fake = _FakeSandbox(tmp_path, hang=True)
+
+    with anyio.move_on_after(0.05) as scope:
+        await _score(tmp_path, fake)
+
+    assert scope.cancelled_caught
+    assert fake.cmds[-3:] == CLEANUP_CMDS
+
+
+async def test_cleanup_is_bounded_only_when_scoring_was_cancelled(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A slow clean-up finishes after a normal run; after a cancelled one it is cut."""
+    monkeypatch.setattr("inspect_harbor._harbor.scorer._CLEANUP_TIMEOUT_SEC", 0.05)
+
+    (tmp_path / "finished").mkdir()
+    (tmp_path / "cancelled").mkdir()
+    finished = _FakeSandbox(tmp_path / "finished", cleanup_delay=0.1)
+    score = await _score(tmp_path / "finished", finished)
+
+    assert score is not None and score.value == 1.0
+    assert finished.removed == ["/tests", "/logs/verifier", "/logs/artifacts"]
+    assert "did not finish" not in caplog.text
+
+    cancelled = _FakeSandbox(tmp_path / "cancelled", hang=True, cleanup_delay=0.1)
+    with anyio.move_on_after(0.05) as scope:
+        await _score(tmp_path / "cancelled", cancelled)
+
+    assert scope.cancelled_caught
+    assert cancelled.removed == []
+    assert "Verifier clean-up did not finish" in caplog.text
+
+
+async def test_failed_run_reports_its_error_when_cleanup_never_returns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A sandbox that stops answering cannot hide the test script's timeout."""
+    monkeypatch.setattr("inspect_harbor._harbor.scorer._CLEANUP_TIMEOUT_SEC", 0.05)
+    fake = _FakeSandbox(
+        tmp_path,
+        test_error=TimeoutError("Command timed out after 600 seconds"),
+        cleanup_delay=math.inf,
+    )
+
+    with anyio.fail_after(5), pytest.raises(SandboxTimeoutError, match="600 seconds"):
+        await _score(tmp_path, fake)
+
+    assert fake.cmds[-1] == CLEANUP_CMDS[0] and fake.removed == []
+
+
+async def test_cleanup_cancelled_part_way_still_removes_everything(
+    tmp_path: Path,
+) -> None:
+    """A cancellation that arrives during the clean-up does not cut it short."""
+    fake = _FakeSandbox(tmp_path, cleanup_delay=0.1)
+
+    with anyio.move_on_after(0.15) as scope:
+        await _score(tmp_path, fake)
+
+    assert scope.cancelled_caught
+    assert fake.removed[-3:] == ["/tests", "/logs/verifier", "/logs/artifacts"]
+
+
+_TIMEOUT_MESSAGE = (
+    f"Docker compose command 'exec --env JUDGE_KEY={HOST_KEY} default "
+    "sh -c /tests/test.sh' timed out after 70 seconds"
+)
+
+
+@pytest.mark.parametrize(
+    ("error", "raised"),
+    [
+        # Inspect's wrapper turns a provider's plain TimeoutError into its own.
+        pytest.param(TimeoutError(_TIMEOUT_MESSAGE), SandboxTimeoutError, id="timeout"),
+        pytest.param(
+            SandboxTimeoutError(
+                _TIMEOUT_MESSAGE, f"partial {HOST_KEY[:-2]}", reason="command"
+            ),
+            SandboxTimeoutError,
+            id="classified-timeout",
+        ),
+        pytest.param(
+            _ProviderError(f"exec failed: {HOST_KEY}"), VerifierExecError, id="other"
+        ),
+    ],
+)
+async def test_test_script_exec_error_is_scrubbed_and_unchained(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    error: Exception,
+    raised: type[Exception],
+) -> None:
+    """An exec failure is re-raised without the key and without the original."""
+    monkeypatch.setenv("HOST_JUDGE_KEY", HOST_KEY)
+    fake = _FakeSandbox(tmp_path, test_error=error)
+
+    with pytest.raises(Exception) as caught:
+        await _score(tmp_path, fake, JUDGE_ENV)
+
+    assert type(caught.value) is raised
+    assert HOST_KEY not in str(caught.value)
+    assert PLACEHOLDER in str(caught.value)
+    assert caught.value.__cause__ is None and caught.value.__context__ is None
+    if isinstance(caught.value, SandboxTimeoutError):
+        # What Inspect's sample handling reads: the type and the reason.
+        assert caught.value.reason == getattr(error, "reason", None)
+        assert caught.value.truncated_output is None
+    assert not any(HOST_KEY in s for s in _recorded())
+    assert fake.cmds[-3:] == CLEANUP_CMDS
+
+
+@pytest.mark.parametrize("host_value", [True, False], ids=["host-value", "none"])
+async def test_host_values_need_sandbox_event_suppression(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    host_value: bool,
+) -> None:
+    """Without Inspect's event switch, a script with host values is not run."""
+    monkeypatch.setenv("HOST_JUDGE_KEY", HOST_KEY)
+    # An Inspect without the module that holds the switch.
+    monkeypatch.setitem(sys.modules, "inspect_ai.util._sandbox.events", None)
+    fake = _FakeSandbox(tmp_path, PRINT_KEY)
+
+    if host_value:
+        with pytest.raises(VerifierExecError, match="suppression is unavailable"):
+            await _score(tmp_path, fake, JUDGE_ENV)
+        assert fake.test_call == {}
+        assert not any(HOST_KEY in s for s in _recorded())
+    else:
+        score = await _score(tmp_path, fake)
+        assert score is not None and score.value == 1.0
+        assert "suppression is unavailable" in caplog.text
+    assert fake.cmds[-3:] == CLEANUP_CMDS
+
+
+async def test_docker_exec_timeout_does_not_log_the_key(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Through Inspect's Docker exec, with only the subprocess simulated.
+
+    Every ``docker compose`` process times out, so the exec is retried and
+    then fails. The key must be in none of the log records or the error.
+    """
+    docker = DockerSandboxEnvironment(
+        "default",
+        ComposeProject(
+            name="inspect-harbor-test",
+            config=None,
+            sample_id=None,
+            epoch=None,
+            env=None,
+        ),
+        "/",
+    )
+    init_transcript(Transcript())
+
+    with (
+        patch(
+            "inspect_ai.util._subprocess.open_process",
+            AsyncMock(side_effect=TimeoutError()),
+        ) as open_process,
+        caplog.at_level(1, logger="inspect_ai"),
+        pytest.raises(TimeoutError) as caught,
+    ):
+        await _run_test_script(
+            SandboxEnvironmentProxy(docker),
+            "/tests/test.sh",
+            env_vars={"TEST_DIR": "/tests"},
+            host_env={"JUDGE_KEY": HOST_KEY},
+            user=None,
+            timeout=5,
+            secrets={"JUDGE_KEY": HOST_KEY},
+        )
+
+    logged = "\n".join(record.getMessage() for record in caplog.records)
+    # The exec environment (TEST_DIR) shows the command line was captured.
+    assert open_process.await_count == 3
+    assert logged.count("Retrying docker compose command after timeout") == 2
+    assert "TEST_DIR=/tests" in logged
+    assert "TEST_DIR=/tests" in str(caught.value)
+    assert HOST_KEY not in logged
+    assert HOST_KEY not in str(caught.value)
+    assert caught.value.__cause__ is None and caught.value.__context__ is None
+    assert not any(HOST_KEY in s for s in _recorded())
+
+
+async def test_test_script_is_not_graded_without_its_host_variables(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A sandbox that loses the exec's standard input is an error, not a score."""
+    monkeypatch.setenv("HOST_JUDGE_KEY", HOST_KEY)
+    fake = _FakeSandbox(tmp_path, PRINT_KEY, drop_input=True)
+
+    with pytest.raises(VerifierExecError, match="was not run"):
+        await _score(tmp_path, fake, JUDGE_ENV)
+
+    assert fake.raw is not None and fake.raw.stdout == ""
+
+
+async def test_host_variable_needs_a_shell_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A host value cannot be exported under a name a shell would reject."""
+    monkeypatch.setenv("HOST_JUDGE_KEY", HOST_KEY)
+    fake = _FakeSandbox(tmp_path, PRINT_KEY)
+
+    with pytest.raises(ValueError, match="valid shell variable name"):
+        await _score(tmp_path, fake, {"JUDGE-KEY; id": "${HOST_JUDGE_KEY}"})
+
+    assert fake.test_call == {}
+
+
+@pytest.mark.parametrize(
+    ("path", "content"),
+    [
+        pytest.param(REWARD_JSON, f'{{"reward": {HOST_KEY}', id="json-malformed"),
+        pytest.param(REWARD_JSON, json.dumps([HOST_KEY]), id="json-not-a-dict"),
+        pytest.param(
+            REWARD_JSON, json.dumps({"reward": HOST_KEY}), id="json-string-value"
+        ),
+        pytest.param(
+            REWARD_JSON, json.dumps({HOST_KEY: "high"}), id="json-key-as-name"
+        ),
+        pytest.param(REWARD_TXT, f"not a number {HOST_KEY}", id="txt-malformed"),
+        pytest.param(REWARD_TXT, "x" * 5000, id="txt-long"),
+    ],
+)
+async def test_unparsable_reward_file_error_is_scrubbed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str, content: str
+) -> None:
+    """A reward file's content is not recorded, and errors quote little of it."""
+    monkeypatch.setenv("HOST_JUDGE_KEY", HOST_KEY)
+    fake = _FakeSandbox(tmp_path, rewards={path: content})
+
+    with pytest.raises(VerifierOutputParseError) as caught:
+        await _score(tmp_path, fake, JUDGE_ENV)
+
+    assert HOST_KEY not in str(caught.value)
+    assert len(str(caught.value)) < 300
+    # The parser's own exception holds the whole content: it is not chained.
+    assert caught.value.__cause__ is None
+    assert caught.value.__context__ is None or caught.value.__suppress_context__
+    assert not any(HOST_KEY in s for s in _recorded())
+    assert not any(
+        e.action == "read_file"
+        for e in transcript().events
+        if isinstance(e, SandboxEvent)
+    )
+    assert _info_records("read_reward") == [
+        {"action": "read_reward", "file": path, "size": len(content), "parsed": False}
+    ]
+
+
+@pytest.mark.parametrize(
+    "reward",
+    [
+        pytest.param({"reward": ESCAPED_KEY}, id="value"),
+        pytest.param({ESCAPED_KEY: "high"}, id="name"),
+        pytest.param({"reward": [{ESCAPED_KEY: [ESCAPED_KEY]}]}, id="nested"),
+        pytest.param([ESCAPED_KEY], id="not-a-dict"),
+    ],
+)
+async def test_reward_json_error_scrubs_a_key_that_repr_would_escape(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reward: Any
+) -> None:
+    """A key holding quotes, backslashes or control characters is still caught."""
+    monkeypatch.setenv("HOST_JUDGE_KEY", ESCAPED_KEY)
+    fake = _FakeSandbox(tmp_path, rewards={REWARD_JSON: json.dumps(reward)})
+
+    with pytest.raises(VerifierOutputParseError) as caught:
+        await _score(tmp_path, fake, JUDGE_ENV)
+
+    message = str(caught.value)
+    assert PLACEHOLDER in message
+    # Neither the key nor any escaped spelling of its distinctive parts.
+    assert not any(part in message for part in ("sk-it", "dummy", "key-0123"))
+    assert not any(ESCAPED_KEY in s for s in _recorded())
+
+
+@pytest.mark.parametrize(
+    ("reward", "value", "metadata"),
+    [
+        pytest.param(
+            {"reward": 1.0, HOST_KEY: 0.5},
+            1.0,
+            {"reward": 1.0, PLACEHOLDER: 0.5},
+            id="beside-reward",
+        ),
+        pytest.param(
+            {f"judge-{HOST_KEY}": 0.75},
+            0.75,
+            {f"judge-{PLACEHOLDER}": 0.75},
+            id="only-metric",
+        ),
+    ],
+)
+async def test_reward_json_metric_name_is_scrubbed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    reward: dict[str, float],
+    value: float,
+    metadata: dict[str, float],
+) -> None:
+    """A key used as a metric name is stored as its placeholder; the score stands."""
+    monkeypatch.setenv("HOST_JUDGE_KEY", HOST_KEY)
+    fake = _FakeSandbox(tmp_path, rewards={REWARD_JSON: json.dumps(reward)})
+
+    score = await _score(tmp_path, fake, JUDGE_ENV)
+
+    assert score is not None and score.value == value
+    assert score.metadata == {"reward_dict": metadata}
+    assert not any(HOST_KEY in s for s in _recorded())
+
+
+async def test_reward_read_outside_a_sample_sandbox_warns(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A sandbox that is not Inspect's wrapper is used as it is, with a warning."""
+    mock_sandbox = Mock()
+    mock_sandbox.read_file = AsyncMock(side_effect=_reader({REWARD_TXT: "1.0"}))
+
+    with (
+        patch("inspect_harbor._harbor.scorer.sandbox", return_value=mock_sandbox),
+        caplog.at_level(logging.WARNING, logger="inspect_harbor._harbor.scorer"),
+    ):
+        assert await _parse_reward_file(exit_code=0) == (1.0, None)
+
+    assert "cannot be switched off" in caplog.text

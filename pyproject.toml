@@ -12,6 +12,7 @@ requires-python = ">=3.12"
 license = { text = "MIT License" }
 dependencies = [
     "inspect-ai>=0.3.289",
+    "anyio",
     "httpx",
     "packaging",
     "pydantic>=2",

@@ -1236,6 +1236,7 @@ wheels = [
 name = "inspect-harbor"
 source = { editable = "." }
 dependencies = [
+    { name = "anyio" },
     { name = "httpx" },
     { name = "inspect-ai" },
     { name = "packaging" },
@@ -1270,6 +1271,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "anyio" },
     { name = "griffe", marker = "extra == 'doc'", specifier = ">=2" },
     { name = "httpx" },
     { name = "inspect-ai", specifier = ">=0.3.289" },
