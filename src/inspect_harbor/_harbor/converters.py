@@ -311,6 +311,12 @@ def _complete_main_service(main: ComposeService, harbor_task: HarborTask) -> Non
     that includes ``command: null``: written out, it clears the overlay's
     keep-alive in the merge, so the image's own command runs.
 
+    The build overlay sets a build and no image, so a task ``image:`` on
+    ``main`` does not replace the build: it names the tag the build gets
+    (``image: ${MAIN_IMAGE_NAME}`` is the usual form). The one exception is a
+    ``main`` with an image in a task that has no Dockerfile. There is nothing
+    to build there, so it stays an image to pull.
+
     The overlay's ``pull_policy: build`` is not reproduced: Inspect's Docker
     provider runs ``compose build`` itself before ``up``, unless the run
     asks for prebuilt images (``--sandbox-prebuilt``).
@@ -328,13 +334,15 @@ def _complete_main_service(main: ComposeService, harbor_task: HarborTask) -> Non
     nothing reaps the processes an agent leaves behind.
     """
     docker_image = harbor_task.config.environment.docker_image
-    if main.build is None and not main.image:
+    environment_dir = Path(harbor_task.paths.environment_dir)
+    if main.build is None:
         if docker_image:
-            main.image = docker_image
-        else:
-            main.build = ComposeBuild(context=str(harbor_task.paths.environment_dir))
+            if not main.image:
+                main.image = docker_image
+        elif not main.image or (environment_dir / "Dockerfile").exists():
+            main.build = ComposeBuild(context=str(environment_dir))
     elif isinstance(main.build, ComposeBuild) and not main.build.context:
-        main.build.context = str(harbor_task.paths.environment_dir)
+        main.build.context = str(environment_dir)
     if "command" not in main.model_fields_set:
         main.command = ["sh", "-c", "sleep infinity"]
         if main.init is None:

@@ -2045,12 +2045,28 @@ def _write_compose_task(
             "hb",
             ["sh", "-c", "sleep infinity"],
         ),
-        # Fully declared main is left as written.
+        # An image with no build names the tag for the build the overlay
+        # supplies; it does not replace the build.
         (
-            "    image: python:3.11\n    command: tail -f /dev/null\n",
+            "    image: ${MAIN_IMAGE_NAME}\n    depends_on: [db]\n",
             None,
+            True,
+            "hb",
+            ["sh", "-c", "sleep infinity"],
+        ),
+        (
+            "    image: acme/agent:dev\n    command: tail -f /dev/null\n",
+            None,
+            True,
+            "acme/agent:dev",
+            "tail -f /dev/null",
+        ),
+        # With a prebuilt image the overlay has no build to give.
+        (
+            "    image: acme/agent:dev\n    command: tail -f /dev/null\n",
+            "ghcr.io/acme/env:1",
             False,
-            "python:3.11",
+            "acme/agent:dev",
             "tail -f /dev/null",
         ),
     ],
@@ -2085,6 +2101,24 @@ def test_compose_yaml_main_completed_like_harbor_overlay(
     if "dockerfile" in main_yaml:
         assert isinstance(main.build, ComposeBuild)
         assert main.build.dockerfile == "Dockerfile.main"
+
+
+def test_compose_yaml_image_only_main_without_dockerfile_is_left_as_written(
+    tmp_path: Path,
+):
+    """An image-only ``main`` gets no build when the task has no Dockerfile.
+
+    There is nothing to build, so the image is one to pull, as in a compose
+    file written for Inspect.
+    """
+    compose_yaml = "services:\n  main:\n    image: python:3.11\n"
+    mock_task = _write_compose_task(tmp_path, compose_yaml)
+    (tmp_path / "environment" / "Dockerfile").unlink()
+
+    main = harbor_to_compose_config(mock_task).services["main"]
+
+    assert main.build is None
+    assert main.image == "python:3.11"
 
 
 @pytest.mark.parametrize(
