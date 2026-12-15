@@ -1,8 +1,10 @@
 """Converters for Harbor tasks to Inspect AI structures."""
 
+import functools
 import logging
 import os
 import re
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -93,9 +95,10 @@ def harbor_to_compose_config(
     gpus = override_gpus if override_gpus is not None else env_config.gpus
     gpu_deploy = _create_gpu_deploy_config(gpus, env_config.gpu_types)
 
-    # Each of these hashes the environment directory or touches the host
-    # environment, so do it once per task.
-    main_image = _image_name(harbor_task)
+    # The image tag hashes every file in the environment directory, so derive
+    # it only when a service needs it, and then once. The task env touches the
+    # host environment; resolve it once too.
+    main_image = functools.cache(functools.partial(_image_name, harbor_task))
     task_env = _resolve_task_env(harbor_task)
 
     if compose_yaml_path.exists():
@@ -185,9 +188,9 @@ def harbor_to_compose_config(
     for svc_name, svc in compose_config.services.items():
         if svc.build is not None and not svc.image:
             svc.image = (
-                main_image
+                main_image()
                 if svc_name == MAIN_SERVICE_NAME
-                else sanitize_docker_image_name(f"{main_image}__{svc_name}")
+                else sanitize_docker_image_name(f"{main_image()}__{svc_name}")
             )
 
     _resolve_log_volumes(compose_config, harbor_task.name)
@@ -533,7 +536,7 @@ def _expand_compose_vars(
     harbor_task: HarborTask,
     cpus: float | None,
     memory_mb: int | None,
-    main_image: str | None = None,
+    main_image: Callable[[], str] | None = None,
     task_env: dict[str, str] | None = None,
 ) -> str:
     """Expand ``${VAR}`` and ``${VAR:-default}`` references in a Harbor docker-compose.yaml.
@@ -542,9 +545,11 @@ def _expand_compose_vars(
     the host side of the same mounts in Harbor, expand to the named volumes
     in ``_LOG_VOLUMES`` (see there for why).
 
-    ``main_image`` and ``task_env`` are derived when not given; callers that
-    already have them pass them in to avoid hashing the environment directory
-    and resolving the task env a second time.
+    ``main_image`` returns the name ``${MAIN_IMAGE_NAME}`` expands to and is
+    called only when the file references it, because deriving the name hashes
+    the environment directory. It and ``task_env`` are derived here when not
+    given; callers that already have them pass them in so neither is worked
+    out a second time.
     """
     if "${" not in raw_yaml:
         return raw_yaml
@@ -554,7 +559,6 @@ def _expand_compose_vars(
 
     var_map: dict[str, str] = {
         "CONTEXT_DIR": env_dir,
-        "MAIN_IMAGE_NAME": main_image or _image_name(harbor_task),
         "HOST_VERIFIER_LOGS_PATH": _LOG_VOLUMES["VERIFIER_LOGS"],
         "HOST_AGENT_LOGS_PATH": _LOG_VOLUMES["AGENT_LOGS"],
         "HOST_ARTIFACTS_PATH": _LOG_VOLUMES["ARTIFACTS"],
@@ -577,6 +581,8 @@ def _expand_compose_vars(
         task_env = _resolve_task_env(harbor_task)
     for key, value in task_env.items():
         var_map.setdefault(key, value)
+    if main_image is None:
+        main_image = functools.cache(functools.partial(_image_name, harbor_task))
 
     def _replace(match: re.Match[str]) -> str:
         body = match.group(1)
@@ -584,6 +590,8 @@ def _expand_compose_vars(
             var_name, default = body.split(":-", 1)
         else:
             var_name, default = body, None
+        if var_name == "MAIN_IMAGE_NAME":
+            return main_image()
         if var_name in var_map:
             return var_map[var_name]
         if var_name in os.environ:

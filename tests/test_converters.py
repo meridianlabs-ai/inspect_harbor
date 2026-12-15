@@ -2310,6 +2310,52 @@ def test_compose_yaml_host_log_mount_spelled_with_trailing_separator(
     assert result.volumes == {source: {}}
 
 
+@pytest.mark.parametrize(
+    "compose_yaml,docker_image,expected_hashes",
+    [
+        ("services:\n  default:\n    image: alpine\n", None, 0),
+        (None, "ghcr.io/acme/env:1", 0),
+        (
+            "services:\n  main:\n    depends_on: [db]\n"
+            "  db:\n    build: ./db\n"
+            "  cache:\n    image: ${MAIN_IMAGE_NAME}\n",
+            None,
+            1,
+        ),
+    ],
+    ids=["image-only-compose", "prebuilt-image", "builds-and-reference"],
+)
+def test_environment_dir_hashed_only_when_a_tag_is_needed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    compose_yaml: str | None,
+    docker_image: str | None,
+    expected_hashes: int,
+):
+    """The image tag is derived when a service needs it, and then once.
+
+    The hash reads every file under ``environment/``. A task that builds
+    nothing and never names ``${MAIN_IMAGE_NAME}`` has no use for it, so files
+    there that have nothing to do with the sandbox are not read.
+    """
+    mock_task = _write_compose_task(tmp_path, compose_yaml or "", docker_image)
+    if compose_yaml is None:
+        (tmp_path / "environment" / "docker-compose.yaml").unlink()
+    calls: list[Path] = []
+
+    def counting_hash(environment_dir: Path, **kwargs: Any) -> str:
+        calls.append(environment_dir)
+        return environment_content_hash(environment_dir, **kwargs)
+
+    monkeypatch.setattr(
+        "inspect_harbor._harbor.converters.environment_content_hash", counting_hash
+    )
+
+    harbor_to_compose_config(mock_task)
+
+    assert len(calls) == expected_hashes
+
+
 @pytest.mark.parametrize("with_compose", [True, False], ids=["compose", "dockerfile"])
 def test_unresolvable_task_env_names_task_and_variable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, with_compose: bool
