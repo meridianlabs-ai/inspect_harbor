@@ -335,7 +335,7 @@ def _complete_main_service(main: ComposeService, harbor_task: HarborTask) -> Non
     present locally; building is the deterministic reading of that.
 
     When the keep-alive command is ours, the service also gets ``init: true``
-    unless the task set ``init`` itself. The overlay does not set it, but the
+    unless the task wrote ``init`` itself (``init: null`` included). The overlay does not set it, but the
     keep-alive runs as PID 1 and ignores SIGTERM there, so without an init
     process every sample waits out Docker's stop timeout at teardown, and
     nothing reaps the processes an agent leaves behind.
@@ -354,7 +354,7 @@ def _complete_main_service(main: ComposeService, harbor_task: HarborTask) -> Non
         main.build.context = str(environment_dir)
     if "command" not in main.model_fields_set:
         main.command = ["sh", "-c", "sleep infinity"]
-        if main.init is None:
+        if "init" not in main.model_fields_set:
             main.init = True
 
 

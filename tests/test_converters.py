@@ -2584,6 +2584,7 @@ _KEEP_ALIVE = ["sh", "-c", "sleep infinity"]
     [
         ("    depends_on: [db]\n", _KEEP_ALIVE, True),
         ("    init: false\n", _KEEP_ALIVE, False),
+        ("    init: null\n", _KEEP_ALIVE, None),
         ("    command: tail -f /dev/null\n", "tail -f /dev/null", None),
         ("    command: null\n", None, None),
         ("    command: []\n", [], None),
@@ -2591,6 +2592,7 @@ _KEEP_ALIVE = ["sh", "-c", "sleep infinity"]
     ids=[
         "keep-alive-supplied",
         "task-sets-init",
+        "task-clears-init",
         "task-sets-command",
         "task-clears-command",
         "task-empties-command",
