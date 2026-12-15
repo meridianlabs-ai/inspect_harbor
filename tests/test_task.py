@@ -1,12 +1,13 @@
 """Tests for Harbor task."""
 
+import logging
 import re
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
-from helpers import make_task
+from helpers import make_separate_task, make_task
 from inspect_harbor._harbor.models import HealthcheckConfig
 from inspect_harbor._harbor.task import (
     UnsupportedTaskFeatureError,
@@ -15,6 +16,15 @@ from inspect_harbor._harbor.task import (
     load_harbor_tasks,
 )
 from inspect_harbor._harbor.task_dir import HarborTask
+from inspect_harbor._harbor.verifier_plan import (
+    ALLOW_UNENFORCED_ALLOWLIST_ENV_VAR,
+    REFUSAL_RELATIVE_ARTIFACT,
+    REFUSAL_SIDECAR_EVIDENCE,
+    REFUSAL_UNENFORCED_ALLOWLIST,
+    REFUSAL_UNREADABLE_BUILD_DIR,
+    REFUSAL_VERIFIER_COMPOSE,
+    VERIFIER_PLAN_METADATA_KEY,
+)
 
 
 def _make_harbor_task_mock(
@@ -298,7 +308,7 @@ def test_multi_service_environment_is_refused_on_modal(
 
     if refused:
         with pytest.raises(
-            NotImplementedError,
+            UnsupportedTaskFeatureError,
             match=r"more than one compose service are not supported on Modal"
             r".*\['compose-task'\]",
         ):
@@ -963,3 +973,256 @@ def test_empty_hub_dataset_is_an_error():
         pytest.raises(ValueError, match="has no tasks"),
     ):
         load_harbor_tasks(package_name="acme/empty")
+
+
+def _separate_task(tmp_path: Path, shape: str) -> Path:
+    """A separate-mode task with one shape inspect_harbor does not run."""
+    task_dir = make_separate_task(
+        tmp_path,
+        toml='[[verifier.collect]]\ncommand = "dump"\nservice = "database"\n'
+        if shape == "sidecar"
+        else "",
+    )
+    if shape == "compose":
+        (task_dir / "environment" / "docker-compose.yaml").write_text(
+            "services:\n  main:\n    build: .\n",
+            encoding="utf-8",
+        )
+    if shape == "relative-artifact":
+        toml = (task_dir / "task.toml").read_text(encoding="utf-8")
+        (task_dir / "task.toml").write_text(
+            toml.replace('["/app"]', '["out"]'), encoding="utf-8"
+        )
+    return task_dir
+
+
+@pytest.mark.parametrize(
+    ("shape", "sandbox_env_name", "reason"),
+    [
+        ("sidecar", "docker", REFUSAL_SIDECAR_EVIDENCE),
+        ("compose", "docker", REFUSAL_VERIFIER_COMPOSE),
+        ("relative-artifact", "docker", REFUSAL_RELATIVE_ARTIFACT),
+        ("supported", "local", "not supported on the 'local' sandbox provider"),
+    ],
+)
+def test_separate_verifier_that_cannot_run_is_refused_at_load(
+    tmp_path: Path, shape: str, sandbox_env_name: str, reason: str
+) -> None:
+    """Each unsupported shape raises the named error with its own reason."""
+    task_dir = _separate_task(tmp_path, shape)
+
+    with pytest.raises(UnsupportedTaskFeatureError) as exc_info:
+        harbor(path=task_dir, sandbox_env_name=sandbox_env_name)
+
+    [refusal] = exc_info.value.reasons
+    assert reason in refusal and "separate-task" in refusal
+
+
+def test_build_directory_that_cannot_be_tagged_is_refused_at_load(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A verifier image that cannot be tagged is a refusal with the reason."""
+    task_dir = make_separate_task(tmp_path, toml="[verifier.environment]\n")
+    (task_dir / "tests" / "Dockerfile").write_text(
+        "FROM python:3.12\n", encoding="utf-8"
+    )
+
+    def unreadable(build_dir: Path, *args: Any, **kwargs: Any) -> str:
+        raise PermissionError(13, "Permission denied", str(build_dir / "Dockerfile"))
+
+    monkeypatch.setattr(
+        "inspect_harbor._harbor.verifier_plan.content_image_tag", unreadable
+    )
+
+    with pytest.raises(UnsupportedTaskFeatureError) as exc_info:
+        harbor(path=task_dir)
+
+    [refusal] = exc_info.value.reasons
+    assert REFUSAL_UNREADABLE_BUILD_DIR + ": " in refusal
+    assert "Permission denied" in refusal and "separate-task" in refusal
+
+
+@pytest.mark.parametrize(
+    ("sandbox_env_name", "warned"), [("modal", True), ("docker", False)]
+)
+def test_hardening_a_provider_does_not_apply_is_warned_about(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    sandbox_env_name: str,
+    warned: bool,
+) -> None:
+    """Container hardening from the verifier's compose file is Docker's only."""
+    task_dir = make_separate_task(tmp_path, toml="[verifier.environment]\n")
+    (task_dir / "tests" / "Dockerfile").write_text(
+        "FROM python:3.12\n", encoding="utf-8"
+    )
+    (task_dir / "tests" / "docker-compose.yaml").write_text(
+        "services:\n  main:\n    init: true\n    pids_limit: 64\n"
+        "    cap_drop: [ALL]\n    security_opt: []\n",
+        encoding="utf-8",
+    )
+
+    with caplog.at_level(logging.WARNING):
+        harbor(path=task_dir, sandbox_env_name=sandbox_env_name)
+
+    message = "does not apply these container settings"
+    assert (message in caplog.text) is warned
+    if warned:
+        # Every setting that is set; an empty list sets nothing.
+        assert "separate-task (pids_limit, cap_drop)\n" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("sandbox_env_name", "user", "cap_drop", "refused"),
+    [
+        pytest.param("docker", "nobody", "[ALL]", True, id="all-dropped"),
+        pytest.param("docker", "1000:1000", "[cap_chown]", True, id="chown-dropped"),
+        pytest.param("docker", "nobody", "[NET_RAW]", False, id="chown-kept"),
+        pytest.param("docker", "root", "[ALL]", False, id="root-user"),
+        pytest.param("docker", "0:0", "[ALL]", False, id="root-by-number"),
+        pytest.param("docker", None, "[ALL]", False, id="no-user"),
+        pytest.param("daytona", "nobody", "[ALL]", False, id="not-applied-there"),
+    ],
+)
+def test_verifier_that_could_not_be_given_its_artifacts_is_refused(
+    tmp_path: Path,
+    sandbox_env_name: str,
+    user: str | None,
+    cap_drop: str,
+    refused: bool,
+) -> None:
+    """Without the CHOWN capability root cannot hand files to the verifier user."""
+    task_dir = make_separate_task(
+        tmp_path,
+        toml=(f'user = "{user}"\n' if user else "") + "[verifier.environment]\n",
+    )
+    (task_dir / "tests" / "Dockerfile").write_text(
+        "FROM python:3.12\n", encoding="utf-8"
+    )
+    (task_dir / "tests" / "docker-compose.yaml").write_text(
+        f"services:\n  main:\n    cap_drop: {cap_drop}\n", encoding="utf-8"
+    )
+
+    if refused:
+        with pytest.raises(UnsupportedTaskFeatureError, match="drops the CHOWN"):
+            harbor(path=task_dir, sandbox_env_name=sandbox_env_name)
+    else:
+        harbor(path=task_dir, sandbox_env_name=sandbox_env_name)
+
+
+def test_separate_verifier_network_policy_is_not_reported_as_unapplied(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A separate verifier starts with its policy, so loading does not say otherwise."""
+    task_dir = make_separate_task(tmp_path, toml='network_mode = "no-network"\n')
+    (task_dir / "tests" / "Dockerfile").write_text(
+        "FROM python:3.12\n", encoding="utf-8"
+    )
+
+    with caplog.at_level(logging.WARNING):
+        task = harbor(path=task_dir)
+
+    plan = (task.dataset[0].metadata or {})[VERIFIER_PLAN_METADATA_KEY]
+    assert plan["network"] == "none"
+    assert "per-phase network" not in caplog.text
+
+
+@pytest.mark.parametrize("value", [600.0, "5e8", True, 0, -1])
+def test_artifact_cap_must_be_a_positive_whole_number(
+    tmp_path: Path, value: Any
+) -> None:
+    """A cap the transfer could not apply is refused at load."""
+    with pytest.raises(ValueError, match="max_artifact_bytes must be a positive"):
+        harbor(path=make_task(tmp_path), max_artifact_bytes=value)
+
+
+@pytest.mark.parametrize(
+    ("sandbox_env_name", "services", "refused"),
+    [
+        pytest.param("daytona", 2, True, id="daytona-multi-service"),
+        pytest.param("daytona", 1, False, id="daytona-single-service"),
+        pytest.param("docker", 2, False, id="docker-multi-service"),
+    ],
+)
+def test_separate_verifier_beside_services_is_refused_where_it_cannot_start(
+    tmp_path: Path, sandbox_env_name: str, services: int, refused: bool
+) -> None:
+    """Refused at load, not after the agent has run, where scoring would fail."""
+    # The verifier has an image of its own; the agent's environment is compose.
+    task_dir = make_separate_task(
+        tmp_path, toml='[verifier.environment]\ndocker_image = "grader:1"\n'
+    )
+    compose = "services:\n  main:\n    build: .\n"
+    if services == 2:
+        compose += "  database:\n    image: postgres:16\n"
+    (task_dir / "environment" / "docker-compose.yaml").write_text(
+        compose, encoding="utf-8"
+    )
+
+    if not refused:
+        harbor(path=task_dir, sandbox_env_name=sandbox_env_name)
+        return
+    with pytest.raises(UnsupportedTaskFeatureError) as exc_info:
+        harbor(path=task_dir, sandbox_env_name=sandbox_env_name)
+    [refusal] = exc_info.value.reasons
+    assert "more than one compose service" in refusal and "'daytona'" in refusal
+    assert "separate-task" in refusal
+
+
+@pytest.mark.parametrize(
+    ("host_variable", "opt_in", "refused"),
+    [
+        pytest.param(True, None, True, id="host-variable"),
+        pytest.param(True, "true", True, id="host-variable-wrong-opt-in"),
+        pytest.param(True, "1", False, id="host-variable-opted-in"),
+        pytest.param(False, None, False, id="no-host-variable"),
+    ],
+)
+def test_unenforced_allowlist_with_host_variables_needs_an_opt_in(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    host_variable: bool,
+    opt_in: str | None,
+    refused: bool,
+) -> None:
+    """An allowlist is not enforced, so keys are only sent with the evaluator's say."""
+    monkeypatch.delenv(ALLOW_UNENFORCED_ALLOWLIST_ENV_VAR, raising=False)
+    if opt_in is not None:
+        monkeypatch.setenv(ALLOW_UNENFORCED_ALLOWLIST_ENV_VAR, opt_in)
+    task_dir = make_separate_task(
+        tmp_path,
+        toml='network_mode = "allowlist"\nallowed_hosts = ["api.example.com"]\n'
+        + (
+            '[verifier.env]\nJUDGE_KEY = "${HOST_JUDGE_KEY}"\n' if host_variable else ""
+        ),
+    )
+
+    with caplog.at_level("WARNING", logger="inspect_harbor._harbor.task"):
+        if refused:
+            with pytest.raises(UnsupportedTaskFeatureError) as exc_info:
+                harbor(path=task_dir)
+            [refusal] = exc_info.value.reasons
+            assert REFUSAL_UNENFORCED_ALLOWLIST in refusal
+            assert "host variables: HOST_JUDGE_KEY" in refusal
+        else:
+            task = harbor(path=task_dir)
+            assert task.setup is not None
+            assert re.search(
+                r"allowlist cannot be enforced.*\n.*separate-task "
+                r"\(allowed hosts: api.example.com\)",
+                caplog.text,
+            )
+
+
+@pytest.mark.parametrize("keep", [True, False])
+def test_keeping_verifier_sandboxes_warns_at_load(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, keep: bool
+) -> None:
+    """Keeping is opt-in, and says what it leaves behind."""
+    task_dir = make_separate_task(tmp_path)
+
+    with caplog.at_level("WARNING", logger="inspect_harbor._harbor.task"):
+        harbor(path=task_dir, keep_verifier_sandbox=keep)
+
+    assert ("every scoring call leaves its verifier sandbox" in caplog.text) is keep

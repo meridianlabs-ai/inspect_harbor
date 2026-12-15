@@ -103,10 +103,20 @@ from inspect_harbor._harbor.models import (
     TaskOS,
 )
 from inspect_harbor._harbor.paths import EnvironmentPaths
-from inspect_harbor._harbor.sandbox_utils import host_env_var_names
+from inspect_harbor._harbor.sandbox_utils import (
+    host_env_var_names,
+    literal_env_values,
+)
 from inspect_harbor._harbor.task_dir import HarborTask
 
 VERIFIER_PLAN_VERSION = 1
+# The longest one string of a process's environment may be, with its
+# terminator, on Linux.
+_MAX_ENV_ENTRY_BYTES = 128 * 1024
+# All the entries together; a container does not start with about twice
+# this.
+_MAX_ENV_BYTES = 1024 * 1024
+_YAML_RESOLVER = yaml.resolver.Resolver()
 VERIFIER_PLAN_METADATA_KEY = "verifier_plan"
 ALLOW_UNENFORCED_ALLOWLIST_ENV_VAR = "INSPECT_HARBOR_ALLOW_UNENFORCED_ALLOWLIST"
 
@@ -142,6 +152,14 @@ REFUSAL_RELATIVE_ARTIFACT = (
     "an artifact source is a relative path; a separate verifier needs "
     "absolute artifact paths"
 )
+REFUSAL_CONTAINER_ENV = (
+    "the verifier environment's env has entries that cannot be set on the "
+    "verifier's container as they are written (a name that is empty, has "
+    "'=' or ends in white space; a name or value that has a NUL character "
+    "or is text YAML cannot load, such as '=', '<<' or '0000-00-00'; a name "
+    "and value of 128 KiB or more; or entries of 1 MiB or more in all)"
+)
+"""Prefix of the refusal; the stored entry ends with ``: <names>``."""
 REFUSAL_UNENFORCED_ALLOWLIST = (
     "the verifier asks for a network allowlist, which is not enforced, and "
     "its environment takes values from host variables; set "
@@ -272,8 +290,9 @@ class VerifierPlan(BaseModel):
         refusals: Reasons inspect_harbor cannot run this verifier. Empty when
             it can for all this module checks. Each is one of the
             ``REFUSAL_*`` constants, except that
-            ``REFUSAL_UNREADABLE_BUILD_DIR`` is followed by ``: <error>``
-            and ``REFUSAL_UNENFORCED_ALLOWLIST`` is never added here.
+            ``REFUSAL_UNREADABLE_BUILD_DIR`` and ``REFUSAL_CONTAINER_ENV``
+            are followed by ``: <detail>`` and
+            ``REFUSAL_UNENFORCED_ALLOWLIST`` is never added here.
     """
 
     version: int = VERIFIER_PLAN_VERSION
@@ -432,6 +451,11 @@ def resolve_verifier_plan(
         refusals.append(REFUSAL_NO_IMAGE)
     if any(not a.source.startswith("/") for a in artifacts):
         refusals.append(REFUSAL_RELATIVE_ARTIFACT)
+    bad_env = _unsettable_env_names(env_config.env)
+    if bad_env:
+        refusals.append(
+            f"{REFUSAL_CONTAINER_ENV}: {', '.join(repr(n) for n in bad_env)}"
+        )
 
     user = config.verifier.user
     return VerifierPlan(
@@ -604,6 +628,56 @@ def _is_hardening_key(key: Any, value: Any) -> bool:
     return False
 
 
+def _unsettable_env_names(env: dict[str, str]) -> list[str]:
+    """Names of the ``env`` entries a container cannot be given as written.
+
+    Only values that may be set on the container are looked at: a value read
+    from the host goes to the test script instead. When the entries are too
+    large together, all of them are named. Names are cut to 80 characters.
+    """
+    literal = literal_env_values(env)
+    sizes = {
+        name: len(f"{name}={value}".encode("utf-8", "surrogateescape"))
+        for name, value in literal.items()
+    }
+    if sum(sizes.values()) >= _MAX_ENV_BYTES:
+        return sorted(name[:80] for name in literal)
+    bad: list[str] = []
+    for name, value in literal.items():
+        if (
+            not name
+            or "=" in name
+            or name != name.rstrip()
+            or "\0" in name
+            or "\0" in value
+            or _yaml_cannot_load(name)
+            or _yaml_cannot_load(value)
+            or sizes[name] >= _MAX_ENV_ENTRY_BYTES
+        ):
+            bad.append(name[:80])
+    return sorted(bad)
+
+
+def _yaml_cannot_load(text: str) -> bool:
+    """Whether ``text``, written in a YAML file without quotes, fails to load.
+
+    A compose file may hold a name or value unquoted, and it is read with
+    PyYAML, which takes some text for a typed value and then cannot build
+    it: ``=``, ``<<``, a date such as ``0000-00-00``, a number such as
+    ``0x_``.
+    """
+    tag = _YAML_RESOLVER.resolve(yaml.ScalarNode, text, (True, False))
+    if tag == "tag:yaml.org,2002:str":
+        return False
+    try:
+        yaml.constructor.SafeConstructor().construct_object(
+            yaml.ScalarNode(tag, text), deep=True
+        )
+    except Exception:
+        return True
+    return False
+
+
 def _resolve_network_policy(
     config: TaskConfig, env_config: EnvironmentConfig
 ) -> tuple[NetworkMode, list[str]]:
@@ -617,7 +691,9 @@ def _resolve_network_policy(
         mode, hosts = verifier.network_mode, verifier.allowed_hosts
     else:
         mode, hosts = env_config.network_mode, env_config.allowed_hosts
-    return mode, [_normalise_host(host) for host in hosts or []]
+    # An entry that is blank once normalised names no host.
+    normalised = (_normalise_host(host) for host in hosts or [])
+    return mode, [host for host in normalised if host]
 
 
 def _normalise_host(host: str) -> str:

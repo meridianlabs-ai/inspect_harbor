@@ -20,6 +20,7 @@ from inspect_harbor._harbor.paths import environment_content_hash
 from inspect_harbor._harbor.task_dir import HarborTask
 from inspect_harbor._harbor.verifier_plan import (
     ALLOW_UNENFORCED_ALLOWLIST_ENV_VAR,
+    REFUSAL_CONTAINER_ENV,
     REFUSAL_CPUS,
     REFUSAL_MISSING_TEST_SCRIPT,
     REFUSAL_NO_IMAGE,
@@ -281,6 +282,21 @@ def test_image_precedence(
             [],
             "none",
         ),
+        # Blank entries name no host either.
+        (
+            '[verifier.environment]\nnetwork_mode = "allowlist"\n'
+            'allowed_hosts = ["   ", "."]\n',
+            NetworkMode.ALLOWLIST,
+            [],
+            "none",
+        ),
+        (
+            '[verifier.environment]\nnetwork_mode = "allowlist"\n'
+            'allowed_hosts = ["", "a.com"]\n',
+            NetworkMode.ALLOWLIST,
+            ["a.com"],
+            "project",
+        ),
         (
             '[verifier]\nnetwork_mode = "public"\n'
             '[verifier.environment]\nnetwork_mode = "no-network"\n',
@@ -322,6 +338,8 @@ def test_image_precedence(
         "allowlist-phase-replaces-hosts",
         "allowlist-without-hosts",
         "empty-allowlist-phase-replaces-hosts",
+        "only-blank-hosts",
+        "blank-host-dropped",
         "public-phase-over-no-network",
         "legacy-allow-internet",
         "hosts-normalised",
@@ -797,6 +815,68 @@ def test_refusals_are_recorded_not_raised(
     assert _plan(task).refusals == refusals
     # Nothing acts on refusals yet: the sample is still built.
     assert harbor_task_to_sample(task).metadata is not None
+
+
+@pytest.mark.parametrize(
+    ("entries", "refused"),
+    [
+        pytest.param({"": "v"}, [""], id="empty-name"),
+        pytest.param({"A=B": "v"}, ["A=B"], id="equals-in-name"),
+        pytest.param({"A ": "v"}, ["A "], id="name-ends-in-space"),
+        pytest.param({"A\n": "v"}, ["A\n"], id="name-ends-in-newline"),
+        pytest.param({"<<": "v"}, ["<<"], id="merge-key-name"),
+        pytest.param({"A": "="}, ["A"], id="equals-value"),
+        pytest.param({"A": "<<"}, ["A"], id="merge-key-value"),
+        pytest.param({"A": "${UNSET_HERE:-=}"}, ["A"], id="equals-default"),
+        pytest.param({"A": "0000-00-00"}, ["A"], id="date-yaml-cannot-load"),
+        pytest.param({"2024-02-30": "v"}, ["2024-02-30"], id="date-name"),
+        pytest.param({"A": "0x_"}, ["A"], id="number-yaml-cannot-load"),
+        pytest.param({"A": "a\0b"}, ["A"], id="nul-in-value"),
+        pytest.param({"A\0B": "v"}, ["A\0B"], id="nul-in-name"),
+        pytest.param(
+            {f"V{i}": "x" * 100_000 for i in range(11)},
+            sorted(f"V{i}" for i in range(11)),
+            id="too-large-together",
+        ),
+        pytest.param({"A": "x" * (128 * 1024 - 2)}, ["A"], id="entry-at-the-limit"),
+        pytest.param({"B": "=", "A ": "v", "OK": "v"}, ["A ", "B"], id="several"),
+        # The other side of each condition.
+        pytest.param(
+            {
+                " A": "v",
+                "A B": "v",
+                "<<x": "v",
+                "$A": "v",
+                "B": "==",
+                "C": "a=b",
+                "D": "<<x",
+                "E": "",
+                "F": "x" * (128 * 1024 - 3),
+                "G": "2024-01-15",
+                "H": "0x10",
+                "I": "~",
+                "J": "yes",
+                "K": "1e3",
+                **{f"V{i}": "x" * 90_000 for i in range(10)},
+            },
+            [],
+            id="near-misses",
+        ),
+        # A value read from the host is given to the test script instead.
+        pytest.param({"A=B": "${HOST_VALUE}"}, [], id="host-value"),
+    ],
+)
+def test_container_env_that_cannot_be_set_is_a_refusal(
+    tmp_path: Path, entries: dict[str, str], refused: list[str]
+) -> None:
+    """Such an entry would stop the verifier's container, or arrive changed."""
+    toml = SEPARATE + "[verifier.environment.env]\n"
+    toml += "".join(f"{json.dumps(k)} = {json.dumps(v)}\n" for k, v in entries.items())
+
+    refusals = _plan(_task(tmp_path, toml)).refusals
+
+    expected = f"{REFUSAL_CONTAINER_ENV}: {', '.join(repr(n) for n in refused)}"
+    assert refusals == ([expected] if refused else [])
 
 
 @pytest.mark.parametrize(
