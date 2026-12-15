@@ -132,6 +132,7 @@ def test_harbor_to_compose_config_with_dockerfile():
         # 6GB minimum is applied (config has 2048m which is below minimum)
         assert service.mem_limit == "6144m"
         assert service.command == ["sh", "-c", "sleep infinity"]
+        assert service.init is True
         assert service.x_default is True
         assert service.network_mode == "bridge"
 
@@ -2258,6 +2259,7 @@ services:
     assert result.volumes == {"harbor-artifacts": {}}
     assert "harbor-artifacts/out" in caplog.text
     assert "compose-task" in caplog.text
+    assert "service 'main'" in caplog.text
 
 
 @pytest.mark.parametrize(
