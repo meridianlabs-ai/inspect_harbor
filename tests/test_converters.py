@@ -2525,6 +2525,33 @@ def test_compose_yaml_main_beside_the_agent_service_is_left_as_written(
     )
 
 
+@pytest.mark.parametrize(
+    "agent_name,agent_extra",
+    [("default", ""), ("app", "    x-default: true\n")],
+    ids=["named-default", "x-default"],
+)
+def test_compose_yaml_sidecar_called_main_keeps_its_own_image_tag(
+    tmp_path: Path, agent_name: str, agent_extra: str
+):
+    """Only the agent's ``main`` is tagged with the ``${MAIN_IMAGE_NAME}`` name.
+
+    A sidecar called ``main`` that builds from its own directory is a
+    different image from the one the agent's service names with
+    ``${MAIN_IMAGE_NAME}``; under one tag, one build would replace the other.
+    """
+    compose_yaml = (
+        f"services:\n  {agent_name}:\n    build: .\n"
+        f"    image: ${{MAIN_IMAGE_NAME}}\n{agent_extra}"
+        "  main:\n    build: ./worker\n"
+    )
+    mock_task = _write_compose_task(tmp_path, compose_yaml)
+
+    services = harbor_to_compose_config(mock_task).services
+
+    assert services[agent_name].image == _hb(mock_task)
+    assert services["main"].image == _hb(mock_task, "main")
+
+
 def test_overlay_task_fixture_converts_to_a_runnable_project():
     """The overlay fixture, as the oracle runs it.
 

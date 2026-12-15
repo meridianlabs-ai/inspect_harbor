@@ -182,14 +182,15 @@ def harbor_to_compose_config(
                 continue
             service.network_mode = "none"
 
-    # Pin a stable `image:` tag so builds are reused across runs. The
-    # main service gets the name ``${MAIN_IMAGE_NAME}`` expands to; any
-    # other service that builds adds ``__<service>``.
+    # Pin a stable `image:` tag so builds are reused across runs. When
+    # ``main`` is the agent's service it gets the name ``${MAIN_IMAGE_NAME}``
+    # expands to; any other service that builds adds ``__<service>``, and
+    # that includes a sidecar called ``main``.
     for svc_name, svc in compose_config.services.items():
         if svc.build is not None and not svc.image:
             svc.image = (
                 main_image()
-                if svc_name == MAIN_SERVICE_NAME
+                if svc is default_service and svc_name == MAIN_SERVICE_NAME
                 else sanitize_docker_image_name(f"{main_image()}__{svc_name}")
             )
 
