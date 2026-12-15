@@ -1,7 +1,8 @@
 #!/bin/bash
 # Passes only when the agent ran in a completed `main` service: the task.toml
 # env won over the compose value, the compose-only variable survived, and the
-# sidecar's marker is visible through the shared verifier log volume.
+# sidecar's files are visible through both log volumes: the verifier one, which
+# `main` mounts itself, and the agent one, which only the sidecar mounts.
 
 mkdir -p /logs/verifier
 
@@ -21,6 +22,7 @@ for _ in $(seq 1 20); do
     sleep 0.5
 done
 [ -f /logs/verifier/sidecar-marker ] || fail "sidecar marker not visible"
+[ -f /logs/agent/sidecar-state ] || fail "sidecar state not visible"
 
 echo "1.0" > /logs/verifier/reward.txt
 echo "PASS"

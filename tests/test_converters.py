@@ -2349,6 +2349,87 @@ def test_compose_yaml_short_form_host_log_mount_loses_bind_options(
     assert result.volumes == {"harbor-agent-logs": {}}
 
 
+@pytest.mark.parametrize(
+    "main_yaml,sidecar_mount,expected_main_volumes",
+    [
+        (
+            "    depends_on: [sidecar]\n",
+            "      - ${HOST_AGENT_LOGS_PATH}:${ENV_AGENT_LOGS_PATH}\n",
+            ["harbor-agent-logs:/logs/agent"],
+        ),
+        (
+            "    depends_on: [sidecar]\n",
+            "      - type: bind\n        source: ${HOST_AGENT_LOGS_PATH}\n"
+            "        target: /srv/state\n",
+            ["harbor-agent-logs:/logs/agent"],
+        ),
+        (
+            "    volumes:\n      - ${HOST_AGENT_LOGS_PATH}:${ENV_AGENT_LOGS_PATH}:ro\n",
+            "      - ${HOST_AGENT_LOGS_PATH}:${ENV_AGENT_LOGS_PATH}\n",
+            ["harbor-agent-logs:/logs/agent:ro"],
+        ),
+        (
+            "    volumes:\n      - scratch:/logs/agent/\n      - scratch:/data\n",
+            "      - ${HOST_AGENT_LOGS_PATH}:${ENV_AGENT_LOGS_PATH}\n",
+            ["scratch:/data", "harbor-agent-logs:/logs/agent"],
+        ),
+        (
+            "    volumes:\n      - ${HOST_VERIFIER_LOGS_PATH}:${ENV_VERIFIER_LOGS_PATH}\n",
+            "      - scratch:/scratch\n",
+            ["harbor-verifier-logs:/logs/verifier"],
+        ),
+    ],
+    ids=[
+        "main-declares-none",
+        "sidecar-long-form-elsewhere",
+        "main-already-mounts-it",
+        "main-has-another-mount-there",
+        "only-main-mounts-one",
+    ],
+)
+def test_compose_yaml_log_volume_a_sidecar_mounts_reaches_main(
+    tmp_path: Path,
+    main_yaml: str,
+    sidecar_mount: str,
+    expected_main_volumes: list[str],
+):
+    """A log volume another service mounts is mounted in the agent's ``main``.
+
+    Harbor mounts the trial's log directories into ``main`` for every task, in
+    an override applied after the task's file, so a sidecar shares them with
+    the agent and the verifier even when ``main`` declares no mount, and a
+    mount ``main`` has at the same path gives way. A log volume no other
+    service mounts is not added.
+    """
+    compose_yaml = (
+        f"services:\n  sidecar:\n    image: python:3.11\n    volumes:\n"
+        f"{sidecar_mount}  main:\n    image: python:3.11\n{main_yaml}"
+        "volumes:\n  scratch:\n"
+    )
+    mock_task = _write_compose_task(tmp_path, compose_yaml)
+
+    result = harbor_to_compose_config(mock_task)
+
+    assert result.services["main"].volumes == expected_main_volumes
+
+
+def test_compose_yaml_log_volume_not_added_to_an_agent_service_that_is_not_main(
+    tmp_path: Path,
+):
+    """Only ``main`` stands on Harbor's overlay; ``default`` is left as written."""
+    compose_yaml = (
+        "services:\n  default:\n    image: python:3.11\n"
+        "  sidecar:\n    image: python:3.11\n    volumes:\n"
+        "      - ${HOST_AGENT_LOGS_PATH}:${ENV_AGENT_LOGS_PATH}\n"
+    )
+    mock_task = _write_compose_task(tmp_path, compose_yaml)
+
+    result = harbor_to_compose_config(mock_task)
+
+    assert result.services["default"].volumes is None
+    assert result.services["sidecar"].volumes == ["harbor-agent-logs:/logs/agent"]
+
+
 def test_compose_yaml_host_log_subpath_mount_dropped_with_warning(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ):
@@ -2697,10 +2778,11 @@ def test_overlay_task_fixture_converts_to_a_runnable_project():
     """The overlay fixture, as the oracle runs it.
 
     Its compose file lists a sidecar first and gives ``main`` only
-    ``depends_on``, ``environment`` and a ``HOST_*`` mount. The converted
-    project must name ``main`` as the agent's service, build both images from
-    inside the environment directory, let ``task.toml`` win the shared
-    variable, and share one named volume between the services.
+    ``depends_on``, ``environment`` and one of the two ``HOST_*`` mounts the
+    sidecar has. The converted project must name ``main`` as the agent's
+    service, build both images from inside the environment directory, let
+    ``task.toml`` win the shared variable, and share both log volumes between
+    the services.
     """
     task_dir = Path(__file__).parent / "fixtures" / "overlay_task"
     env_dir = task_dir / "environment"
@@ -2718,5 +2800,9 @@ def test_overlay_task_fixture_converts_to_a_runnable_project():
         "TASK_ONLY": "task-toml",
     }
     assert sidecar.build == str(env_dir / "sidecar")
-    assert main.volumes == sidecar.volumes == ["harbor-verifier-logs:/logs/verifier"]
-    assert config.volumes == {"harbor-verifier-logs": {}}
+    assert main.volumes == sidecar.volumes
+    assert sidecar.volumes == [
+        "harbor-verifier-logs:/logs/verifier",
+        "harbor-agent-logs:/logs/agent",
+    ]
+    assert config.volumes == {"harbor-agent-logs": {}, "harbor-verifier-logs": {}}

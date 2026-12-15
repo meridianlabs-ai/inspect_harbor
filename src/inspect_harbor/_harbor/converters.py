@@ -5,7 +5,7 @@ import logging
 import os
 import re
 from collections.abc import Callable
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 import yaml
@@ -202,7 +202,11 @@ def harbor_to_compose_config(
                 else sanitize_docker_image_name(f"{main_image()}__{svc_name}")
             )
 
-    _resolve_log_volumes(compose_config, harbor_task.name)
+    _resolve_log_volumes(
+        compose_config,
+        harbor_task.name,
+        main=default_service if default_name == MAIN_SERVICE_NAME else None,
+    )
 
     return compose_config
 
@@ -416,7 +420,9 @@ def _environment_dict(
     return result
 
 
-def _resolve_log_volumes(config: ComposeConfig, task_name: str) -> None:
+def _resolve_log_volumes(
+    config: ComposeConfig, task_name: str, main: ComposeService | None = None
+) -> None:
     """Turn the expanded ``HOST_*`` mounts into declared named volumes.
 
     After ``_expand_compose_vars`` a ``HOST_*`` mount source is one of the
@@ -430,9 +436,13 @@ def _resolve_log_volumes(config: ComposeConfig, task_name: str) -> None:
     (``${HOST_ARTIFACTS_PATH}/out``) is valid under Harbor's host binds. It is
     not translated: it is dropped with a warning rather than left to fail at
     ``compose up``.
+
+    ``main``, when it is the agent's service, also gets each log volume that
+    another service mounts (see ``_share_log_volumes_with_main``).
     """
     volume_names = set(_LOG_VOLUMES.values())
     referenced: set[str] = set()
+    shared: set[str] = set()
     for service_name, service in config.services.items():
         kept: list[str | ComposeVolumeMount] = []
         for mount in service.volumes or []:
@@ -455,6 +465,8 @@ def _resolve_log_volumes(config: ComposeConfig, task_name: str) -> None:
                 )
             else:
                 referenced.add(root)
+                if service is not main:
+                    shared.add(root)
                 if isinstance(mount, str):
                     mount = root + _without_bind_options(mount[len(source) :])
                 else:
@@ -467,10 +479,55 @@ def _resolve_log_volumes(config: ComposeConfig, task_name: str) -> None:
                 kept.append(mount)
         if service.volumes is not None:
             service.volumes = kept
+    if main is not None:
+        _share_log_volumes_with_main(main, sorted(shared))
     if referenced:
         config.volumes = config.volumes or {}
         for name in sorted(referenced):
             config.volumes.setdefault(name, {})
+
+
+def _share_log_volumes_with_main(main: ComposeService, volumes: list[str]) -> None:
+    """Mount in ``main`` each log volume that another service mounts.
+
+    Harbor mounts the trial's log directories into ``main`` for every task, in
+    an override applied after the task's compose file. A sidecar that mounts
+    ``${HOST_AGENT_LOGS_PATH}`` therefore shares the directory with the agent
+    and the verifier whether or not ``main`` declares the mount, and a mount
+    the task gave ``main`` at the same path is replaced in that merge. Only the
+    volumes another service mounts are added here.
+    """
+    paths = EnvironmentPaths()
+    targets = {
+        _LOG_VOLUMES["VERIFIER_LOGS"]: paths.verifier_dir,
+        _LOG_VOLUMES["AGENT_LOGS"]: paths.agent_dir,
+        _LOG_VOLUMES["ARTIFACTS"]: paths.artifacts_dir,
+    }
+    for volume in volumes:
+        target = targets[volume]
+        there = [m for m in main.volumes or [] if _mount_target(m) == target]
+        if any(_mount_source(m) == volume for m in there):
+            continue
+        kept = [m for m in main.volumes or [] if _mount_target(m) != target]
+        main.volumes = [*kept, f"{volume}:{target}"]
+
+
+def _mount_source(mount: str | ComposeVolumeMount) -> str | None:
+    """The source of a mount; ``None`` for a single-field short-form mount."""
+    if isinstance(mount, str):
+        parts = mount.split(":")
+        return parts[0] if len(parts) > 1 else None
+    return mount.source
+
+
+def _mount_target(mount: str | ComposeVolumeMount) -> PurePosixPath | None:
+    """The container path of a mount, in either form."""
+    if isinstance(mount, str):
+        parts = mount.split(":")
+        target = parts[1] if len(parts) > 1 else parts[0]
+    else:
+        target = mount.target
+    return PurePosixPath(target) if target else None
 
 
 def _find_default_service(config: ComposeConfig) -> tuple[str, ComposeService]:
