@@ -2316,6 +2316,12 @@ def test_compose_yaml_host_log_mount_spelled_with_trailing_separator(
     "compose_yaml,docker_image,expected_hashes",
     [
         ("services:\n  default:\n    image: alpine\n", None, 0),
+        (
+            "services:\n  default:\n    image: alpine\n"
+            "    environment:\n      - DATA_DIR=${CONTEXT_DIR}\n",
+            None,
+            0,
+        ),
         (None, "ghcr.io/acme/env:1", 0),
         (
             "services:\n  main:\n    depends_on: [db]\n"
@@ -2325,7 +2331,12 @@ def test_compose_yaml_host_log_mount_spelled_with_trailing_separator(
             1,
         ),
     ],
-    ids=["image-only-compose", "prebuilt-image", "builds-and-reference"],
+    ids=[
+        "image-only-compose",
+        "image-only-with-substitution",
+        "prebuilt-image",
+        "builds-and-reference",
+    ],
 )
 def test_environment_dir_hashed_only_when_a_tag_is_needed(
     tmp_path: Path,
@@ -2550,6 +2561,23 @@ def test_compose_yaml_sidecar_called_main_keeps_its_own_image_tag(
 
     assert services[agent_name].image == _hb(mock_task)
     assert services["main"].image == _hb(mock_task, "main")
+
+
+def test_task_env_is_part_of_the_sample_sandbox_configuration():
+    """``[environment].env`` values travel in the sample's sandbox configuration.
+
+    Inspect records that configuration with every sample of the eval log, so
+    this is the behaviour ``docs/tasks.qmd`` describes.
+    """
+    task_dir = Path(__file__).parent / "fixtures" / "overlay_task"
+
+    sample = harbor_task_to_sample(HarborTask(task_dir))
+
+    assert isinstance(sample.sandbox, SandboxEnvironmentSpec)
+    assert isinstance(sample.sandbox.config, ComposeConfig)
+    environment = sample.sandbox.config.services["main"].environment
+    assert isinstance(environment, dict)
+    assert environment["TASK_ONLY"] == "task-toml"
 
 
 def test_overlay_task_fixture_converts_to_a_runnable_project():
