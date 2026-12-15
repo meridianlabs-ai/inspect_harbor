@@ -33,7 +33,8 @@ from inspect_harbor._harbor.scorer import harbor_scorer
 from inspect_harbor._harbor.solver import oracle
 from inspect_harbor._harbor.task import harbor
 from inspect_harbor._harbor.task_dir import HarborTask
-from inspect_harbor._harbor.verifier_plan import resolve_verifier_plan
+from inspect_harbor._harbor.verifier_plan import VerifierPlan, resolve_verifier_plan
+from inspect_harbor._harbor.verifier_sandbox import verifier_compose_config
 from pydantic import ValidationError
 
 CANARY = "canary-value-from-the-host"
@@ -1047,23 +1048,36 @@ def test_single_service_config_reads_only_allowed_variables(
 
 
 def test_verifier_plan_image_reaches_compose_as_written(tmp_path: Path) -> None:
-    """A ``$`` in the verifier's ``docker_image`` is escaped for Compose."""
+    """A ``$`` in the verifier's ``docker_image`` is escaped for Compose.
+
+    The plan holds the image as the task wrote it. It is escaped when the
+    verifier's sandbox starts, for a provider that hands the config to
+    Compose.
+    """
     toml = '[verifier.environment]\ndocker_image = "registry.example/${SECRET}"\n'
 
     plan = resolve_verifier_plan(_task(tmp_path, toml))
 
     assert plan is not None
     assert plan.docker_image == "registry.example/${SECRET}"
-    assert plan.compose["services"]["default"]["image"] == (
-        "registry.example/$${SECRET}"
-    )
+    assert plan.compose["services"]["default"]["image"] == plan.docker_image
+    for escape, image in [
+        (True, "registry.example/$${SECRET}"),
+        (False, plan.docker_image),
+    ]:
+        config = verifier_compose_config(plan, escape_interpolation=escape)
+        assert config.services["default"].image == image
 
 
-@pytest.mark.parametrize("sandbox,dollar", [("docker", "$$"), ("k8s", "$")])
-def test_verifier_plan_strings_follow_the_sandbox(
-    tmp_path: Path, sandbox: str, dollar: str
+@pytest.mark.parametrize("sandbox", ["docker", "k8s"])
+@pytest.mark.parametrize("escape,dollar", [(True, "$$"), (False, "$")])
+def test_verifier_plan_strings_follow_the_sandbox_the_verifier_starts_on(
+    tmp_path: Path, sandbox: str, escape: bool, dollar: str
 ) -> None:
-    """The verifier's image and GPU types are written as the agent's are."""
+    """The verifier's image and GPU types are escaped where Compose reads them.
+
+    Whatever sandbox the task was loaded for, the plan holds them as written.
+    """
     toml = (
         "[verifier.environment]\n"
         'docker_image = "registry.example/${SECRET}"\n'
@@ -1074,7 +1088,12 @@ def test_verifier_plan_strings_follow_the_sandbox(
     sample = harbor_task_to_sample(_task(tmp_path, toml), sandbox_env_name=sandbox)
 
     assert sample.metadata is not None
-    service = sample.metadata["verifier_plan"]["compose"]["services"]["default"]
+    plan = VerifierPlan.model_validate(sample.metadata["verifier_plan"])
+    stored = plan.compose["services"]["default"]
+    assert stored["image"] == "registry.example/${SECRET}"
+    service = verifier_compose_config(plan, escape_interpolation=escape).model_dump()[
+        "services"
+    ]["default"]
     assert service["image"] == f"registry.example/{dollar}{{SECRET}}"
     devices = service["deploy"]["resources"]["reservations"]["devices"]
     assert devices[0]["options"] == {"gpu_types": f"{dollar}SECRET"}
