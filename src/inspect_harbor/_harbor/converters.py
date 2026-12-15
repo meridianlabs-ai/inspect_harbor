@@ -176,7 +176,8 @@ def harbor_to_compose_config(
             service.network_mode = "none"
 
     # Pin a stable `image:` tag so builds are reused across runs. The
-    # main service gets Harbor's own ``hb__<hash>`` tag.
+    # main service gets the name ``${MAIN_IMAGE_NAME}`` expands to; any
+    # other service that builds adds ``__<service>``.
     for svc_name, svc in compose_config.services.items():
         if svc.build is not None and not svc.image:
             svc.image = (
@@ -251,11 +252,14 @@ def harbor_task_to_sample(
 
 
 def _image_name(harbor_task: HarborTask, service: str | None = None) -> str:
-    """The ``hb__<environment hash>`` tag Harbor gives a task's built image.
+    """The ``hb__<environment hash>`` name for a task's built image.
 
-    Content-addressed like Harbor 0.23, so two revisions of a task with
-    different environments never collide on one tag. Extra compose services
-    that build their own image get a ``__<service>`` suffix.
+    It has the form of the name Harbor exports to compose files as
+    ``MAIN_IMAGE_NAME``. The hash covers the files under the task's
+    ``environment/`` directory (an empty directory hashes the image
+    reference instead), so two revisions of a task whose environment
+    directories differ get different tags. Extra compose services that
+    build their own image get a ``__<service>`` suffix.
     """
     digest = environment_content_hash(
         Path(harbor_task.paths.environment_dir),
@@ -297,9 +301,9 @@ def _complete_main_service(main: ComposeService, harbor_task: HarborTask) -> Non
     Compose merges mappings, so a task ``build:`` that omits ``context`` picks
     up the environment directory too. The task's own values always win.
 
-    The overlay's ``pull_policy: build`` is not reproduced: our image tag is
-    content-addressed, so a stale image cannot hide behind a fixed tag, and
-    Inspect builds compose services itself before ``up``.
+    The overlay's ``pull_policy: build`` is not reproduced: Inspect's Docker
+    provider runs ``compose build`` itself before ``up``, unless the run
+    asks for prebuilt images (``--sandbox-prebuilt``).
 
     A ``main`` that declares its own ``build:`` is built even when
     ``[environment].docker_image`` is set. Harbor skips ``compose build`` in
