@@ -2241,7 +2241,7 @@ services:
 def test_compose_yaml_host_log_subpath_mount_dropped_with_warning(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ):
-    """A subpath of a ``HOST_*`` directory cannot be a named volume: drop, warn."""
+    """A subpath of a ``HOST_*`` directory is not translated: drop, warn."""
     compose_yaml = """\
 services:
   main:

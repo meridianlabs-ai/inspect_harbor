@@ -304,7 +304,8 @@ def _build_harbor_tasks(
             allowlist.append(t.name)
         # Harbor switches the egress policy between the agent and verifier
         # phases; inspect_ai has no way to change a sandbox's networking
-        # after it is up, so the environment-level mode applies throughout.
+        # after it is up, so each service keeps the networking it started
+        # with throughout.
         if any(
             phase.network_mode is not None and phase.network_mode != env.network_mode
             for phase in (t.config.agent, t.config.verifier)

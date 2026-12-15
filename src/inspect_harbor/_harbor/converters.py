@@ -414,7 +414,7 @@ def _resolve_log_volumes(config: ComposeConfig, task_name: str) -> None:
                 logger.warning(
                     "%r: dropping mount %r on service %r; it mounts a subpath of a "
                     "Harbor host log directory, which inspect_harbor maps to the "
-                    "named volume %r and cannot sub-mount.",
+                    "named volume %r. Subpath mounts are not translated.",
                     task_name,
                     source,
                     service_name,
