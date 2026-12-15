@@ -393,9 +393,9 @@ def _resolve_log_volumes(config: ComposeConfig, task_name: str) -> None:
     ``type: volume``). ``${HOST_ARTIFACTS_PATH}/`` and ``${HOST_ARTIFACTS_PATH}/.``
     are the whole directory too, and are mounted under the bare volume name.
     A mount of a *subpath* of the directory
-    (``${HOST_ARTIFACTS_PATH}/out``) is valid under Harbor's host binds but has
-    no named-volume equivalent, so it is dropped with a warning rather than
-    left to fail at ``compose up``.
+    (``${HOST_ARTIFACTS_PATH}/out``) is valid under Harbor's host binds. It is
+    not translated: it is dropped with a warning rather than left to fail at
+    ``compose up``.
     """
     volume_names = set(_LOG_VOLUMES.values())
     referenced: set[str] = set()

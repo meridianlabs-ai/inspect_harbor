@@ -341,8 +341,9 @@ def _build_harbor_tasks(
     if phase_network:
         degraded.append(
             "`[agent].network_mode`/`[verifier].network_mode` (per-phase network "
-            "policies cannot be applied to a running sandbox; the "
-            f"`[environment]` mode applies to both phases): {phase_network}"
+            "policies cannot be applied to a running sandbox; each service "
+            "keeps the networking it started with through both phases): "
+            f"{phase_network}"
         )
     if degraded:
         logger.warning(
