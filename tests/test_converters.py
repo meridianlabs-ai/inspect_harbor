@@ -2276,6 +2276,37 @@ services:
     assert result.volumes == {"harbor-verifier-logs": {}}
 
 
+@pytest.mark.parametrize(
+    "options,expected",
+    [
+        (":ro,Z,rslave", "harbor-agent-logs:/logs/agent:ro"),
+        (":z", "harbor-agent-logs:/logs/agent"),
+        (":rshared", "harbor-agent-logs:/logs/agent"),
+        (":rw,nocopy", "harbor-agent-logs:/logs/agent:rw,nocopy"),
+        ("", "harbor-agent-logs:/logs/agent"),
+    ],
+)
+def test_compose_yaml_short_form_host_log_mount_loses_bind_options(
+    tmp_path: Path, options: str, expected: str
+):
+    """A short-form ``HOST_*`` mount keeps only the options a volume takes.
+
+    The SELinux label and the propagation mode describe the bind it used to
+    be. Compose reads them into the mount's ``bind`` block whatever the mount
+    turns out to be, so they are removed; ``ro``, ``rw`` and ``nocopy`` stay.
+    """
+    compose_yaml = (
+        "services:\n  main:\n    image: python:3.11\n    volumes:\n"
+        f'      - "${{HOST_AGENT_LOGS_PATH}}:${{ENV_AGENT_LOGS_PATH}}{options}"\n'
+    )
+    mock_task = _write_compose_task(tmp_path, compose_yaml)
+
+    result = harbor_to_compose_config(mock_task)
+
+    assert result.services["main"].volumes == [expected]
+    assert result.volumes == {"harbor-agent-logs": {}}
+
+
 def test_compose_yaml_host_log_subpath_mount_dropped_with_warning(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ):

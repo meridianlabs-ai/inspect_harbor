@@ -55,6 +55,12 @@ _LOG_VOLUMES: dict[str, str] = {
     "ARTIFACTS": "harbor-artifacts",
 }
 
+# Short-form mount options that Compose reads as options of a bind: the
+# SELinux label and the propagation mode.
+_BIND_MOUNT_OPTIONS = frozenset(
+    {"z", "Z", "shared", "slave", "private", "rshared", "rslave", "rprivate"}
+)
+
 
 def harbor_to_compose_config(
     harbor_task: HarborTask,
@@ -378,6 +384,20 @@ def _anchor_build_context(context: str, environment_dir: Path) -> str:
     return os.path.normpath(environment_dir / context)
 
 
+def _without_bind_options(target_and_options: str) -> str:
+    """Drop the bind options from the ``:TARGET[:OPTIONS]`` tail of a short-form mount.
+
+    Compose reads the options in ``_BIND_MOUNT_OPTIONS`` into the mount's
+    ``bind`` block whether the source is a path or a volume name. The others
+    (``ro``, ``rw``, ``nocopy``) apply to a volume and are kept.
+    """
+    parts = target_and_options.split(":")
+    if len(parts) != 3:
+        return target_and_options
+    options = [o for o in parts[2].split(",") if o not in _BIND_MOUNT_OPTIONS]
+    return ":".join(parts[:2] + ([",".join(options)] if options else []))
+
+
 def _environment_dict(
     environment: list[str] | dict[str, str | None] | None,
 ) -> dict[str, str | None]:
@@ -399,7 +419,9 @@ def _resolve_log_volumes(config: ComposeConfig, task_name: str) -> None:
     After ``_expand_compose_vars`` a ``HOST_*`` mount source is one of the
     names in ``_LOG_VOLUMES``. Short-form and long-form mounts of the whole
     directory are declared at the top level (a long-form ``type: bind`` becomes
-    ``type: volume``). ``${HOST_ARTIFACTS_PATH}/`` and ``${HOST_ARTIFACTS_PATH}/.``
+    ``type: volume``), without the options that describe a bind: the SELinux
+    label and the propagation mode in either form, and ``create_host_path``.
+    ``${HOST_ARTIFACTS_PATH}/`` and ``${HOST_ARTIFACTS_PATH}/.``
     are the whole directory too, and are mounted under the bare volume name.
     A mount of a *subpath* of the directory
     (``${HOST_ARTIFACTS_PATH}/out``) is valid under Harbor's host binds. It is
@@ -431,7 +453,7 @@ def _resolve_log_volumes(config: ComposeConfig, task_name: str) -> None:
             else:
                 referenced.add(root)
                 if isinstance(mount, str):
-                    mount = root + mount[len(source) :]
+                    mount = root + _without_bind_options(mount[len(source) :])
                 else:
                     mount.source = root
                     if mount.type in (None, "bind"):
