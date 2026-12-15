@@ -2260,6 +2260,56 @@ services:
     assert "compose-task" in caplog.text
 
 
+@pytest.mark.parametrize(
+    "mount_yaml,expected",
+    [
+        (
+            "      - ${HOST_VERIFIER_LOGS_PATH}/:/logs/verifier:ro\n",
+            "harbor-verifier-logs:/logs/verifier:ro",
+        ),
+        (
+            "      - ${HOST_AGENT_LOGS_PATH}/.:/logs/agent\n",
+            "harbor-agent-logs:/logs/agent",
+        ),
+        (
+            "      - type: bind\n"
+            "        source: ${HOST_ARTIFACTS_PATH}/\n"
+            "        target: /out\n"
+            "        read_only: true\n",
+            {
+                "type": "volume",
+                "source": "harbor-artifacts",
+                "target": "/out",
+                "read_only": True,
+            },
+        ),
+    ],
+    ids=["trailing-slash", "trailing-dot", "long-form-trailing-slash"],
+)
+def test_compose_yaml_host_log_mount_spelled_with_trailing_separator(
+    tmp_path: Path, mount_yaml: str, expected: str | dict[str, Any]
+):
+    """``HOST_*/`` and ``HOST_*/.`` name the whole directory, not a subpath.
+
+    Against Harbor's host directory all three spellings bind the same
+    directory, so all three become the same named volume; a volume name with
+    the separator left on is one compose does not know.
+    """
+    compose_yaml = (
+        f"services:\n  main:\n    image: python:3.11\n    volumes:\n{mount_yaml}"
+    )
+    mock_task = _write_compose_task(tmp_path, compose_yaml)
+
+    result = harbor_to_compose_config(mock_task)
+
+    (mount,) = result.services["main"].volumes or []
+    if not isinstance(mount, str):
+        mount = mount.model_dump(exclude_none=True)
+    assert mount == expected
+    source = expected.split(":")[0] if isinstance(expected, str) else expected["source"]
+    assert result.volumes == {source: {}}
+
+
 @pytest.mark.parametrize("with_compose", [True, False], ids=["compose", "dockerfile"])
 def test_unresolvable_task_env_names_task_and_variable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, with_compose: bool

@@ -387,7 +387,9 @@ def _resolve_log_volumes(config: ComposeConfig, task_name: str) -> None:
     After ``_expand_compose_vars`` a ``HOST_*`` mount source is one of the
     names in ``_LOG_VOLUMES``. Short-form and long-form mounts of the whole
     directory are declared at the top level (a long-form ``type: bind`` becomes
-    ``type: volume``). A mount of a *subpath* of the directory
+    ``type: volume``). ``${HOST_ARTIFACTS_PATH}/`` and ``${HOST_ARTIFACTS_PATH}/.``
+    are the whole directory too, and are mounted under the bare volume name.
+    A mount of a *subpath* of the directory
     (``${HOST_ARTIFACTS_PATH}/out``) is valid under Harbor's host binds but has
     no named-volume equivalent, so it is dropped with a warning rather than
     left to fail at ``compose up``.
@@ -404,7 +406,7 @@ def _resolve_log_volumes(config: ComposeConfig, task_name: str) -> None:
             root, _, subpath = source.partition("/")
             if root not in volume_names:
                 kept.append(mount)
-            elif subpath:
+            elif any(part not in ("", ".") for part in subpath.split("/")):
                 logger.warning(
                     "%r: dropping mount %r on service %r; it mounts a subpath of a "
                     "Harbor host log directory, which inspect_harbor maps to the "
@@ -416,11 +418,12 @@ def _resolve_log_volumes(config: ComposeConfig, task_name: str) -> None:
                 )
             else:
                 referenced.add(root)
-                if isinstance(mount, ComposeVolumeMount) and mount.type in (
-                    None,
-                    "bind",
-                ):
-                    mount.type = "volume"
+                if isinstance(mount, str):
+                    mount = root + mount[len(source) :]
+                else:
+                    mount.source = root
+                    if mount.type in (None, "bind"):
+                        mount.type = "volume"
                 kept.append(mount)
         if service.volumes is not None:
             service.volumes = kept
