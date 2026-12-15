@@ -37,6 +37,7 @@ from inspect_harbor._harbor.paths import (
     sanitize_docker_image_name,
 )
 from inspect_harbor._harbor.sandbox_utils import resolve_env_vars
+from inspect_harbor._harbor.setup import ENVIRONMENT_SERVICES_METADATA_KEY
 from inspect_harbor._harbor.task_dir import HarborTask
 
 logger = logging.getLogger(__name__)
@@ -253,6 +254,17 @@ def harbor_task_to_sample(
         "agent_user": _user_to_str(harbor_task.config.agent.user),
         "harbor_config": harbor_task.config.model_dump(),
     }
+
+    # Recorded for the setup-time check that every service has a sandbox.
+    # Left out for a single service to keep the metadata small.
+    if len(compose_config.services) > 1:
+        # The agent's service first: the one flagged ``x-default``, or
+        # else the one called ``default``.
+        services = compose_config.services
+        agent = next((n for n, svc in services.items() if svc.x_default), "default")
+        metadata[ENVIRONMENT_SERVICES_METADATA_KEY] = sorted(
+            services, key=lambda name: name != agent
+        )
 
     if harbor_task.config.task is not None:
         package_info = harbor_task.config.task
