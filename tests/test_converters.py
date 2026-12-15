@@ -2280,16 +2280,25 @@ def test_compose_yaml_task_env_follows_agent_service(
     assert services[agent_service].environment == {"FOO": "from-toml"}
 
 
-def test_compose_yaml_long_form_host_log_mount_becomes_named_volume(tmp_path: Path):
-    """A long-form ``HOST_*`` bind is declared as a named volume too."""
-    compose_yaml = """\
+@pytest.mark.parametrize(
+    "type_yaml", ["type: bind", "type: volume", "read_only: false"]
+)
+def test_compose_yaml_long_form_host_log_mount_becomes_named_volume(
+    tmp_path: Path, type_yaml: str
+):
+    """A long-form ``HOST_*`` mount is declared as a named volume too.
+
+    Whatever type it was written with, or with none, it comes out as a volume
+    mount with no ``bind`` block.
+    """
+    compose_yaml = f"""\
 services:
   main:
     image: python:3.11
     volumes:
-      - type: bind
-        source: ${HOST_VERIFIER_LOGS_PATH}
-        target: ${ENV_VERIFIER_LOGS_PATH}
+      - {type_yaml}
+        source: ${{HOST_VERIFIER_LOGS_PATH}}
+        target: ${{ENV_VERIFIER_LOGS_PATH}}
         bind:
           create_host_path: true
 """
