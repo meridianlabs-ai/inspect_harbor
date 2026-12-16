@@ -692,8 +692,9 @@ def test_compose_yaml_no_network_isolates_service_with_empty_network_mode(
 ):
     """An empty ``network_mode`` is not networking of the service's own.
 
-    Compose drops an empty mode and puts the service on the project's default
-    network, so under ``no-network`` it is isolated like a service with none.
+    Compose drops an empty mode, and the service joins the project's default
+    network when the project has one, so under ``no-network`` it is isolated
+    like a service with none.
     """
     compose_yaml = 'services:\n  main:\n    image: python:3.11\n    network_mode: ""\n'
     mock_task = _write_compose_task(tmp_path, compose_yaml)
@@ -702,6 +703,61 @@ def test_compose_yaml_no_network_isolates_service_with_empty_network_mode(
     result = harbor_to_compose_config(mock_task)
 
     assert result.services["main"].network_mode == "none"
+
+
+@pytest.mark.parametrize(
+    "written,expected",
+    [
+        # Still holds a reference after the converter's expansion: isolated.
+        ("${UNSET_NETWORK_MODE}", "none"),
+        ("$UNSET_NETWORK_MODE", "none"),
+        ("${UNSET_NETWORK_MODE-}", "none"),
+        ("${UNSET_NETWORK_MODE-bridge}", "none"),
+        ("$SET_NETWORK_MODE", "none"),
+        ("service:${UNSET_NETWORK_MODE}", "none"),
+        # Resolved by the converter: the service's own mode, kept.
+        ("${SET_NETWORK_MODE}", "bridge"),
+        ("${UNSET_NETWORK_MODE:-bridge}", "bridge"),
+        # Resolved to nothing: the empty case above.
+        ("${UNSET_NETWORK_MODE:-}", "none"),
+    ],
+)
+def test_compose_yaml_no_network_isolates_service_with_unresolved_network_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, written: str, expected: str
+):
+    """A ``network_mode`` the converter could not resolve is not a declared one.
+
+    What the reference stands for is known only once Compose substitutes it,
+    so under ``no-network`` the service is isolated like one with an empty
+    mode.
+    """
+    monkeypatch.delenv("UNSET_NETWORK_MODE", raising=False)
+    monkeypatch.setenv("SET_NETWORK_MODE", "bridge")
+    compose_yaml = (
+        f'services:\n  main:\n    image: python:3.11\n    network_mode: "{written}"\n'
+    )
+    mock_task = _write_compose_task(tmp_path, compose_yaml)
+    mock_task.config.environment.network_mode = "no-network"
+
+    result = harbor_to_compose_config(mock_task)
+
+    assert result.services["main"].network_mode == expected
+
+
+def test_compose_yaml_public_leaves_unresolved_network_mode_as_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Only ``no-network`` replaces an unresolved ``network_mode``."""
+    monkeypatch.delenv("UNSET_NETWORK_MODE", raising=False)
+    compose_yaml = (
+        "services:\n  main:\n    image: python:3.11\n"
+        '    network_mode: "${UNSET_NETWORK_MODE}"\n'
+    )
+    mock_task = _write_compose_task(tmp_path, compose_yaml)
+
+    result = harbor_to_compose_config(mock_task)
+
+    assert result.services["main"].network_mode == "${UNSET_NETWORK_MODE}"
 
 
 def test_harbor_task_to_sample_metadata_preserved():

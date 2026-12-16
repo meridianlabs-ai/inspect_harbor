@@ -182,11 +182,12 @@ def harbor_to_compose_config(
     # they still reach each other over localhost; ``network_mode:
     # none`` isolates them from each other as well (documented in
     # docs/datasets.qmd). An empty ``network_mode`` or ``networks`` is not
-    # networking of the service's own: Compose would put such a service on
-    # the project's default network.
+    # networking of the service's own, and neither is a ``network_mode``
+    # the converter could not resolve: Compose connects such a service to
+    # the project's default network when the project has one.
     if _is_no_network(env_config):
         for service in compose_config.services.values():
-            if service.networks or service.network_mode:
+            if service.networks or _declares_network_mode(service.network_mode):
                 continue
             service.network_mode = "none"
 
@@ -695,6 +696,17 @@ def _expand_compose_vars(
         return match.group(0)
 
     return re.sub(r"\$\{([^}]+)}", _replace, raw_yaml)
+
+
+def _declares_network_mode(network_mode: str | None) -> bool:
+    """Whether a service's ``network_mode`` is networking of its own.
+
+    An empty value is not. Neither is one that still holds a ``$`` after
+    ``_expand_compose_vars``: the variable is not set, or the reference is in
+    a form only Compose expands (``$VAR``, ``${VAR-default}``), so the mode
+    the service would get is not known here.
+    """
+    return bool(network_mode) and "$" not in network_mode
 
 
 def _is_no_network(env_config: EnvironmentConfig) -> bool:
