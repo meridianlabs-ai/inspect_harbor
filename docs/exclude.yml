@@ -491,8 +491,9 @@
 # - security-incident-investigation, threat-hunting -> [Cybersecurity]
 # database-operations (12 PostgreSQL ops tasks) is the exception: its
 # verifier is shared, but its test.sh kills every process except PID 1 and a
-# `sleep infinity` keepalive, so it may not survive Inspect's
-# `tail -f /dev/null`. Run it with the oracle solver before listing it as
+# `sleep infinity` keepalive, so it may not survive the keep-alive
+# inspect_harbor supplies (`sh -c "sleep infinity"` under an init process).
+# Run it with the oracle solver before listing it as
 # [Coding, Professional] (maintainer decision, 2026-12-11).
 - reactive-labs/algorithm-theory-proofs
 - reactive-labs/business-automation

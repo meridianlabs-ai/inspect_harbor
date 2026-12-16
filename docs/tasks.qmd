@@ -84,6 +84,21 @@ Harbor. Two differences are worth knowing about:
   defaults, a `start_period_sec` above 105s. Harbor itself runs `up --wait`
   untimed and only then polls the healthcheck, so it has no such ceiling.
 
+### Environment variables
+
+`[environment].env` is set on the service the agent runs in, and wins over a
+value the task's `docker-compose.yaml` gives the same variable. A value written
+as `${VAR}` or `${VAR:-default}` is resolved from the host environment when the
+task is loaded; loading fails if `VAR` is unset and has no default. Two things
+are worth knowing about:
+
+- The resolved values are part of the sample's sandbox configuration, which
+  Inspect records in the eval log.
+- On the Docker sandbox, Compose substitutes the `$` references that remain in
+  a value, and does not read `[environment].env` for them: `-j${THREADS:-4}`
+  becomes `-j4` when `THREADS` is unset on the host, even if the task also sets
+  `THREADS`.
+
 ## LLM Judges in Verification
 
 Some Harbor tasks use LLM judges for verification (e.g. evaluating open-ended responses or code quality). These tasks specify the model in their `task.toml`:
