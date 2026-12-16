@@ -96,6 +96,19 @@ ANTHROPIC_API_KEY = "${ANTHROPIC_API_KEY}"
 
 The verifier script (`tests/test.sh` or `test.bat`) uses these environment variables to call the LLM. Make sure to set the appropriate API key (e.g. `ANTHROPIC_API_KEY`) when running tasks with LLM judges.
 
+A `[verifier.env]` value taken from the host environment with `${VAR}` is kept out of what the scorer writes to the eval log. This applies to `[verifier.env]` only, not to `[environment.env]` or `[solution.env]`. The transcript records the names of the script's `[verifier.env]` variables, not their values. Where the script's output, a reward file error or a `reward.json` metric name contains such a value, it is replaced with `[redacted: NAME]` in the transcript, the score explanation and the score metadata. This covers only the values the scorer knows, as it knows them: a value shorter than 8 characters is not replaced, and neither is one the script prints in another form (encoded, split across lines, or sent elsewhere). Write keys as `${VAR}` references, not literal values: the task's own configuration, literal values included, is stored in the sample metadata.
+
+How such a value reaches the verifier script depends on the sandbox provider the sample runs on:
+
+| Sandbox | Delivery |
+|---|---|
+| Inspect's Docker sandbox, Modal | The script's standard input, read by its shell before the script starts. The value is on no command line and not in the exec environment. Its variable name must be a valid shell variable name. |
+| Daytona and E2B, single sandbox | The exec environment. These are providers where exec input is staged as a file in the sandbox. |
+| Daytona and E2B, multi-service (docker-in-docker) | Not delivered: the verifier script is not run and the sample fails with a `VerifierExecError`, because here inspect_harbor can pass the value only on a command line or in a file inside the sandbox's host machine. Set `INSPECT_HARBOR_ALLOW_EXPOSED_VERIFIER_ENV=1` to pass it through the exec environment anyway; one warning is logged per run. |
+| Any other provider | Standard input, with one warning per run naming the provider. |
+
+The multi-service check happens at scoring time, after the agent has run, because the provider is read from the running sandbox. A task whose `[verifier.env]` has no `${VAR}` value set on the host is not affected by any of this.
+
 ## Verifier Errors
 
 `harbor_scorer` reads the reward from `/logs/verifier/reward.json` or
