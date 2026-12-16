@@ -130,10 +130,7 @@ def harbor_to_compose_config(
             }
         )
 
-    if not compose_config.services:
-        return compose_config
-
-    default_name, default_service = _find_default_service(compose_config)
+    default_name, default_service = _find_default_service(compose_config, harbor_task)
     if default_name == MAIN_SERVICE_NAME:
         # Only the agent's service stands on Harbor's base overlay. In a
         # compose file written for Inspect, where ``default`` or an
@@ -531,21 +528,43 @@ def _mount_target(mount: str | ComposeVolumeMount) -> PurePosixPath | None:
     return PurePosixPath(target) if target else None
 
 
-def _find_default_service(config: ComposeConfig) -> tuple[str, ComposeService]:
-    """Find the service the agent runs in.
+def _find_default_service(
+    config: ComposeConfig, harbor_task: HarborTask
+) -> tuple[str, ComposeService]:
+    """Find the service the agent runs in, adding ``main`` when there is none.
 
-    Priority: ``x-default: true`` > service named "default" or "main" > first.
+    Priority: ``x-default: true`` > service named "default" or "main".
     Harbor always runs the agent in ``main``; the other rules keep compose
     files written for Inspect working.
+
+    Harbor's base overlay defines ``main`` under every task's compose file,
+    so a file that declares only sidecars still runs the agent in a ``main``
+    built from the task's Dockerfile or pulled from
+    ``[environment].docker_image``. Such a file gets an empty ``main`` here
+    for ``_complete_main_service`` to fill in.
+
+    Raises:
+        ValueError: The file declares no agent service and the task has
+            neither a Dockerfile nor ``[environment].docker_image``.
     """
     for name, svc in config.services.items():
         if svc.x_default:
             return name, svc
-    for candidate in ("default", "main"):
+    for candidate in ("default", MAIN_SERVICE_NAME):
         if candidate in config.services:
             return candidate, config.services[candidate]
-    name = next(iter(config.services))
-    return name, config.services[name]
+    environment_dir = Path(harbor_task.paths.environment_dir)
+    if (
+        not harbor_task.config.environment.docker_image
+        and not (environment_dir / "Dockerfile").exists()
+    ):
+        raise ValueError(
+            f"{harbor_task.name!r}: docker-compose.yaml declares no `main` "
+            "service, and the task has neither a Dockerfile nor "
+            "`[environment].docker_image` to run one from."
+        )
+    main = config.services[MAIN_SERVICE_NAME] = ComposeService()
+    return MAIN_SERVICE_NAME, main
 
 
 def _harbor_healthcheck_to_compose(

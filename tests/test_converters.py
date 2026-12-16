@@ -1476,8 +1476,8 @@ services:
     assert result.services["main"].mem_limit is None
 
 
-def test_multi_service_first_service_fallback():
-    """When no service is named 'default'/'main' or has x-default, first wins."""
+def test_multi_service_resources_on_added_main():
+    """With no 'default', 'main' or x-default service, ``main`` is added and gets them."""
     yaml_no_default = """\
 services:
   app:
@@ -1494,9 +1494,9 @@ services:
         mock_exists.side_effect = lambda: True
         result = harbor_to_compose_config(mock_task)
 
-    # First service gets resources
-    assert result.services["app"].cpus == 2
-    assert result.services["app"].mem_limit == "8192m"
+    assert result.services["main"].cpus == 2
+    assert result.services["main"].mem_limit == "8192m"
+    assert result.services["app"].cpus is None
     assert result.services["db"].cpus is None
     assert result.services["db"].mem_limit is None
 
@@ -2244,9 +2244,9 @@ def test_compose_yaml_main_receives_task_env(tmp_path: Path, environment_yaml: s
         ("  main:\n    image: a\n  helper:\n    image: b\n", "main"),
         ("  helper:\n    image: b\n  main:\n    image: a\n", "main"),
         ("  default:\n    image: a\n  helper:\n    image: b\n", None),
-        ("  app:\n    image: a\n  db:\n    image: b\n", "app"),
+        ("  app:\n    image: a\n  db:\n    image: b\n", "main"),
     ],
-    ids=["main-first", "main-second", "named-default", "first-service"],
+    ids=["main-first", "main-second", "named-default", "sidecars-only"],
 )
 def test_compose_yaml_default_service_flagged_for_inspect(
     tmp_path: Path, services_yaml: str, expected_default: str | None
@@ -2262,6 +2262,88 @@ def test_compose_yaml_default_service_flagged_for_inspect(
 
     flagged = [name for name, svc in services.items() if svc.x_default]
     assert flagged == ([expected_default] if expected_default else [])
+
+
+@pytest.mark.parametrize(
+    "services_yaml",
+    ["services:\n  app:\n    image: a\n  db:\n    image: b\n", "services: {}\n"],
+    ids=["sidecars-only", "no-services"],
+)
+@pytest.mark.parametrize("docker_image", [None, "registry.example/agent:1"])
+def test_compose_yaml_without_agent_service_gets_main(
+    tmp_path: Path, services_yaml: str, docker_image: str | None
+):
+    """A compose file that declares no agent service runs the agent in ``main``.
+
+    Harbor's base overlay defines ``main`` under every task's compose file, so
+    a file that declares only sidecars still gets a ``main`` built from the
+    task's Dockerfile, or pulled from ``[environment].docker_image``. The
+    declared services stay as written.
+    """
+    mock_task = _write_compose_task(tmp_path, services_yaml, docker_image=docker_image)
+    declared = list(yaml.safe_load(services_yaml)["services"])
+
+    services = harbor_to_compose_config(mock_task).services
+
+    assert set(services) == {"main", *declared}
+    main = services["main"]
+    assert main.x_default is True
+    assert main.command == ["sh", "-c", "sleep infinity"]
+    assert main.init is True
+    if docker_image:
+        assert main.build is None
+        assert main.image == docker_image
+    else:
+        assert isinstance(main.build, ComposeBuild)
+        assert main.build.context == str(tmp_path / "environment")
+    for name in declared:
+        assert not services[name].x_default
+        assert services[name].build is None
+        assert services[name].command is None
+
+
+@pytest.mark.parametrize(
+    "services_yaml",
+    ["services:\n  app:\n    image: a\n  db:\n    image: b\n", "services: {}\n"],
+    ids=["sidecars-only", "no-services"],
+)
+def test_compose_yaml_without_agent_service_or_image_fails_at_load(
+    tmp_path: Path, services_yaml: str
+):
+    """With no Dockerfile and no ``docker_image`` there is nothing to run ``main`` from."""
+    mock_task = _write_compose_task(tmp_path, services_yaml)
+    (tmp_path / "environment" / "Dockerfile").unlink()
+
+    with pytest.raises(ValueError, match="'compose-task'.*no `main` service"):
+        harbor_to_compose_config(mock_task)
+
+
+@pytest.mark.parametrize(
+    "services_yaml,agent",
+    [
+        ("  default:\n    image: a\n  helper:\n    image: b\n", "default"),
+        (
+            "  helper:\n    image: b\n    x-default: true\n  db:\n    image: c\n",
+            "helper",
+        ),
+    ],
+    ids=["named-default", "x-default"],
+)
+def test_compose_yaml_written_for_inspect_gets_no_main(
+    tmp_path: Path, services_yaml: str, agent: str
+):
+    """A ``default`` or ``x-default`` service is the agent's, so no ``main`` is added.
+
+    That holds with no Dockerfile in the task as well.
+    """
+    mock_task = _write_compose_task(tmp_path, f"services:\n{services_yaml}")
+    (tmp_path / "environment" / "Dockerfile").unlink()
+
+    services = harbor_to_compose_config(mock_task).services
+
+    assert "main" not in services
+    assert services[agent].image in ("a", "b")
+    assert services[agent].command is None
 
 
 def test_compose_yaml_host_log_mounts_become_named_volumes(tmp_path: Path):
@@ -2311,10 +2393,10 @@ volumes:
     "services_yaml,agent_service",
     [
         ("  default:\n    image: a\n  helper:\n    image: b\n", "default"),
-        ("  app:\n    image: a\n  db:\n    image: b\n", "app"),
+        ("  app:\n    image: a\n  db:\n    image: b\n", "main"),
         ("  main:\n    image: a\n  default:\n    image: b\n", "default"),
     ],
-    ids=["named-default", "first-service", "default-beats-main"],
+    ids=["named-default", "sidecars-only", "default-beats-main"],
 )
 def test_compose_yaml_task_env_follows_agent_service(
     tmp_path: Path, services_yaml: str, agent_service: str

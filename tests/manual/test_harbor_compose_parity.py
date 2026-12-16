@@ -91,6 +91,12 @@ services:
       - ${HOST_ARTIFACTS_PATH}:${ENV_ARTIFACTS_PATH}:z
 """
 
+ONLY_A_SIDECAR = """\
+services:
+  sidecar:
+    image: busybox
+"""
+
 
 def _fixture(name: str) -> Callable[[Path], Path]:
     return lambda _root: FIXTURES / name
@@ -116,6 +122,10 @@ CASES = {
     "dockerfile-only": _written(None),
     "main-names-an-image-next-to-a-dockerfile": _written(IMAGE_NEXT_TO_A_DOCKERFILE),
     "long-form-log-mounts-with-bind-options": _written(LONG_FORM_LOG_MOUNTS),
+    "compose-file-declares-only-a-sidecar": _written(ONLY_A_SIDECAR),
+    "only-a-sidecar-with-a-prebuilt-image": _written(
+        ONLY_A_SIDECAR, '[environment]\ndocker_image = "example/agent:1"\n'
+    ),
 }
 
 
