@@ -25,6 +25,12 @@ from inspect_ai.util._sandbox.compose import (
     ComposeVolumeMount,
 )
 
+from inspect_harbor._harbor.compose_policy import (
+    Refusal,
+    compose_refusals,
+    enforce_compose_policy,
+    image_tag_refusal,
+)
 from inspect_harbor._harbor.models import (
     MAIN_SERVICE_NAME,
     EnvironmentConfig,
@@ -67,6 +73,7 @@ def harbor_to_compose_config(
     override_cpus: int | None = None,
     override_memory_mb: int | None = None,
     override_gpus: int | None = None,
+    compose_allow: frozenset[str] = frozenset(),
 ) -> ComposeConfig:
     """Convert Harbor task environment to Inspect ComposeConfig.
 
@@ -75,9 +82,15 @@ def harbor_to_compose_config(
         override_cpus: Override the number of CPUs for the default service.
         override_memory_mb: Override the memory (in MB) for the default service.
         override_gpus: Override the number of GPUs for the default service.
+        compose_allow: Grants for what the task's compose file may ask of the
+            machine (see ``compose_policy``).
 
     Returns:
         ComposeConfig: The compose configuration for the task.
+
+    Raises:
+        ValueError: The task's compose file asks for access that
+            ``compose_allow`` does not grant.
     """
     env_dir = harbor_task.paths.environment_dir
     compose_yaml_path = env_dir / "docker-compose.yaml"
@@ -110,12 +123,26 @@ def harbor_to_compose_config(
     if compose_yaml_path.exists():
         with open(compose_yaml_path, encoding="utf-8") as f:
             raw_yaml = f.read()
+        written = _as_written(raw_yaml)
         raw_yaml = _expand_compose_vars(
             raw_yaml, harbor_task, cpus, memory_mb, main_image, task_env
         )
         compose_dict = yaml.safe_load(raw_yaml)
+        refusals = compose_refusals(
+            compose_dict or {},
+            Path(env_dir),
+            _LOG_VOLUMES.values(),
+            written,
+            no_network=_is_no_network(env_config),
+        )
+        if any(refusal.grant is None for refusal in refusals):
+            # Inspect's compose model would stop on these keys next, with an
+            # error that does not name the task.
+            enforce_compose_policy(harbor_task.name, refusals, compose_allow)
         compose_config = ComposeConfig(**compose_dict)
     else:
+        written: dict[str, Any] = {}
+        refusals: list[Refusal] = []
         # Dockerfile-only (or prebuilt-image) task: Harbor's base overlay is
         # the whole compose project, so start from an empty ``main`` and let
         # ``_complete_main_service`` fill it in like any other. With no
@@ -138,6 +165,21 @@ def harbor_to_compose_config(
         # an ordinary sidecar and stays as written.
         _complete_main_service(default_service, harbor_task)
     _anchor_build_contexts(compose_config, Path(env_dir))
+    if compose_yaml_path.exists():
+        # A service with a build and a name of its own stores the build under
+        # that name. ``main`` may have gained its build just above.
+        for svc_name, svc in compose_config.services.items():
+            if svc.build is not None and svc.image:
+                as_written = (written.get("services") or {}).get(svc_name)
+                refusal = image_tag_refusal(
+                    svc_name,
+                    svc.image,
+                    main_image(),
+                    as_written.get("image") if isinstance(as_written, dict) else None,
+                )
+                if refusal:
+                    refusals.append(refusal)
+        enforce_compose_policy(harbor_task.name, refusals, compose_allow)
     if default_name != "default":
         # Inspect's Docker provider only recognises a service named
         # ``default`` or one flagged ``x-default``; Harbor's is ``main``.
@@ -205,6 +247,9 @@ def harbor_to_compose_config(
         harbor_task.name,
         main=default_service if default_name == MAIN_SERVICE_NAME else None,
     )
+    # After the log mounts are volumes: what is left with a relative source
+    # is a path in the task.
+    _anchor_bind_sources(compose_config, Path(env_dir))
 
     return compose_config
 
@@ -215,6 +260,7 @@ def harbor_task_to_sample(
     override_cpus: int | None = None,
     override_memory_mb: int | None = None,
     override_gpus: int | None = None,
+    compose_allow: frozenset[str] = frozenset(),
     sample_id: str | None = None,
 ) -> Sample:
     """Convert a Harbor task to an Inspect AI Sample.
@@ -225,6 +271,8 @@ def harbor_task_to_sample(
         override_cpus: Override the number of CPUs for the environment.
         override_memory_mb: Override the memory (in MB) for the environment.
         override_gpus: Override the number of GPUs for the environment.
+        compose_allow: Grants for what the task's compose file may ask of the
+            machine (see ``compose_policy``).
         sample_id: Override the resulting ``Sample.id``. Defaults to
             ``harbor_task.name`` when ``None``. Used by the loader to
             disambiguate samples whose Harbor names collide.
@@ -237,6 +285,7 @@ def harbor_task_to_sample(
         override_cpus=override_cpus,
         override_memory_mb=override_memory_mb,
         override_gpus=override_gpus,
+        compose_allow=compose_allow,
     )
 
     metadata: dict[str, Any] = {
@@ -368,8 +417,11 @@ def _anchor_build_contexts(config: ComposeConfig, environment_dir: Path) -> None
     file names a path inside it, and a ``build:`` without ``context`` means
     the environment directory itself. Inspect writes the generated compose
     file elsewhere and resolves a relative context against the working
-    directory, so every service's context is made absolute here. Absolute
-    paths, URLs and contexts that still hold a ``${VAR}`` are left as written.
+    directory, so every service's context is made absolute here. A path is
+    also cleaned of ``..`` as text, and so is ``build.dockerfile``, so the
+    strings handed on are the ones the compose policy judged. URLs, ``git@``
+    remotes, paths that start with ``~`` and paths that still hold a
+    ``${VAR}`` are left as written.
     """
     for service in config.services.values():
         if isinstance(service.build, str):
@@ -378,13 +430,60 @@ def _anchor_build_contexts(config: ComposeConfig, environment_dir: Path) -> None
             service.build.context = _anchor_build_context(
                 service.build.context or ".", environment_dir
             )
+            dockerfile = service.build.dockerfile
+            if dockerfile and "$" not in dockerfile and not dockerfile.startswith("~"):
+                # Read against the context, so cleaned but not anchored.
+                service.build.dockerfile = os.path.normpath(dockerfile)
+
+
+def _as_written(raw_yaml: str) -> dict[str, Any]:
+    """The compose file before substitution, for quoting in a refusal.
+
+    Empty when the text only parses once its variables are filled in.
+    """
+    try:
+        written = yaml.safe_load(raw_yaml)
+    except yaml.YAMLError:
+        return {}
+    return written if isinstance(written, dict) else {}
+
+
+def _anchor_bind_sources(config: ComposeConfig, environment_dir: Path) -> None:
+    """Resolve relative bind sources against the task's environment directory.
+
+    A task mounts its own files with a relative source (``./setup.json``),
+    which Compose reads against the directory of the compose file. Inspect
+    writes the generated file elsewhere and refuses a relative source, so the
+    source is made absolute here, as build contexts are. A path, absolute
+    ones included, is also cleaned of ``..`` as text: the compose policy
+    judged the cleaned path, and a path with a symlink before a ``..`` names
+    another file when it is opened uncleaned. A short-form source that is a
+    volume name, and any source that starts with ``~`` or still holds a
+    ``$``, is left as written.
+    """
+    for service in config.services.values():
+        if not service.volumes:
+            continue
+        anchored: list[str | ComposeVolumeMount] = []
+        for mount in service.volumes:
+            if isinstance(mount, str):
+                source, sep, rest = mount.partition(":")
+                if sep and source.startswith((".", "/")) and "$" not in source:
+                    mount = f"{os.path.normpath(environment_dir / source)}:{rest}"
+            elif (
+                mount.type == "bind"
+                and mount.source
+                and "$" not in mount.source
+                and not mount.source.startswith("~")
+            ):
+                mount.source = os.path.normpath(environment_dir / mount.source)
+            anchored.append(mount)
+        service.volumes = anchored
 
 
 def _anchor_build_context(context: str, environment_dir: Path) -> str:
-    """One build context, absolute when it was a relative local path."""
+    """One build context, absolute and cleaned when it is a local path."""
     if "$" in context or "://" in context or context.startswith(("git@", "~")):
-        return context
-    if os.path.isabs(context):
         return context
     return os.path.normpath(environment_dir / context)
 

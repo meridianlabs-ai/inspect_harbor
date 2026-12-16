@@ -106,8 +106,8 @@ def test_real_generated_files_pass(artifact: Path, tmp_path: Path) -> None:
             id="third-statement",
         ),
         pytest.param(
-            "override_gpus=override_gpus,\n    )\n",
-            'override_gpus=override_gpus,\n    )\n    print("x")\n',
+            "compose_allow=compose_allow,\n    )\n",
+            'compose_allow=compose_allow,\n    )\n    print("x")\n',
             id="statement-after-return",
         ),
         pytest.param(
