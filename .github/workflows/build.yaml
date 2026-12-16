@@ -9,10 +9,9 @@ on:
       - main
   workflow_dispatch:
 
-# Read-only for every job that runs code from the checkout: an agent may land
-# build and dependency configuration (pyproject.toml, uv.lock; the tier-2
-# opt-in, meridianlabs-ai/agents design/executed-paths-residual.md), and these
-# jobs run it. The coverage writes happen where nothing from the checkout
+# Read-only for every job that runs code from the checkout, which on a pull
+# request includes its build and dependency configuration (pyproject.toml,
+# uv.lock). The coverage writes happen where nothing from the checkout
 # runs: the PR comment from coverage-comment.yml (workflow_run), the data
 # branch from the `coverage` job below (git only).
 permissions:

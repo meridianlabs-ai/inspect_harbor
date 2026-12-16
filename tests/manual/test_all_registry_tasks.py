@@ -12,7 +12,7 @@ Two test groups:
 * ``test_task_runs_with_one_sample`` — for every ``@task`` in
   ``inspect_harbor._tasks``, build a 1-sample Task against live Harbor.
 
-* ``test_harbor_url_resolves`` — re-runs the scrape + decoration
+* ``test_harbor_url_resolves`` — re-runs the listing + decoration
   pipeline against live Harbor and HEAD-checks each ``harbor_url``.
 """
 
@@ -31,8 +31,12 @@ sys.path.insert(0, str(_SCRIPTS))
 
 from generate_tasks import (  # noqa: E402
     decorate_datasets,
+    drop_invalid_slugs,
     fetch_package_datasets,
-    scrape_hub_slugs,
+    filter_excluded,
+    list_hub_slugs,
+    load_exclude_patterns,
+    load_overrides,
 )
 from inspect_harbor import _tasks  # noqa: E402
 
@@ -56,12 +60,16 @@ def _all_generated_tasks() -> list[tuple[str, Callable[..., Any]]]:
 def _all_canonical_urls() -> list[tuple[str, str]]:
     """Re-run the URL pipeline against live Harbor; return ``[(name, url), …]``.
 
-    URLs are deterministic from scraped ``(org, name)`` slugs, so every
-    one is canonical by construction.
+    URLs are deterministic from listed ``(org, name)`` slugs, so every
+    one is canonical by construction. Uses the committed overrides and
+    the nightly's slug check, so the datasets kept are the ones the
+    nightly keeps; skipped new datasets have no task to test.
     """
-    slugs = scrape_hub_slugs()
+    overrides = load_overrides()
+    slugs = filter_excluded(list_hub_slugs(), load_exclude_patterns())
+    slugs, _ = drop_invalid_slugs(slugs, overrides)
     fetched = fetch_package_datasets(slugs)
-    decorated = decorate_datasets(fetched, {})
+    decorated, _ = decorate_datasets(fetched, overrides)
     return [(d["name"], d["harbor_url"]) for d in decorated]
 
 

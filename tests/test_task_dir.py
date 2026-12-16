@@ -1,5 +1,6 @@
 """Tests for loading a Harbor task directory."""
 
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -87,6 +88,26 @@ def test_loads_without_default_test_script(
     task_dir = make_task(tmp_path, **kwargs)
     assert HarborTask(task_dir, disable_verification=disable_verification).name
     assert HarborTask.is_valid_dir(task_dir, disable_verification=disable_verification)
+
+
+@pytest.mark.parametrize(
+    "toml,expected",
+    [
+        ('[environment]\ndocker_image = "ubuntu:24.04"\n', True),
+        ("", False),
+    ],
+)
+@pytest.mark.parametrize("disable_verification", [False, True])
+def test_environment_dir_optional_with_docker_image(
+    tmp_path: Path, toml: str, expected: bool, disable_verification: bool
+) -> None:
+    """Like Harbor, a prebuilt ``docker_image`` makes ``environment/`` optional."""
+    task_dir = make_task(tmp_path, toml)
+    shutil.rmtree(task_dir / "environment")
+    assert (
+        HarborTask.is_valid_dir(task_dir, disable_verification=disable_verification)
+        is expected
+    )
 
 
 def test_steps_task(tmp_path: Path) -> None:
