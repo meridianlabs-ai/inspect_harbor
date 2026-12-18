@@ -851,3 +851,130 @@
 - backdrivelabs/robolab
 - backdrivelabs/robotwin
 - vernobench/tool-misuse
+# Listed until 2026-12-18, when its `latest` moved to revision 2: 20 tasks
+# (10 named terminal-bench/*, 10 named terminal-bench-science/*) in place of
+# the 62 of revision 1, sharing no task version with it. Every task of
+# revision 2 sets environment_mode = "separate" for its verifier, which
+# needs #187 (maintainer decision, 2026-12-18). Revisit once #187 lands,
+# with the values it had: [Coding, Assistants], function_name
+# frontier_harness_eval, title FrontierHarness Eval, repo
+# https://github.com/frontier-harness-eval/eval, and a new desc for the
+# 20-task set. Revision 1 still loads through the generic harbor task with
+# package_ref="1". frontier-harness-eval-lite is unchanged and stays listed.
+# Exact slug.
+- frontier-harness-eval/frontier-harness-eval
+# Twenty more Reactive Labs sets (see the reactive-labs note above). Every
+# task of each sets environment_mode = "separate" for its verifier, which
+# needs #187. Revisit each once #187 lands, with titles "Reactive Labs
+# <name>" and these categories:
+# - access-control, binary-analysis, breach-forensics, crypto-misuse,
+#   detection-engineering, network-verification, security-remediation,
+#   supply-chain-security -> [Cybersecurity, Coding]
+# - c-verification, dafny-verification, model-checking, rust-verification
+#   -> [Coding, Reasoning]
+# - causal-business-decisions -> [Professional, Reasoning]
+# - drone-mission-planning, robot-cell-layout, robot-cell-programming,
+#   robot-cell-safety, robot-diagnostics, robot-fleet-coordination,
+#   robot-task-planning -> [Coding, Physics]
+- reactive-labs/access-control
+- reactive-labs/binary-analysis
+- reactive-labs/breach-forensics
+- reactive-labs/c-verification
+- reactive-labs/causal-business-decisions
+- reactive-labs/crypto-misuse
+- reactive-labs/dafny-verification
+- reactive-labs/detection-engineering
+- reactive-labs/drone-mission-planning
+- reactive-labs/model-checking
+- reactive-labs/network-verification
+- reactive-labs/robot-cell-layout
+- reactive-labs/robot-cell-programming
+- reactive-labs/robot-cell-safety
+- reactive-labs/robot-diagnostics
+- reactive-labs/robot-fleet-coordination
+- reactive-labs/robot-task-planning
+- reactive-labs/rust-verification
+- reactive-labs/security-remediation
+- reactive-labs/supply-chain-security
+# Every task of these fifteen sets environment_mode = "separate" for its
+# verifier, which needs #187. Provenance was not checked for any of them;
+# check it when revisiting. Revisit each once #187 lands, with the values
+# given:
+# - plansetbench: 119 tasks that rebuild CAD from architectural drawings ->
+#   [Multimodal, Professional], title PlanSetBench.
+# - cadagentbench: 200 tasks on 2D-to-3D CAD reconstruction and structural
+#   design -> [Coding, Multimodal], title CADAgentBench.
+# - alpha-generation, crypto-implementation, triton-kernels, zk-circuits:
+#   3 public demo tasks each, of larger sets that are not on the hub. Each
+#   verifier also reads a GFT_*_URL and GFT_*_TOKEN from the host
+#   environment -> [Finance, Coding] for alpha-generation, [Coding] for
+#   triton-kernels, [Cybersecurity, Coding] for the other two.
+# - package-bench: 35 dependency selection, upgrade and advisory tasks ->
+#   [Coding], title PackageBench.
+# - quick-game-bench: 20 tasks, no description -> categories to be chosen.
+# - Popkart-Bench: 43 racing-physics and control tasks -> [Coding, Physics],
+#   title Popkart-Bench.
+# - networking: 54 network debugging tasks -> [Coding], title to be chosen.
+# - spanish-gov-mmqa: 323 multimodal questions about members of the Spanish
+#   Government -> [Multimodal, Knowledge], title to be chosen.
+# - chip-first-exam: 50 analog circuit design tasks -> [Science, Physics],
+#   title Chip First Exam.
+# - finance-last-exam: 10 finance tasks -> [Finance, Professional], title
+#   Finance Last Exam. It does not build today: two tasks are multi-step.
+# - workplace-jobs: 60 simulated robot-arm tasks -> [Multimodal, Physics].
+#   It does not build today: its compose file sets a build `args` key, which
+#   the loader rejects. It also declares MCP servers.
+# - puzzlebench: 20 visual and spatial reasoning tasks -> [Multimodal,
+#   Reasoning], title PuzzleBench. It also declares MCP servers.
+# Exact slugs.
+- aletheia/plansetbench
+- cadagentbench/cadagentbench
+- g-factor-technologies/alpha-generation
+- g-factor-technologies/crypto-implementation
+- g-factor-technologies/triton-kernels
+- g-factor-technologies/zk-circuits
+- githits/package-bench
+- gstar-2026-team-project/quick-game-bench
+- infronai/Popkart-Bench
+- kernelmind/networking
+- megaelius/spanish-gov-mmqa
+- minimax-ai/chip-first-exam
+- minimax-ai/finance-last-exam
+- ternfield/workplace-jobs
+- vtrivedy/puzzlebench
+# Not runnable benchmarks. ouroboros-smoke is one file-writing task for
+# checking an integration. rapidbench (116 product questions) ships
+# questions and answer keys only: its test script writes no reward.
+# Exact slugs.
+- razzant/ouroboros-smoke
+- rapidflare/rapidbench
+# These five build, or would with credentials, but are left out for now
+# (maintainer decision, 2026-12-23). None was run. Revisit each with the
+# values given:
+# - validation-bench (two slugs): the same 168 task names published under
+#   two accounts, about finding the bugs that merged pull requests
+#   introduced -> [Coding], title Validation Bench. The verifier calls the
+#   Anthropic API with ANTHROPIC_API_KEY from the host environment, and no
+#   task has a reference solution. Repo
+#   https://github.com/greptileai/validation-bench: its dataset.toml lists
+#   the 168 task versions of greptile/validation-bench, so that is the slug
+#   to list. validation-bench/validation-bench has the same task names with
+#   other digests.
+# - modal-bench: 16 tasks that build workloads on Modal -> [Coding], title
+#   Modal Bench. It builds only when MODAL_EVAL_TOKEN_ID and
+#   MODAL_EVAL_TOKEN_SECRET are set on the host, and no task has a
+#   reference solution.
+# - python-calibration: 65 easy code-change tasks from 12 Python libraries
+#   -> [Coding], title RL AI Python (calibration). Its description says it
+#   replaces rl-ai/gold-calibration, which was left out on 2026-12-17 for
+#   having no public benchmark repo or paper; none was found for this one.
+# - tinkerbench: 10 model fine-tuning tasks -> [Coding], title TinkerBench,
+#   repo https://github.com/thinking-machines-lab/tinkerbench. Each task
+#   needs TINKER_API_KEY and sets no-network for the agent phase, which is
+#   not applied per phase yet (#200). No task has a reference solution.
+# Exact slugs.
+- validation-bench/validation-bench
+- greptile/validation-bench
+- modal/modal-bench
+- rl-ai/python-calibration
+- thinkymachines/tinkerbench
