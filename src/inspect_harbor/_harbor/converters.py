@@ -2,9 +2,11 @@
 
 import functools
 import logging
+import math
 import os
 import re
 from collections.abc import Callable
+from decimal import Decimal
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -111,10 +113,17 @@ def harbor_to_compose_config(
     if compose_yaml_path.exists():
         with open(compose_yaml_path, encoding="utf-8") as f:
             raw_yaml = f.read()
-        raw_yaml = _expand_compose_vars(
-            raw_yaml, harbor_task, cpus, memory_mb, main_image, task_env
+        # Parse first and substitute inside each string value, as Compose
+        # does, so a substituted value stays the text it was: ``3.10`` stays
+        # ``"3.10"`` rather than becoming the number 3.1, and a value holding
+        # ``: `` or `` #`` cannot change the file's structure.
+        compose_dict = _expand_in_tree(
+            yaml.safe_load(raw_yaml),
+            lambda value: _expand_compose_vars(
+                value, harbor_task, cpus, memory_mb, main_image, task_env
+            ),
         )
-        compose_dict = yaml.safe_load(raw_yaml)
+        _stringify_environment_values(compose_dict, harbor_task.name)
         compose_config = ComposeConfig(**compose_dict)
     else:
         # Dockerfile-only (or prebuilt-image) task: Harbor's base overlay is
@@ -430,6 +439,83 @@ def _environment_dict(
     return result
 
 
+def _stringify_environment_values(compose_dict: Any, task_name: str) -> None:
+    """Turn number and boolean ``environment`` values written in the file into strings.
+
+    Compose accepts ``RETRIES: 3`` and passes the variable as a string, while
+    ``ComposeConfig`` accepts only strings. Substituted values are strings
+    already (see ``_expand_in_tree``); this covers values written literally.
+    Each string is spelled as Compose spells the parsed value: ``true`` and
+    ``false`` in lower case, integers in decimal, and floats in Go's shortest
+    form (see ``_go_float_string``). Compose reads YAML 1.2 and this parser
+    YAML 1.1, so some values parse differently and come out differently. For
+    example ``yes``/``no``/``on``/``off`` become ``"true"``/``"false"`` and
+    ``5:30`` becomes ``"330"`` where Compose keeps the text, and ``1e3`` and
+    ``0o17`` stay as written where Compose gives ``"1000"`` and ``"15"``.
+    Quote such a value to keep it as written. List entries are left alone:
+    Compose rejects a number there too.
+
+    Raises:
+        ValueError: When an integer is outside the 64-bit range: its spelling
+            is lost once parsed, and Compose keeps some such values as
+            written (``0x`` followed by 40 hex digits) and turns others into
+            floats, so any string made here could differ from what Compose
+            passes.
+    """
+    if not isinstance(compose_dict, dict):
+        return
+    services = compose_dict.get("services")
+    if not isinstance(services, dict):
+        return
+    for service_name, service in services.items():
+        environment = service.get("environment") if isinstance(service, dict) else None
+        if not isinstance(environment, dict):
+            continue
+        for key, value in environment.items():
+            if isinstance(value, bool):
+                environment[key] = "true" if value else "false"
+            elif isinstance(value, int):
+                if not -(2**63) <= value < 2**64:
+                    raise ValueError(
+                        f"{task_name!r}: docker-compose.yaml sets {key} in "
+                        f"service {service_name!r} to an integer outside the "
+                        "64-bit range. Quote the value to pass it as written."
+                    )
+                environment[key] = str(value)
+            elif isinstance(value, float):
+                environment[key] = _go_float_string(value)
+
+
+def _go_float_string(value: float) -> str:
+    """Spell a float as Go's ``strconv.FormatFloat(value, 'g', -1, 64)`` does.
+
+    This is how Compose turns a float ``environment`` value into a string:
+    the shortest digits that read back as the same float, in exponent form
+    when the decimal exponent is below -4 or at least 6 (``1e+06``,
+    ``1.5e-05``), plain otherwise (``1``, ``1.5``, ``0.0001``).
+    """
+    if math.isnan(value):
+        return "NaN"
+    if math.isinf(value):
+        return "+Inf" if value > 0 else "-Inf"
+    sign = "-" if math.copysign(1.0, value) < 0 else ""
+    if value == 0:
+        return f"{sign}0"
+    # ``repr`` gives the shortest digits that round-trip, as Go does.
+    _, digit_tuple, exponent = Decimal(repr(abs(value))).normalize().as_tuple()
+    digits = "".join(map(str, digit_tuple))
+    point = len(digits) + int(exponent)  # digits before the decimal point
+    exp10 = point - 1
+    if exp10 < -4 or exp10 >= 6:
+        mantissa = digits[0] + (f".{digits[1:]}" if len(digits) > 1 else "")
+        return f"{sign}{mantissa}e{'-' if exp10 < 0 else '+'}{abs(exp10):02d}"
+    if point <= 0:
+        return f"{sign}0.{'0' * -point}{digits}"
+    if point >= len(digits):
+        return f"{sign}{digits}{'0' * (point - len(digits))}"
+    return f"{sign}{digits[:point]}.{digits[point:]}"
+
+
 def _resolve_log_volumes(
     config: ComposeConfig, task_name: str, main: ComposeService | None = None
 ) -> None:
@@ -658,14 +744,21 @@ def _create_gpu_deploy_config(
 
 
 def _expand_compose_vars(
-    raw_yaml: str,
+    text: str,
     harbor_task: HarborTask,
     cpus: float | None,
     memory_mb: int | None,
     main_image: Callable[[], str] | None = None,
     task_env: dict[str, str] | None = None,
 ) -> str:
-    """Expand ``${VAR}`` and ``${VAR:-default}`` references in a Harbor docker-compose.yaml.
+    """Expand ``${VAR}`` and ``${VAR:-default}`` references in a compose file value.
+
+    ``harbor_to_compose_config`` calls this on each string value of the parsed
+    file (see ``_expand_in_tree``), so a substituted value is never parsed as
+    YAML. ``$$`` is Compose's escape for a literal ``$``. It is left as
+    written, so the converted file keeps it, and a sandbox provider that runs
+    the file through Compose passes ``$${VAR}`` to the container as the
+    literal text ``${VAR}``.
 
     ``ENV_*_PATH`` are the container-side log directories. ``HOST_*_PATH``,
     the host side of the same mounts in Harbor, expand to the named volumes
@@ -677,8 +770,8 @@ def _expand_compose_vars(
     given; callers that already have them pass them in so neither is worked
     out a second time.
     """
-    if "${" not in raw_yaml:
-        return raw_yaml
+    if "${" not in text:
+        return text
 
     env_dir = str(harbor_task.paths.environment_dir)
     paths = EnvironmentPaths()
@@ -712,6 +805,8 @@ def _expand_compose_vars(
 
     def _replace(match: re.Match[str]) -> str:
         body = match.group(1)
+        if body is None:  # the ``$$`` escape
+            return match.group(0)
         if ":-" in body:
             var_name, default = body.split(":-", 1)
         else:
@@ -726,7 +821,37 @@ def _expand_compose_vars(
             return default
         return match.group(0)
 
-    return re.sub(r"\$\{([^}]+)}", _replace, raw_yaml)
+    return re.sub(r"\$\$|\$\{([^}]+)}", _replace, text)
+
+
+def _expand_in_tree(node: Any, expand: Callable[[str], str]) -> Any:
+    """Apply ``expand`` to every string value of a parsed compose file.
+
+    Mapping keys are left as written, as in Compose. A node the file reuses
+    through a YAML alias is expanded once and stays shared, so the walk is as
+    long as the file rather than as long as the aliases spell out.
+    """
+    done: dict[int, Any] = {}
+
+    def walk(item: Any) -> Any:
+        if isinstance(item, str):
+            return expand(item)
+        if not isinstance(item, dict | list):
+            return item
+        if id(item) in done:
+            return done[id(item)]
+        if isinstance(item, dict):
+            result: Any = {}
+            done[id(item)] = result
+            for key, value in item.items():
+                result[key] = walk(value)
+        else:
+            result = []
+            done[id(item)] = result
+            result.extend(walk(value) for value in item)
+        return result
+
+    return walk(node)
 
 
 def _declares_network_mode(network_mode: str | None) -> bool:

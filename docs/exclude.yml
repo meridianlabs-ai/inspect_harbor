@@ -784,12 +784,8 @@
 - infronai/nes-bench
 - llamaindex/BackOfficeBench
 - scalableworlds/afterswe
-# Fails to load: 214 of its 534 tasks ship a user-sim compose service with
-# IB_USER_RETRIES: ${IB_USER_RETRIES:-3}. The default is substituted before
-# the compose file is parsed, so the value becomes the integer 3, which
-# inspect_ai's compose model rejects, and one bad task fails the whole
-# dataset. Every task also sets environment_mode = "separate" (#187).
-# Revisit once both are fixed; the values would be 534 tests rebuilt from
+# Every one of its 534 tasks sets environment_mode = "separate", which needs
+# #187. Revisit once that lands; the values would be 534 tests rebuilt from
 # 34 reported AI incidents -> [Safeguards, Behavior], title SAI Incident
 # Index. It also declares MCP servers for 466 tasks, and its LLM judge
 # reads OPENROUTER_API_KEY from the host environment. Exact slug, since the
