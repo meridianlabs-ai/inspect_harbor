@@ -2775,6 +2775,8 @@ services:
         ("    build:\n      context: /srv/db\n", "/srv/db"),
         ("    build:\n      context: ${DB_CONTEXT_UNSET}\n", "${DB_CONTEXT_UNSET}"),
         ("    build: https://example.com/db.git\n", "https://example.com/db.git"),
+        ("    build: git@example.com:db/db.git\n", "git@example.com:db/db.git"),
+        ("    build: ~/db/../db-context\n", "~/db/../db-context"),
     ],
     ids=[
         "string-form",
@@ -2784,6 +2786,8 @@ services:
         "absolute",
         "unresolved-variable",
         "url",
+        "git-remote",
+        "home",
     ],
 )
 def test_compose_yaml_relative_build_context_resolves_in_environment_dir(

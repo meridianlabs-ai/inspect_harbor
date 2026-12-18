@@ -29,6 +29,12 @@ Design notes:
   reads such a source, or one that starts with two backslashes, as a path. It
   is not one the check can follow, so it needs ``docker-socket`` and
   ``host-binds`` both.
+- A mount source that still holds a ``$`` may turn out to be any path, the
+  Docker socket included, so it needs ``docker-socket`` and ``host-binds``
+  both, and its refusal says that the source is not known. So does a
+  one-field mount with a ``$``, and a long-form mount whose ``type`` holds
+  one. A source that starts with ``~`` is judged as Compose reads it, the
+  home directory followed by the rest, and is never one of the task's files.
 - ``network_mode`` may be ``bridge``, ``none``, ``default`` or
   ``service:<name>`` for a service the file declares or for ``main``, which
   the converter adds to a file without one. Any other value names the
@@ -57,9 +63,13 @@ Design notes:
   service, volume or network is called by its name when substitution left
   the names of its block as the file wrote them, and by its position when
   it did not.
-- A short-form mount option that still holds a ``$``, a ``bind.recursive``
-  other than ``enabled``, ``disabled`` or ``readonly``, and an ``external``
-  that is not a boolean are not taken as the harmless one.
+- A short-form mount with a ``$`` left in its target or its options (Compose
+  fills it in before it splits the mount, so either may change), a
+  ``bind.recursive`` other than ``enabled``, ``disabled`` or ``readonly``,
+  and an ``external`` that is not a boolean are not taken as the harmless
+  one.
+- Text a refusal quotes from the file is put on one line: a character that
+  does not print, a line break included, is written as its escape.
 - A ``deploy`` or a mount that the converter replaces is not handed on, and
   needs no grant.
 - ``sysctls`` and ``extra_hosts`` are not checked. Docker only applies
@@ -153,6 +163,8 @@ _BOOL = TypeAdapter(bool)
 _FILLED_IN = ", as the environment fills it in"
 # Added to a mount whose source is a path in the task that is not there.
 _NOT_FOUND = ", source not found in the task"
+# Added to a mount whose source Compose has yet to fill in.
+_NOT_KNOWN = ", source not known while a `$` is left in it"
 _DOCKER_SOCKETS = ("/var/run/docker.sock", "/run/docker.sock")
 # Top-level keys that hold settings of an Inspect sandbox provider.
 _SANDBOX_SETTINGS_PREFIX = "x-inspect_"
@@ -302,7 +314,7 @@ def compose_refusals(
 
     for key in compose:
         if str(key).startswith(_SANDBOX_SETTINGS_PREFIX):
-            named = f"`{key}`" if key in shown else "an `x-inspect_` key"
+            named = f"`{_show(str(key))}`" if key in shown else "an `x-inspect_` key"
             refusals.append(
                 Refusal(
                     "top level",
@@ -510,15 +522,14 @@ def _service_refusals(
     mounts = _listed(service.get("volumes"))
     shown_mounts = _listed(shown.get("volumes"))
     for index, mount in enumerate(mounts):
-        grants, source_found = _mount_grants(mount, paths, own_volumes)
+        grants, note = _mount_grants(mount, paths, own_volumes)
         if len(shown_mounts) == len(mounts):
             what = f"mount `{_show(shown_mounts[index])}`"
             if shown_mounts[index] != mount:
                 what += _FILLED_IN
         else:
             what = f"mount {index + 1} of `volumes`"
-        if not source_found:
-            what += _NOT_FOUND
+        what += note
         found.extend(
             Refusal(where, what, grant, name, "volumes", index) for grant in grants
         )
@@ -554,7 +565,7 @@ def _entry_as_written(
         return f"{kind} '{name}'", {}
     if list(shown) != list(entries):
         return f"{kind} {list(entries).index(name) + 1}", {}
-    return f"{kind} '{name}'", _mapping(shown[name])
+    return f"{kind} '{_show(str(name))}'", _mapping(shown[name])
 
 
 def _as_written(key: str, shown: Mapping[str, Any], resolved: Any) -> str:
@@ -580,13 +591,15 @@ def _build_reads_outside_task(build: Any, paths: _TaskPaths) -> bool:
 
 def _mount_grants(
     mount: Any, paths: _TaskPaths, own_volumes: frozenset[str]
-) -> tuple[list[str], bool]:
+) -> tuple[list[str], str]:
     """The grants one ``volumes`` entry needs, short or long form.
 
     Returns:
-        The grants, and whether the source was found. That is false only for
-        a path inside the task that the check does not find there.
+        The grants, and what the refusal adds about the source: nothing,
+        that it is a path inside the task that was not found there, or that
+        it is not known until Compose fills it in.
     """
+    unknown = ["docker-socket", "host-binds"]
     if isinstance(mount, Mapping):
         mount_type = str(mount.get("type", "volume"))
         source = mount.get("source")
@@ -596,47 +609,55 @@ def _mount_grants(
             str(bind.get("propagation") or "rprivate") not in _PRIVATE_PROPAGATION
             or str(bind.get("recursive") or "enabled") not in _READ_ONLY_RECURSIVE
         )
+        if "$" in mount_type:
+            return unknown, ""  # Compose may make a bind of it
         if mount_type in _SELF_CONTAINED_MOUNT_TYPES:
-            return [], True
+            return [], ""
         if mount_type != "bind" or not isinstance(source, str):
-            return ["host-binds"], True
+            return ["host-binds"], ""
     elif isinstance(mount, str):
         fields = _short_form_fields(mount)
         if len(fields) < 2:
             # A container path alone is an anonymous volume. With a ``$``
-            # left in it, what Compose makes of it is not known here.
-            return (["host-binds"] if "$" in mount else []), True
+            # left in it, Compose may make any mount of it.
+            return (unknown, _NOT_KNOWN) if "$" in mount else ([], "")
         source = fields[0]
         options = fields[2].split(",") if len(fields) > 2 else []
-        # Compose takes the last of ``ro`` and ``rw``. An option that still
-        # holds a ``$`` may turn out to be either.
+        # Compose takes the last of ``ro`` and ``rw``. It fills in a ``$``
+        # before it splits the mount, so one left in the target or the
+        # options may change either.
         access = [option for option in options if option in ("ro", "rw")]
-        known = not any("$" in option for option in options)
+        known = not any("$" in field for field in fields[1:])
         read_only = known and access[-1:] == ["ro"]
         writable_submounts = bool(_SHORT_PROPAGATION.intersection(options))
         if not _is_short_form_path(source):
-            return [], True  # a named volume
+            return [], ""  # a named volume
         if _is_windows_path(source):
             # Compose joins a drive path without a slash to its project
             # directory, which is not the task's.
-            return ["docker-socket", "host-binds"], True
+            return unknown, ""
     else:
-        return ["host-binds"], True
+        return ["host-binds"], ""
 
     first = source.split("/", 1)[0]
     if source in own_volumes or first in own_volumes:
-        return [], True
-    if _is_docker_socket(source, paths):
-        return ["docker-socket"], True
-    if _holds_docker_socket(source, paths):
+        return [], ""
+    if "$" in source:
+        return unknown, _NOT_KNOWN
+    judged = _home_path(source) if source.startswith("~") else source
+    if judged is None:
+        return unknown, ""
+    if _is_docker_socket(judged, paths):
+        return ["docker-socket"], ""
+    if _holds_docker_socket(judged, paths):
         # The directory is a host path in its own right.
-        return ["docker-socket", "host-binds"], True
+        return ["docker-socket", "host-binds"], ""
     if not paths.inside(source):
-        return ["host-binds"], True
+        return ["host-binds"], ""
     if not paths.exists(source):
-        return ["host-binds"], False
+        return ["host-binds"], _NOT_FOUND
     own_file = read_only and not writable_submounts
-    return ([] if own_file else ["host-binds"]), True
+    return ([] if own_file else ["host-binds"]), ""
 
 
 def _reserves_other_devices(deploy: Any) -> bool:
@@ -730,9 +751,19 @@ def _is_url_context(context: str) -> bool:
     return "://" in context or context.startswith("git@")
 
 
+def _home_path(source: str) -> str | None:
+    """A source that starts with ``~`` as Compose reads it.
+
+    Compose puts the home directory in place of the ``~`` and reads the rest
+    as a path under it, so ``~/../../var/run`` is ``/var/run`` and ``~name``
+    is ``name`` in the home directory. ``None`` when ``HOME`` is not set:
+    Compose then leaves the ``~`` in place.
+    """
+    home = os.environ.get("HOME")
+    return os.path.normpath(f"{home}/{source[1:]}") if home else None
+
+
 def _is_docker_socket(source: str, paths: _TaskPaths) -> bool:
-    if "$" in source or source.startswith("~"):
-        return source.rstrip("/").endswith("docker.sock")
     return (paths.resolve(source) or paths.clean(source)).name == "docker.sock"
 
 
@@ -742,8 +773,6 @@ def _holds_docker_socket(source: str, paths: _TaskPaths) -> bool:
     Both are compared as written and with symlinks followed, since ``/var``
     is itself a link on some systems.
     """
-    if "$" in source or source.startswith("~"):
-        return False
     cleaned = paths.clean(source)
     directories = {cleaned, paths.resolve(source) or cleaned}
     sockets = {Path(s) for s in _DOCKER_SOCKETS} | {
@@ -804,7 +833,12 @@ def _listed(value: Any) -> list[Any]:
 
 
 def _show(value: Any) -> str:
-    """A value as YAML would write it on one line, cut to a readable length."""
+    """A value as YAML would write it on one line, cut to a readable length.
+
+    A character that does not print (a line break, a control or formatting
+    character) is written as its escape, so text from a task's file stays
+    inside the line that quotes it.
+    """
     if isinstance(value, str):
         text = value
     else:
@@ -812,4 +846,8 @@ def _show(value: Any) -> str:
             text = json.dumps(value, default=str)
         except TypeError:  # a mapping key JSON cannot write, such as a date
             text = str(value)
+    text = "".join(
+        char if char.isprintable() else char.encode("unicode_escape").decode()
+        for char in text
+    )
     return text if len(text) <= 120 else text[:117] + "..."

@@ -74,7 +74,7 @@ The error for a refused task names the service and the key, and gives the whole 
 | Grant | What it allows |
 |-------|----------------|
 | `privileged` | `privileged: true` |
-| `docker-socket` | A mount of the Docker socket at `/var/run/docker.sock` or `/run/docker.sock`. A mount of a directory that holds one of the two (`/var/run`, `/`) needs this grant and `host-binds` |
+| `docker-socket` | A mount of the Docker socket at `/var/run/docker.sock` or `/run/docker.sock`. A mount of a directory that holds one of the two (`/var/run`, `/`) needs this grant and `host-binds`. So does a mount whose source still holds a `$` after substitution, which may turn out to be either |
 | `devices` | `devices`, and a device reservation under `deploy` other than a GPU request (`driver: nvidia` or no driver, with GPU capabilities) |
 | `capabilities` | `cap_add` of a capability Docker does not give a container by default (`NET_ADMIN`, `SYS_PTRACE`, `ALL`, ...) |
 | `security-opt` | A `security_opt` other than `no-new-privileges` |
@@ -89,7 +89,7 @@ How the check reads the file:
 
 - **Nothing else needs a grant.** Named volumes, `tmpfs` mounts, read-only mounts of files inside `environment/`, `cap_add` of a capability Docker gives by default, `network_mode: service:<name>` for a service of the same file, a GPU request under `deploy`, and `extra_hosts` load as before.
 - **Values are judged after substitution.** The converter fills in `${VAR}` and `${VAR:-default}` first, so `network_mode: ${NETWORK_MODE:-bridge}` is `bridge` unless the host sets `NETWORK_MODE`, and is refused when the host sets it to `host`. A value that still holds a `$` afterwards is not known, and never passes as the harmless one. Such a value needs no grant where it is never handed on: in a task with `network_mode = "no-network"`, the converter replaces a `network_mode` it could not fill in with `none`, on a service without `networks` (see [Network isolation](#network-isolation)). A refusal quotes the file as written.
-- **Booleans and paths are read as they will be used.** `privileged: "yes"` is privileged, as Inspect's compose model reads it. A mount source or build context is made absolute and cleaned of `..` first and followed through symlinks second, and the file it then names has to be inside `environment/` for it to count as the task's own. The converter hands on that cleaned path, for absolute paths too. In a short-form mount the last of `ro` and `rw` decides, and `external: "false"` is not external, as Compose reads both. A short-form source that Compose reads as a Windows path (a drive letter, as in `c:data`, or two leading backslashes) is not a path the check can follow, and needs `docker-socket` and `host-binds` both. Compose reads a one-letter volume name followed by a path and options (`v:/data:ro`) the same way.
+- **Booleans and paths are read as they will be used.** `privileged: "yes"` is privileged, as Inspect's compose model reads it. A mount source or build context is made absolute and cleaned of `..` first and followed through symlinks second, and the file it then names has to be inside `environment/` for it to count as the task's own. The converter hands on that cleaned path, for absolute paths too. In a short-form mount the last of `ro` and `rw` decides, and `external: "false"` is not external, as Compose reads both. A short-form source that Compose reads as a Windows path (a drive letter, as in `c:data`, or two leading backslashes) is not a path the check can follow, and needs `docker-socket` and `host-binds` both. Compose reads a one-letter volume name followed by a path and options (`v:/data:ro`) the same way. A source that starts with `~` is read as Compose reads it, the home directory followed by the rest, and is never one of the task's own files. A short-form mount with a `$` left in its target or options is not taken as read-only.
 - **Some keys have no grant.** Inspect's compose model does not accept `secrets`, `configs`, `include`, `extends`, `pid`, `ipc`, `uts`, `userns_mode`, `cgroup_parent`, `device_cgroup_rules`, `volumes_from`, `volume_driver`, or `secrets`, `ssh`, `additional_contexts` and `network` under `build`. A task that uses one does not load, and the error says so.
 - **A top-level `x-inspect_` key is not read from a task.** Such a key (`x-inspect_docker_sandbox`, for one) holds settings of an Inspect sandbox, which are for the person running the eval to make. A task's compose file that sets one does not load.
 - **A grant lifts this check only.** Inspect's Docker provider has its own rules for host mounts, and they apply to a granted task as to any other.
@@ -105,9 +105,9 @@ Registry datasets with tasks that need a grant, from up to 20 tasks sampled from
 | `handshake-ai/atlas-finance` | `capabilities` |
 | `orca-bench/orca-bench`, `orca-bench/orca-bench-verified` | `privileged,docker-socket,host-binds` |
 | `xlang-ai/osworld-verified` | `devices,capabilities,external-resources` |
-| `yanagiorigami/frontier-cs` | `privileged,host-binds` |
+| `yanagiorigami/frontier-cs`, with `FRONTIER_CS_ALGORITHMIC_PATH` set | `privileged,host-binds` |
 
-With these values the sampled tasks load. Inspect's Docker provider still stops the sampled tasks of `orca-bench/orca-bench`, `orca-bench/orca-bench-verified`, `xlang-ai/osworld-verified` and `yanagiorigami/frontier-cs` before start, under its rules for host mounts.
+With these values the sampled tasks load. The tasks of `yanagiorigami/frontier-cs` mount a folder under `FRONTIER_CS_ALGORITHMIC_PATH`; while that variable is not set the source of the mount is not known, and the error asks for `docker-socket` as well. Inspect's Docker provider still stops the sampled tasks of `orca-bench/orca-bench`, `orca-bench/orca-bench-verified`, `xlang-ai/osworld-verified` and `yanagiorigami/frontier-cs` before start, under its rules for host mounts.
 
 ## Network isolation
 

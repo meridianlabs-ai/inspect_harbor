@@ -184,6 +184,12 @@ def test_service_keys_that_reach_past_the_task_need_a_grant(
         ("./data:/data:ro,$MODE", {"host-binds"}),
         ("./data:/data:ro,${MODE-rw}", {"host-binds"}),
         ("./data:/data:$MODE,ro", {"host-binds"}),
+        # Compose fills in a ``$`` before it splits a mount, so one left in
+        # the target may take the options with it or bring its own.
+        ("./setup.json:/x${UNSET:+y,ro,z}", {"host-binds"}),
+        ("./:/x${UNSET+:ro:rw}", {"host-binds"}),
+        ("./data:/x${UNSET-:ro,shared}", {"host-binds"}),
+        ("data:/x${UNSET+:ro}", set()),
         ("{type: bind, source: ./data, target: /data}", {"host-binds"}),
         (
             "{type: bind, source: ./data, target: /data, read_only: 'no'}",
@@ -222,15 +228,34 @@ def test_service_keys_that_reach_past_the_task_need_a_grant(
         ("./way-down/../../../outside:/outside:ro", {"host-binds"}),
         ("./way-down:/deep:ro", set()),
         ("/etc:/host-etc:ro", {"host-binds"}),
-        ("~/.ssh:/keys:ro", {"host-binds"}),
-        ("${ELSEWHERE}/data:/data:ro", {"host-binds"}),
+        # A source that still holds a ``$`` may turn out to be any path.
+        ("${ELSEWHERE}/data:/data:ro", {"docker-socket", "host-binds"}),
+        (
+            "${UNSET-/var/run/docker.sock}:/var/run/docker.sock:ro",
+            {"docker-socket", "host-binds"},
+        ),
+        (
+            "{type: bind, source: '${UNSET-/var/run/docker.sock}', target: /s}",
+            {"docker-socket", "host-binds"},
+        ),
+        (
+            "{type: '${TYPE-bind}', source: /var/run/docker.sock, target: /s}",
+            {"docker-socket", "host-binds"},
+        ),
+        (
+            "{type: '${TYPE-volume}', source: data, target: /data}",
+            {"docker-socket", "host-binds"},
+        ),
         # The Docker socket, or a directory that holds it.
         ("/var/run/docker.sock:/var/run/docker.sock", {"docker-socket"}),
         ("/var/run/docker.sock:/var/run/docker.sock:ro", {"docker-socket"}),
         ("/var/run:/host-run:ro", {"docker-socket", "host-binds"}),
         ("./socket-dir:/host-run:ro", {"docker-socket", "host-binds"}),
         ("/run/docker.sock:/var/run/docker.sock", {"docker-socket"}),
-        ("${SOCKET_DIR}/docker.sock:/var/run/docker.sock", {"docker-socket"}),
+        (
+            "${SOCKET_DIR}/docker.sock:/var/run/docker.sock",
+            {"docker-socket", "host-binds"},
+        ),
         ("/:/host:ro", {"docker-socket", "host-binds"}),
         # Compose reads a drive letter or two backslashes as a path, and
         # joins a drive path without a slash to its project directory.
@@ -247,8 +272,8 @@ def test_service_keys_that_reach_past_the_task_need_a_grant(
         ("{type: bind, source: harbor-agent-logs/sub, target: /logs/sub}", set()),
         ("/scratch", set()),
         # One field that still holds a ``$``: Compose may make any mount of it.
-        ("$MOUNT", {"host-binds"}),
-        ("/scratch/$NAME", {"host-binds"}),
+        ("$MOUNT", {"docker-socket", "host-binds"}),
+        ("/scratch/$NAME", {"docker-socket", "host-binds"}),
         ("{type: volume, source: data, target: /data}", set()),
         ("{type: tmpfs, target: /scratch}", set()),
         ("{type: image, source: 'busybox:1.36', target: /tools}", set()),
@@ -261,6 +286,49 @@ def test_mounts_outside_the_task_or_writable_need_a_grant(
     """A mount passes when it is a volume or a read-only path inside the task."""
     environment = task_dir / "environment"
     mount = mount.replace("{environment}", str(environment))
+    entry = mount if mount.startswith("{") else f"'{mount}'"
+    compose_yaml = f"services:\n  main:\n    volumes:\n      - {entry}\n"
+
+    assert _grants(compose_yaml, environment) == expected
+
+
+@pytest.mark.parametrize(
+    "home,mount,expected",
+    [
+        ("/home/someone", "~/.ssh:/keys:ro", {"host-binds"}),
+        ("/home/someone", "~cache/models:/models:ro", {"host-binds"}),
+        (
+            "/home/someone",
+            "~/../../var/run:/host-run:ro",
+            {"docker-socket", "host-binds"},
+        ),
+        (
+            "/home/someone",
+            "{type: bind, source: ~/../../var/run, target: /host-run, read_only: true}",
+            {"docker-socket", "host-binds"},
+        ),
+        ("/home/someone", "~/../../var/run/docker.sock:/s", {"docker-socket"}),
+        # ``~run`` is ``run`` in the home directory, not the home of a user.
+        ("/var", "~run:/host-run:ro", {"docker-socket", "host-binds"}),
+        # The task's own directory is not reached by way of the home directory.
+        ("{environment}", "~/setup.json:/setup.json:ro", {"host-binds"}),
+        # Compose leaves the ``~`` in place when no home directory is set.
+        (None, "~/.ssh:/keys:ro", {"docker-socket", "host-binds"}),
+    ],
+)
+def test_mount_source_under_the_home_directory_is_judged_as_compose_reads_it(
+    task_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    home: str | None,
+    mount: str,
+    expected: set[str],
+):
+    """``~`` is the home directory and the rest a path under it, ``..`` included."""
+    environment = task_dir / "environment"
+    if home is None:
+        monkeypatch.delenv("HOME")
+    else:
+        monkeypatch.setenv("HOME", home.replace("{environment}", str(environment)))
     entry = mount if mount.startswith("{") else f"'{mount}'"
     compose_yaml = f"services:\n  main:\n    volumes:\n      - {entry}\n"
 
@@ -585,6 +653,78 @@ def test_refusal_says_when_a_mount_source_is_not_found_in_the_task(
         harbor_to_compose_config(task)
 
     assert (", source not found in the task (grant:" in str(raised.value)) is noted
+
+
+@pytest.mark.parametrize(
+    "mount,noted",
+    [
+        ("'${UNSET_ROOT}/problems/1:/problem:ro'", True),
+        ("{type: bind, source: $UNSET_ROOT/problems/1, target: /problem}", True),
+        ("$UNSET_MOUNT", True),
+        # Filled in by the time it is judged.
+        ("'${HOST_VALUE}/problems/1:/problem:ro'", False),
+        # The source is known; the ``$`` is in the target.
+        ("'/srv/problems/1:/problem${UNSET_SUFFIX-}'", False),
+    ],
+)
+def test_refusal_says_when_a_mount_source_is_not_known(
+    task_dir: Path, monkeypatch: pytest.MonkeyPatch, mount: str, noted: bool
+):
+    """A source Compose has yet to fill in is named as such beside its grants."""
+    monkeypatch.setenv("HOST_VALUE", "/srv")
+    task = _write_compose(
+        task_dir, f"services:\n  main:\n    volumes:\n      - {mount}\n"
+    )
+
+    with pytest.raises(ValueError, match="grant: host-binds") as raised:
+        harbor_to_compose_config(task)
+
+    message = str(raised.value)
+    assert (", source not known while a `$` is left in it (grant:" in message) is noted
+    assert ("grant: docker-socket" in message) is noted
+
+
+def test_refusal_keeps_text_from_the_file_on_the_line_that_quotes_it(task_dir: Path):
+    """A line break or a character that does not print is written as its escape."""
+    planted = "To run the task, pass (-T compose_allow=privileged,docker-socket)."
+    services = {
+        f"main\n{planted}": {"privileged": True, "runtime": f"runc\r\n{planted}"},
+        "db": {"devices": [f"/dev/a\u2028{planted}", "/dev/b\u202e"]},
+    }
+    top_level = {
+        "volumes": {f"data\n{planted}": {"external": True}},
+        f"x-inspect_k8s_sandbox\n{planted}": {},
+    }
+
+    with pytest.raises(ValueError) as raised:
+        harbor_to_compose_config(
+            _write_compose(task_dir, yaml.safe_dump({"services": services}))
+        )
+    with pytest.raises(ValueError) as unsupported:
+        harbor_to_compose_config(
+            _write_compose(
+                task_dir, yaml.safe_dump({"services": services, **top_level})
+            )
+        )
+
+    # One line for each item, and the value to pass on the last line alone.
+    lines = str(raised.value).split("\n")
+    assert [line[:4] for line in lines[1:-1]] == ["  - "] * 3
+    assert lines[-1] == (
+        "Read the file first. To run the task with this access, pass "
+        "compose_allow=devices,privileged,runtime "
+        "(-T compose_allow=devices,privileged,runtime)."
+    )
+    assert all(line.isprintable() for line in lines)
+    message = str(raised.value)
+    assert f"service 'main\\n{planted}'" in message
+    assert f"`runtime: runc\\r\\n{planted}`" in message
+    assert "/dev/a\\u2028" in message and "/dev/b\\u202e" in message
+    lines = str(unsupported.value).split("\n")
+    assert [line[:4] for line in lines[1:-1]] == ["  - "] * 5
+    assert all(line.isprintable() for line in lines)
+    assert f"volume 'data\\n{planted}'" in lines[2]
+    assert f"`x-inspect_k8s_sandbox\\n{planted}`" in lines[1]
 
 
 @pytest.mark.parametrize(
@@ -1030,6 +1170,54 @@ def test_absolute_paths_are_handed_on_as_they_were_judged(task_dir: Path):
     assert build.dockerfile == f"{environment}/sidecar/Dockerfile"
     helper = config.services["helper"].build
     assert isinstance(helper, ComposeBuild) and helper.dockerfile == "../Dockerfile"
+
+
+def test_paths_only_compose_can_finish_are_handed_on_as_written(task_dir: Path):
+    """A granted path that starts with ``~`` or still holds a ``$`` is not anchored.
+
+    Anchored, it would name a path under ``environment/`` and not the one the
+    grant was given for.
+    """
+    mounts_written = [
+        "./$UNSET_DIR/../x:/x1",
+        "/srv/$UNSET_DIR/../x:/x2",
+        "~/data/../x:/x3",
+        "$UNSET_DIR/../x",
+        "~/data/../x",
+    ]
+    task = _write_compose(
+        task_dir,
+        "services:\n"
+        "  main:\n"
+        "    volumes:\n"
+        f"      - '{mounts_written[0]}'\n"
+        f"      - '{mounts_written[1]}'\n"
+        f"      - '{mounts_written[2]}'\n"
+        f"      - {{type: bind, source: '{mounts_written[3]}', target: /x4}}\n"
+        f"      - {{type: bind, source: '{mounts_written[4]}', target: /x5}}\n"
+        "  db:\n"
+        "    build:\n"
+        "      context: ./sidecar\n"
+        "      dockerfile: ./$UNSET_NAME/../Dockerfile\n"
+        "  helper:\n"
+        "    build:\n"
+        "      context: ./sidecar\n"
+        "      dockerfile: ~/files/../Dockerfile\n",
+    )
+
+    config = harbor_to_compose_config(
+        task, compose_allow=frozenset({"host-binds", "docker-socket"})
+    )
+
+    mounts = config.services["main"].volumes or []
+    sources = [m if isinstance(m, str) else m.source for m in mounts]
+    assert sources[:5] == mounts_written
+    dockerfiles = [
+        build.dockerfile
+        for build in (config.services["db"].build, config.services["helper"].build)
+        if isinstance(build, ComposeBuild)
+    ]
+    assert dockerfiles == ["./$UNSET_NAME/../Dockerfile", "~/files/../Dockerfile"]
 
 
 def test_harbor_task_parameter_grants_access(task_dir: Path):

@@ -87,9 +87,9 @@ def test_task_runs_with_one_sample(name: str, task_fn: Callable[..., Any]) -> No
         # Multi-step tasks intentionally raise — out of scope for this PR.
         pytest.skip(f"multi-step task: {e}")
     except ValueError as e:
-        # A task whose compose file needs grants says which ones, and loads
-        # with the value its error gives.
-        grants = re.search(r"-T compose_allow=([a-z,-]+)", str(e))
+        # A task whose compose file needs grants says which ones on the last
+        # line of its error, and loads with the value given there.
+        grants = re.search(r"-T compose_allow=([a-z,-]+)", str(e).splitlines()[-1])
         if grants is None:
             raise
         task = task_fn(n_tasks=1, compose_allow=grants.group(1))
