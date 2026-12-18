@@ -128,6 +128,7 @@ def test_dataset_name_to_function_name(slug: str, expected: str) -> None:
         ("class", False),
         ("task", False),
         ("oracle", False),
+        ("default_agent", False),
         ("list", False),
         ("ok\n", False),
         (123, False),
@@ -137,6 +138,25 @@ def test_function_name_error(name: object, valid: bool) -> None:
     """Only lowercase ASCII names that shadow nothing are accepted."""
     error = function_name_error(name)
     assert (error is None) == valid, error
+
+
+def test_every_package_export_is_a_reserved_function_name() -> None:
+    """A generated task cannot take the name of anything the package exports.
+
+    The names are read from the two modules that import the generated tasks
+    with ``*``, so an export added later fails here until it is reserved.
+    """
+    package = REPO_ROOT / "src" / "inspect_harbor"
+    for module in ("__init__.py", "_registry.py"):
+        exports = {
+            alias.asname or alias.name
+            for node in ast.parse((package / module).read_text()).body
+            if isinstance(node, ast.ImportFrom)
+            for alias in node.names
+            if alias.name != "*"
+        }
+        assert exports, module
+        assert exports <= generate_tasks.RESERVED_FUNCTION_NAMES, module
 
 
 def test_auto_function_names_match_committed_registry() -> None:
