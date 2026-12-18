@@ -20,6 +20,7 @@ import re
 import tomllib
 import unicodedata
 from enum import Enum
+from pathlib import PurePosixPath
 from typing import Any
 
 from pydantic import (
@@ -38,6 +39,9 @@ SUPPORTED_SCHEMA_VERSION = "1.4"
 ORG_NAME_PATTERN = r"^[a-zA-Z0-9][a-zA-Z0-9._-]*/[a-zA-Z0-9][a-zA-Z0-9._-]*$"
 # Compose service that runs the agent; collect hooks target it by default.
 MAIN_SERVICE_NAME = "main"
+# Harbor keeps its record of collected artifacts under this name, so an
+# artifact may not use it as a destination.
+ARTIFACT_MANIFEST_FILENAME = "manifest.json"
 _COMPOSE_SERVICE_NAME_PATTERN = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]*$")
 _LEGACY_ENVIRONMENT_KEYS = {"memory", "storage"}
 
@@ -195,16 +199,9 @@ class VerifierCollectConfig(BaseModel):
     @field_validator("service")
     @classmethod
     def _validate_service(cls, value: str) -> str:
-        value = value.strip()
-        if not value:
+        if not value.strip():
             raise ValueError("Collect hook service must not be empty.")
-        if not _COMPOSE_SERVICE_NAME_PATTERN.match(value):
-            raise ValueError(
-                f"Invalid Docker Compose service name: {value!r}. Service names "
-                "must start with an alphanumeric character and contain only "
-                "alphanumeric characters, hyphens, underscores, and dots."
-            )
-        return value
+        return _validate_compose_service_name(value)
 
 
 class VerifierConfig(BaseModel):
@@ -280,6 +277,81 @@ class SolutionConfig(BaseModel):
     env: dict[str, str] = Field(default_factory=dict)
 
 
+class ArtifactConfig(BaseModel):
+    """One ``artifacts`` entry: a container path collected after the agent phase.
+
+    ``task.toml`` may give an entry as a bare path string; ``TaskConfig``
+    turns that into ``ArtifactConfig(source=...)``. The path rules are
+    Harbor's: no ``..`` component in ``source`` or ``destination``; a
+    ``destination`` that is relative, uses forward slashes and is not
+    ``manifest.json`` (the collection manifest's name, compared as written
+    apart from trailing slashes); and an absolute ``source`` for an entry
+    collected from a service other than main.
+    """
+
+    model_config = ConfigDict(extra="allow")
+
+    source: str
+    destination: str | None = None
+    exclude: list[str] = Field(default_factory=list)
+    service: str | None = None
+
+    @field_validator("service")
+    @classmethod
+    def _validate_service(cls, value: str | None) -> str | None:
+        return None if value is None else _validate_compose_service_name(value)
+
+    @field_validator("source")
+    @classmethod
+    def _validate_source(cls, value: str) -> str:
+        if ".." in PurePosixPath(value).parts:
+            raise ValueError(
+                f"Artifact source must not contain '..' components, got: {value!r}"
+            )
+        return value
+
+    @field_validator("destination")
+    @classmethod
+    def _validate_destination(cls, value: str | None) -> str | None:
+        if not value:
+            return None
+        if "\\" in value:
+            raise ValueError(
+                "Artifact destination must use forward slashes as path "
+                f"separators, got: {value!r}"
+            )
+        path = PurePosixPath(value)
+        if path.is_absolute():
+            raise ValueError(
+                f"Artifact destination must be a relative path, got: {value!r}"
+            )
+        if not path.parts:
+            raise ValueError(
+                f"Artifact destination must name a file or directory, got: {value!r}"
+            )
+        if ".." in path.parts:
+            raise ValueError(
+                f"Artifact destination must not contain '..' components, got: {value!r}"
+            )
+        if value.rstrip("/") == ARTIFACT_MANIFEST_FILENAME:
+            raise ValueError(
+                f"Artifact destination {ARTIFACT_MANIFEST_FILENAME!r} is reserved "
+                "for the collection manifest."
+            )
+        return value
+
+    @model_validator(mode="after")
+    def _validate_sidecar_source(self) -> "ArtifactConfig":
+        if self.service not in (None, MAIN_SERVICE_NAME) and not (
+            self.source.startswith("/") or re.match(r"^[A-Za-z]:[/\\]", self.source)
+        ):
+            raise ValueError(
+                f"Artifact source {self.source!r} collected from service "
+                f"{self.service!r} must be an absolute path."
+            )
+        return self
+
+
 class StepConfig(BaseModel):
     """One ``[[steps]]`` entry of a multi-step task.
 
@@ -307,7 +379,15 @@ class TaskConfig(BaseModel):
     source: str | None = None
     multi_step_reward_strategy: str | None = None
     steps: list[StepConfig] | None = None
-    artifacts: list[Any] = Field(default_factory=list)
+    artifacts: list[ArtifactConfig] = Field(default_factory=list)
+
+    @field_validator("artifacts", mode="before")
+    @classmethod
+    def _normalise_artifacts(cls, value: Any) -> Any:
+        if not isinstance(value, list):
+            return value
+        entries: list[Any] = value
+        return [{"source": e} if isinstance(e, str) else e for e in entries]
 
     @model_validator(mode="before")
     @classmethod
@@ -390,6 +470,17 @@ def _warn_unknown_keys(
             section,
             unknown,
         )
+
+
+def _validate_compose_service_name(value: str) -> str:
+    value = value.strip()
+    if not _COMPOSE_SERVICE_NAME_PATTERN.match(value):
+        raise ValueError(
+            f"Invalid Docker Compose service name: {value!r}. Service names "
+            "must start with an alphanumeric character and contain only "
+            "alphanumeric characters, hyphens, underscores, and dots."
+        )
+    return value
 
 
 def _validate_allowed_hosts(
