@@ -855,3 +855,15 @@
 - backdrivelabs/robolab
 - backdrivelabs/robotwin
 - vernobench/tool-misuse
+# Listed until 2026-12-18, when its `latest` moved to revision 2: 20 tasks
+# (10 named terminal-bench/*, 10 named terminal-bench-science/*) in place of
+# the 62 of revision 1, sharing no task version with it. Every task of
+# revision 2 sets environment_mode = "separate" for its verifier, which
+# needs #187 (maintainer decision, 2026-12-18). Revisit once #187 lands,
+# with the values it had: [Coding, Assistants], function_name
+# frontier_harness_eval, title FrontierHarness Eval, repo
+# https://github.com/frontier-harness-eval/eval, and a new desc for the
+# 20-task set. Revision 1 still loads through the generic harbor task with
+# package_ref="1". frontier-harness-eval-lite is unchanged and stays listed.
+# Exact slug.
+- frontier-harness-eval/frontier-harness-eval

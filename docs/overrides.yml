@@ -577,7 +577,7 @@ frontier-harness-eval/frontier-harness-eval-lite:
   function_name: frontier_harness_eval_lite
   title: FrontierHarness Eval (lite)
   repo: https://github.com/frontier-harness-eval/eval
-  desc: 'A 25-task subset of FrontierHarness Eval: Terminal-Bench software-engineering and system tasks (gRPC servers, package builds, data recovery, security fixes) used to compare coding-agent harnesses.'
+  desc: '25 tasks from the first revision of FrontierHarness Eval: Terminal-Bench software-engineering and system tasks (gRPC servers, package builds, data recovery, security fixes) used to compare coding-agent harnesses.'
 
 futurehouse/bixbench:
   categories:
@@ -1322,6 +1322,14 @@ snowflake-labs/data-eng-bench:
   categories:
   - Coding
   repo: https://github.com/Snowflake-Labs/data-eng-bench
+
+sregym/sregym-2.0:
+  categories:
+  - Coding
+  function_name: sregym_2_0
+  title: SREGym 2.0
+  repo: https://github.com/SREGym/SREGym
+  arxiv: https://arxiv.org/abs/2605.07161
 
 stanford/medagentbench:
   categories:
