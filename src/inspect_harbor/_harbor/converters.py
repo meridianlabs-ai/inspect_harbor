@@ -141,6 +141,7 @@ def harbor_to_compose_config(
             enforce_compose_policy(harbor_task.name, refusals, compose_allow)
         compose_config = ComposeConfig(**compose_dict)
     else:
+        compose_dict = None
         written: dict[str, Any] = {}
         refusals: list[Refusal] = []
         # Dockerfile-only (or prebuilt-image) task: Harbor's base overlay is
@@ -165,21 +166,40 @@ def harbor_to_compose_config(
         # an ordinary sidecar and stays as written.
         _complete_main_service(default_service, harbor_task)
     _anchor_build_contexts(compose_config, Path(env_dir))
-    if compose_yaml_path.exists():
+    if compose_dict:
         # A service with a build and a name of its own stores the build under
         # that name. ``main`` may have gained its build just above.
+        # With the grant every name is allowed, so the task's own name is
+        # not worked out here.
         for svc_name, svc in compose_config.services.items():
-            if svc.build is not None and svc.image:
-                as_written = (written.get("services") or {}).get(svc_name)
+            if (
+                svc.build is not None
+                and svc.image
+                and "image-tags" not in compose_allow
+            ):
                 refusal = image_tag_refusal(
-                    svc_name,
-                    svc.image,
-                    main_image(),
-                    as_written.get("image") if isinstance(as_written, dict) else None,
+                    svc_name, svc.image, _own_image(main_image), compose_dict, written
                 )
                 if refusal:
                     refusals.append(refusal)
-        enforce_compose_policy(harbor_task.name, refusals, compose_allow)
+    # Two steps replace what the task wrote: a GPU count replaces the
+    # ``deploy`` of the agent's service, and a log volume shared with ``main``
+    # replaces a mount ``main`` had at the same path. The policy is enforced
+    # after these two, so that it judges what is handed on, and before the
+    # steps below: a task that is refused stops here.
+    judged = {
+        name: (svc.deploy, list(svc.volumes or []))
+        for name, svc in compose_config.services.items()
+    }
+    if gpu_deploy:
+        default_service.deploy = gpu_deploy
+    dropped = _resolve_log_volumes(
+        compose_config,
+        main=default_service if default_name == MAIN_SERVICE_NAME else None,
+    )
+    enforce_compose_policy(
+        harbor_task.name, _handed_on(refusals, judged, compose_config), compose_allow
+    )
     if default_name != "default":
         # Inspect's Docker provider only recognises a service named
         # ``default`` or one flagged ``x-default``; Harbor's is ``main``.
@@ -196,8 +216,6 @@ def harbor_to_compose_config(
         default_service.cpus = cpus
     if memory_mb is not None:
         default_service.mem_limit = f"{memory_mb}m"
-    if gpu_deploy:
-        default_service.deploy = gpu_deploy
     if env_config.healthcheck is not None:
         if default_service.healthcheck is None:
             default_service.healthcheck = _harbor_healthcheck_to_compose(
@@ -242,11 +260,16 @@ def harbor_to_compose_config(
                 else sanitize_docker_image_name(f"{main_image()}__{svc_name}")
             )
 
-    _resolve_log_volumes(
-        compose_config,
-        harbor_task.name,
-        main=default_service if default_name == MAIN_SERVICE_NAME else None,
-    )
+    for service_name, source, volume in dropped:
+        logger.warning(
+            "%r: dropping mount %r on service %r; it mounts a subpath of a "
+            "Harbor host log directory, which inspect_harbor maps to the "
+            "named volume %r. Subpath mounts are not translated.",
+            harbor_task.name,
+            source,
+            service_name,
+            volume,
+        )
     # After the log mounts are volumes: what is left with a relative source
     # is a path in the task.
     _anchor_bind_sources(compose_config, Path(env_dir))
@@ -332,6 +355,58 @@ def _image_name(harbor_task: HarborTask, service: str | None = None) -> str:
     )
     suffix = f"__{service}" if service else ""
     return sanitize_docker_image_name(f"hb__{digest}{suffix}")
+
+
+def _own_image(main_image: Callable[[], str]) -> str | None:
+    """The task's own image name, or ``None`` when it cannot be derived.
+
+    The name hashes every file in the environment directory. A file that
+    cannot be read stops that, and a compose file that got this far did not
+    use ``${MAIN_IMAGE_NAME}``, so none of its names is the task's own.
+    """
+    try:
+        return main_image()
+    except OSError:
+        return None
+
+
+def _handed_on(
+    refusals: list[Refusal],
+    judged: dict[str, tuple[ComposeDeploy | None, list[str | ComposeVolumeMount]]],
+    config: ComposeConfig,
+) -> list[Refusal]:
+    """The refusals whose value the converted config still holds.
+
+    The policy reads the file as the task wrote it, and two converter steps
+    replace part of that: a GPU count from ``task.toml`` or the runner
+    replaces the ``deploy`` of the agent's service, and a log volume shared
+    with ``main`` replaces a mount ``main`` had at the same path. A value
+    that was replaced is not handed to the sandbox and needs no grant.
+
+    Args:
+        refusals: What the policy found.
+        judged: Each service's ``deploy`` and mounts as the policy saw them.
+        config: The config after those two steps.
+
+    Returns:
+        The refusals that still stand.
+    """
+    kept: list[Refusal] = []
+    for refusal in refusals:
+        before = judged.get(refusal.service or "")
+        service = config.services.get(refusal.service or "")
+        if before is not None and service is not None:
+            deploy, mounts = before
+            if refusal.key == "deploy" and service.deploy is not deploy:
+                continue
+            if (
+                refusal.key == "volumes"
+                and refusal.index is not None
+                and mounts[refusal.index] not in (service.volumes or [])
+            ):
+                continue
+        kept.append(refusal)
+    return kept
 
 
 def _resolve_task_env(harbor_task: HarborTask) -> dict[str, str]:
@@ -518,8 +593,8 @@ def _environment_dict(
 
 
 def _resolve_log_volumes(
-    config: ComposeConfig, task_name: str, main: ComposeService | None = None
-) -> None:
+    config: ComposeConfig, main: ComposeService | None = None
+) -> list[tuple[str, str, str]]:
     """Turn the expanded ``HOST_*`` mounts into declared named volumes.
 
     After ``_expand_compose_vars`` a ``HOST_*`` mount source is one of the
@@ -531,12 +606,17 @@ def _resolve_log_volumes(
     are the whole directory too, and are mounted under the bare volume name.
     A mount of a *subpath* of the directory
     (``${HOST_ARTIFACTS_PATH}/out``) is valid under Harbor's host binds. It is
-    not translated: it is dropped with a warning rather than left to fail at
-    ``compose up``.
+    not translated: it is dropped rather than left to fail at ``compose up``.
 
     ``main``, when it is the agent's service, also gets each log volume that
     another service mounts (see ``_share_log_volumes_with_main``).
+
+    Returns:
+        The subpath mounts that were dropped, each as the service, the mount
+        source and the volume it is a subpath of. The caller warns about
+        them once the policy has let the task through.
     """
+    dropped: list[tuple[str, str, str]] = []
     volume_names = set(_LOG_VOLUMES.values())
     referenced: set[str] = set()
     shared: set[str] = set()
@@ -551,15 +631,7 @@ def _resolve_log_volumes(
             if root not in volume_names:
                 kept.append(mount)
             elif any(part not in ("", ".") for part in subpath.split("/")):
-                logger.warning(
-                    "%r: dropping mount %r on service %r; it mounts a subpath of a "
-                    "Harbor host log directory, which inspect_harbor maps to the "
-                    "named volume %r. Subpath mounts are not translated.",
-                    task_name,
-                    source,
-                    service_name,
-                    root,
-                )
+                dropped.append((service_name, source, root))
             else:
                 referenced.add(root)
                 if service is not main:
@@ -582,6 +654,7 @@ def _resolve_log_volumes(
         config.volumes = config.volumes or {}
         for name in sorted(referenced):
             config.volumes.setdefault(name, {})
+    return dropped
 
 
 def _share_log_volumes_with_main(main: ComposeService, volumes: list[str]) -> None:

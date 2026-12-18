@@ -21,29 +21,47 @@ Design notes:
   ``networks``.
 - A mount is inside the task when its resolved source is under the task's
   ``environment/`` directory. Read-only mounts of the task's own files need
-  no grant; writable ones do, and so does anything outside the task.
+  no grant; writable ones do, and so does anything outside the task. A
+  source the check does not find there is not counted as one of the task's
+  files, and its refusal says that it was not found.
+- A short-form mount is split the way Compose splits it, which keeps a
+  single letter and the ``:`` after it together as a Windows drive. Compose
+  reads such a source, or one that starts with two backslashes, as a path. It
+  is not one the check can follow, so it needs ``docker-socket`` and
+  ``host-binds`` both.
 - ``network_mode`` may be ``bridge``, ``none``, ``default`` or
   ``service:<name>`` for a service the file declares or for ``main``, which
-  the converter adds to a file without one. Those stay inside the compose
-  project. Any other value names something on the machine: its own
-  network, a container or a network of another project.
+  the converter adds to a file without one. Any other value names the
+  machine's own network, a container or a network of another project.
 - A path is judged as the converter hands it on: made absolute against the
   environment directory, cleaned of ``..`` without looking at the disk, then
   followed through symlinks. The converter emits that same cleaned string
   for relative and absolute paths alike, so what is judged is what Docker
   opens. Following symlinks first would call ``./link/../..`` inside the
   task.
+- A build context written as a URL or a ``git@`` remote is handed on as
+  written. It is not a path the check can follow, so it is not known to stay
+  inside the task and needs ``host-binds``.
 - Booleans are read as Inspect's compose model reads them, so ``privileged:
   "yes"`` is privileged.
 - A GPU request under ``deploy`` (``driver: nvidia`` or none, capabilities of
   a GPU) needs no grant, like ``gpus`` in ``task.toml``. Any other device
   reservation is a device.
-- Keys that Inspect's compose model does not accept (``secrets``, ``configs``,
-  ``extends``, host ``pid`` and others) cannot be granted: the task would stop
-  at the model anyway. They are reported here so the error names the task,
-  the service and the key.
-- A refusal quotes the file as it was written, before substitution, so an
-  error never carries a value the host or task environment filled in.
+- The keys in the ``_UNSUPPORTED_*`` lists below are ones Inspect's compose
+  model does not accept. They cannot be granted: the task would stop at the
+  model anyway. They are reported here with the check's own error.
+- A top-level key that starts with ``x-inspect_`` holds settings of an Inspect
+  sandbox provider. Those are the runner's to make, so a task that sets one
+  does not load, and no grant changes that.
+- A refusal quotes the file as it was written, before substitution. A
+  service, volume or network is called by its name when substitution left
+  the names of its block as the file wrote them, and by its position when
+  it did not.
+- A short-form mount option that still holds a ``$``, a ``bind.recursive``
+  other than ``enabled``, ``disabled`` or ``readonly``, and an ``external``
+  that is not a boolean are not taken as the harmless one.
+- A ``deploy`` or a mount that the converter replaces is not handed on, and
+  needs no grant.
 - ``sysctls`` and ``extra_hosts`` are not checked. Docker only applies
   sysctls scoped to the container, and ``host-gateway`` names an address the
   container can already reach.
@@ -53,7 +71,7 @@ Design notes:
 import json
 import os
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -75,7 +93,10 @@ COMPOSE_GRANTS: dict[str, str] = {
         "mounts of paths outside the task, writable mounts of the task's own "
         "files, `env_file`, and build inputs outside the task"
     ),
-    "external-resources": "external networks and volumes, and published `ports`",
+    "external-resources": (
+        "external networks and volumes, ones with a fixed `name` or "
+        "`driver_opts`, a network with `ipam`, and published `ports`"
+    ),
     "image-tags": "a built image stored under a name that is not the task's own",
 }
 
@@ -119,6 +140,8 @@ _UNSUPPORTED_BUILD = ("secrets", "ssh", "additional_contexts", "network")
 # Mount types whose source is not a path on the machine.
 _SELF_CONTAINED_MOUNT_TYPES = frozenset({"volume", "tmpfs", "image"})
 _PRIVATE_PROPAGATION = frozenset({"private", "rprivate"})
+# ``bind.recursive`` values that leave submounts read-only or out.
+_READ_ONLY_RECURSIVE = frozenset({"enabled", "disabled", "readonly"})
 _SHORT_PROPAGATION = frozenset(
     {"shared", "slave", "rshared", "rslave"}
 )  # short-form options other than the private modes
@@ -128,9 +151,11 @@ _GPU_CAPABILITIES = frozenset({"gpu", "nvidia", "compute", "utility"})
 _BOOL = TypeAdapter(bool)
 # Added to a quoted value that substitution changed.
 _FILLED_IN = ", as the environment fills it in"
+# Added to a mount whose source is a path in the task that is not there.
+_NOT_FOUND = ", source not found in the task"
 _DOCKER_SOCKETS = ("/var/run/docker.sock", "/run/docker.sock")
-# Build contexts Docker fetches; anything else is read as a path.
-_REMOTE_CONTEXT_PREFIXES = ("https://", "http://", "git://", "ssh://", "git@")
+# Top-level keys that hold settings of an Inspect sandbox provider.
+_SANDBOX_SETTINGS_PREFIX = "x-inspect_"
 # Harbor's agent service, which the converter adds to a file without one.
 _MAIN_SERVICE = "main"
 
@@ -143,11 +168,18 @@ class Refusal:
         where: The service, volume or network the key belongs to.
         what: The key and value, as the file wrote them.
         grant: The grant that allows it, or ``None`` when nothing does.
+        service: The service's name after substitution, for a service key.
+            It finds the service in the converted config and is never shown.
+        key: The service key that was judged.
+        index: For ``volumes``, which mount of the list.
     """
 
     where: str
     what: str
     grant: str | None
+    service: str | None = field(default=None, repr=False, compare=False)
+    key: str | None = field(default=None, repr=False, compare=False)
+    index: int | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass(frozen=True)
@@ -176,6 +208,11 @@ class _TaskPaths:
             return Path(os.path.realpath(self.clean(path, base)))
         except (OSError, ValueError):
             return None
+
+    def exists(self, path: str) -> bool:
+        """Whether a path names something that is there now."""
+        resolved = self.resolve(path)
+        return resolved is not None and os.path.exists(resolved)
 
     def inside(self, path: str, base: Path | None = None) -> bool:
         """Whether a path resolves under the task.
@@ -245,7 +282,9 @@ def compose_refusals(
             path.
         written: The same file before substitution, which refusals quote.
             Where it does not have the shape of ``compose``, a refusal names
-            the key alone. Defaults to ``compose``.
+            the key alone, and a service, volume or network by its position
+            when the names of its block are not the ones ``compose`` has.
+            Defaults to ``compose``.
         no_network: Whether the task runs with no network. The converter then
             replaces a ``network_mode`` that still holds a ``$`` with ``none``
             on a service without ``networks``, so that value is not handed on
@@ -261,15 +300,17 @@ def compose_refusals(
     own = frozenset(own_volumes)
     shown = compose if written is None else written
 
-    if "x-inspect_docker_sandbox" in compose:
-        refusals.append(
-            Refusal(
-                "top level",
-                "`x-inspect_docker_sandbox` (settings of the Docker sandbox are "
-                "the runner's to make, not the task's)",
-                None,
+    for key in compose:
+        if str(key).startswith(_SANDBOX_SETTINGS_PREFIX):
+            named = f"`{key}`" if key in shown else "an `x-inspect_` key"
+            refusals.append(
+                Refusal(
+                    "top level",
+                    f"{named} (settings of an Inspect sandbox are the runner's "
+                    "to make, not the task's)",
+                    None,
+                )
             )
-        )
     for key in _UNSUPPORTED_TOP_LEVEL:
         if key in compose:
             refusals.append(Refusal("top level", f"`{key}`", None))
@@ -278,24 +319,30 @@ def compose_refusals(
         ("volume", _external_volume_key),
         ("network", _external_network_key),
     ):
+        resources = _mapping(compose.get(f"{kind}s"))
         shown_resources = _mapping(shown.get(f"{kind}s"))
-        for name, resource in _mapping(compose.get(f"{kind}s")).items():
+        for name, resource in resources.items():
             key = external_key(resource)
             if key:
-                what = _as_written(
-                    key, _mapping(shown_resources.get(name)), resource[key]
+                where, shown_resource = _entry_as_written(
+                    kind, name, resources, shown_resources
                 )
-                refusals.append(Refusal(f"{kind} '{name}'", what, "external-resources"))
+                what = _as_written(key, shown_resource, resource[key])
+                refusals.append(Refusal(where, what, "external-resources"))
 
     services = _mapping(compose.get("services"))
     shown_services = _mapping(shown.get("services"))
     for name, service in services.items():
         if isinstance(service, Mapping):
+            where, shown_service = _entry_as_written(
+                "service", name, services, shown_services
+            )
             refusals.extend(
                 _service_refusals(
                     str(name),
+                    where,
                     service,
-                    _mapping(shown_services.get(name)),
+                    shown_service,
                     services,
                     paths,
                     own,
@@ -306,30 +353,49 @@ def compose_refusals(
 
 
 def image_tag_refusal(
-    service_name: str, image: str, own_image: str, written: str | None = None
+    service_name: str,
+    image: str,
+    own_image: str | None,
+    compose: Mapping[str, Any],
+    written: Mapping[str, Any] | None = None,
 ) -> Refusal | None:
     """Refuse a build stored under a name that is not the task's own.
 
     A service with a build and an ``image`` stores what it builds under that
     name on the machine, where it stays and where later tasks find it. The
     task's own names are ``${MAIN_IMAGE_NAME}`` and names that start with it.
+    A name that still holds a ``$`` is not known to be one of them.
 
     Args:
-        service_name: The service that builds.
+        service_name: The service that builds, as ``compose`` names it.
         image: The name its build would be stored under.
-        own_image: What ``${MAIN_IMAGE_NAME}`` expands to for this task.
-        written: The name as the file wrote it, which the refusal quotes.
-            Defaults to ``image``.
+        own_image: What ``${MAIN_IMAGE_NAME}`` expands to for this task, or
+            ``None`` when that could not be worked out. No name is then
+            known to be the task's own.
+        compose: The compose file as a mapping, after variable substitution.
+        written: The same file before substitution, which the refusal
+            quotes. Defaults to ``compose``.
 
     Returns:
         The refusal, or ``None`` when the name is the task's own.
     """
-    if image.startswith(own_image):
+    if own_image is not None and image.startswith(own_image) and "$" not in image:
         return None
+    shown = compose if written is None else written
+    where, shown_service = _entry_as_written(
+        "service",
+        service_name,
+        _mapping(compose.get("services")),
+        _mapping(shown.get("services")),
+    )
+    if "image" in shown_service:
+        stored = f"stores it as `{_show(shown_service['image'])}`"
+        if shown_service["image"] != image:
+            stored += _FILLED_IN
+    else:
+        stored = "stores it under the name its `image` gives"
     return Refusal(
-        f"service '{service_name}'",
-        f"builds an image and stores it as `{image if written is None else written}`",
-        "image-tags",
+        where, f"builds an image and {stored}", "image-tags", service_name, "image"
     )
 
 
@@ -376,6 +442,7 @@ def enforce_compose_policy(
 
 def _service_refusals(
     name: str,
+    where: str,
     service: Mapping[str, Any],
     shown: Mapping[str, Any],
     services: Mapping[str, Any],
@@ -383,15 +450,15 @@ def _service_refusals(
     own_volumes: frozenset[str],
     no_network: bool,
 ) -> list[Refusal]:
-    where = f"service '{name}'"
     found: list[Refusal] = []
 
     def refuse(key: str, grant: str | None) -> None:
-        found.append(Refusal(where, _as_written(key, shown, service[key]), grant))
+        what = _as_written(key, shown, service[key])
+        found.append(Refusal(where, what, grant, name, key))
 
     for key in _UNSUPPORTED_SERVICE:
         if key in service:
-            found.append(Refusal(where, f"`{key}`", None))
+            found.append(Refusal(where, f"`{key}`", None, name, key))
 
     if _is_true(service.get("privileged")):
         refuse("privileged", "privileged")
@@ -436,22 +503,58 @@ def _service_refusals(
     if build is not None:
         for key in _UNSUPPORTED_BUILD:
             if isinstance(build, Mapping) and key in build:
-                found.append(Refusal(where, f"`build.{key}`", None))
+                found.append(Refusal(where, f"`build.{key}`", None, name, "build"))
         if _build_reads_outside_task(build, paths):
             refuse("build", "host-binds")
 
     mounts = _listed(service.get("volumes"))
     shown_mounts = _listed(shown.get("volumes"))
     for index, mount in enumerate(mounts):
-        grants = _mount_grants(mount, paths, own_volumes)
+        grants, source_found = _mount_grants(mount, paths, own_volumes)
         if len(shown_mounts) == len(mounts):
             what = f"mount `{_show(shown_mounts[index])}`"
             if shown_mounts[index] != mount:
                 what += _FILLED_IN
         else:
             what = f"mount {index + 1} of `volumes`"
-        found.extend(Refusal(where, what, grant) for grant in grants)
+        if not source_found:
+            what += _NOT_FOUND
+        found.extend(
+            Refusal(where, what, grant, name, "volumes", index) for grant in grants
+        )
     return found
+
+
+def _entry_as_written(
+    kind: str,
+    name: Any,
+    entries: Mapping[str, Any],
+    shown: Mapping[str, Any],
+) -> tuple[str, Mapping[str, Any]]:
+    """How a refusal calls a service, volume or network, and the entry as written.
+
+    When the file wrote the same names in the same order as substitution
+    left them, the entry is called by its name and its written text is
+    quoted. When it did not (a name comes from a variable, or the file only
+    parses once it is filled in), which written entry became this one is not
+    known: the entry is called by its position and nothing of it is quoted.
+
+    Args:
+        kind: ``service``, ``volume`` or ``network``.
+        name: The entry's name after substitution.
+        entries: The block after substitution.
+        shown: The block as the file wrote it.
+
+    Returns:
+        What to call the entry, and the entry as written (empty when that
+        is not known).
+    """
+    if name not in entries:
+        # Not from the file: a service the converter added.
+        return f"{kind} '{name}'", {}
+    if list(shown) != list(entries):
+        return f"{kind} {list(entries).index(name) + 1}", {}
+    return f"{kind} '{name}'", _mapping(shown[name])
 
 
 def _as_written(key: str, shown: Mapping[str, Any], resolved: Any) -> str:
@@ -469,11 +572,7 @@ def _build_reads_outside_task(build: Any, paths: _TaskPaths) -> bool:
     else:
         context, dockerfile = build, None
     context_text = str(context) if context else "."
-    if _is_remote_context(context_text):
-        return False
-    if "://" in context_text or not paths.inside(context_text):
-        # Any other scheme is left as written by the converter and is not
-        # known to stay inside the task.
+    if _is_url_context(context_text) or not paths.inside(context_text):
         return True
     context_dir = paths.clean(context_text)
     return bool(dockerfile) and not paths.inside(str(dockerfile), context_dir)
@@ -481,8 +580,13 @@ def _build_reads_outside_task(build: Any, paths: _TaskPaths) -> bool:
 
 def _mount_grants(
     mount: Any, paths: _TaskPaths, own_volumes: frozenset[str]
-) -> list[str]:
-    """The grants one ``volumes`` entry needs, short or long form."""
+) -> tuple[list[str], bool]:
+    """The grants one ``volumes`` entry needs, short or long form.
+
+    Returns:
+        The grants, and whether the source was found. That is false only for
+        a path inside the task that the check does not find there.
+    """
     if isinstance(mount, Mapping):
         mount_type = str(mount.get("type", "volume"))
         source = mount.get("source")
@@ -490,37 +594,49 @@ def _mount_grants(
         bind = _mapping(mount.get("bind"))
         writable_submounts = (
             str(bind.get("propagation") or "rprivate") not in _PRIVATE_PROPAGATION
-            or str(bind.get("recursive") or "") == "writable"
+            or str(bind.get("recursive") or "enabled") not in _READ_ONLY_RECURSIVE
         )
         if mount_type in _SELF_CONTAINED_MOUNT_TYPES:
-            return []
+            return [], True
         if mount_type != "bind" or not isinstance(source, str):
-            return ["host-binds"]
+            return ["host-binds"], True
     elif isinstance(mount, str):
-        fields = mount.split(":")
+        fields = _short_form_fields(mount)
         if len(fields) < 2:
-            return []  # a container path alone: an anonymous volume
+            # A container path alone is an anonymous volume. With a ``$``
+            # left in it, what Compose makes of it is not known here.
+            return (["host-binds"] if "$" in mount else []), True
         source = fields[0]
         options = fields[2].split(",") if len(fields) > 2 else []
-        # Compose takes the last of ``ro`` and ``rw``.
+        # Compose takes the last of ``ro`` and ``rw``. An option that still
+        # holds a ``$`` may turn out to be either.
         access = [option for option in options if option in ("ro", "rw")]
-        read_only = access[-1:] == ["ro"]
+        known = not any("$" in option for option in options)
+        read_only = known and access[-1:] == ["ro"]
         writable_submounts = bool(_SHORT_PROPAGATION.intersection(options))
         if not _is_short_form_path(source):
-            return []  # a named volume
+            return [], True  # a named volume
+        if _is_windows_path(source):
+            # Compose joins a drive path without a slash to its project
+            # directory, which is not the task's.
+            return ["docker-socket", "host-binds"], True
     else:
-        return ["host-binds"]
+        return ["host-binds"], True
 
     first = source.split("/", 1)[0]
     if source in own_volumes or first in own_volumes:
-        return []
-    own_file = paths.inside(source) and read_only and not writable_submounts
+        return [], True
     if _is_docker_socket(source, paths):
-        return ["docker-socket"]
+        return ["docker-socket"], True
     if _holds_docker_socket(source, paths):
         # The directory is a host path in its own right.
-        return ["docker-socket", "host-binds"]
-    return [] if own_file else ["host-binds"]
+        return ["docker-socket", "host-binds"], True
+    if not paths.inside(source):
+        return ["host-binds"], True
+    if not paths.exists(source):
+        return ["host-binds"], False
+    own_file = read_only and not writable_submounts
+    return ([] if own_file else ["host-binds"]), True
 
 
 def _reserves_other_devices(deploy: Any) -> bool:
@@ -549,7 +665,7 @@ def _external_volume_key(volume: Any) -> str | None:
     """The key that makes a volume more than one the project creates."""
     if not isinstance(volume, Mapping):
         return None
-    if volume.get("external"):
+    if "external" in volume and _is_external(volume["external"]):
         return "external"
     if str(volume.get("driver") or "local") != "local":
         return "driver"
@@ -564,20 +680,54 @@ def _external_network_key(network: Any) -> str | None:
     """The key that makes a network more than one the project creates."""
     if not isinstance(network, Mapping):
         return None
-    if network.get("external"):
+    if "external" in network and _is_external(network["external"]):
         return "external"
     if str(network.get("driver") or "bridge") != "bridge":
         return "driver"
+    if network.get("name"):
+        # Compose joins a network of that name when another project made it.
+        return "name"
+    # These two set up the machine's side of the network: its interface
+    # and the address range routed to it.
+    if network.get("driver_opts"):
+        return "driver_opts"
+    if network.get("ipam"):
+        return "ipam"
     return None
+
+
+def _short_form_fields(mount: str) -> list[str]:
+    """A short-form mount split at ``:`` the way Compose splits it.
+
+    Compose keeps a single letter and the ``:`` after it together, as the
+    start of a Windows drive path.
+    """
+    fields: list[str] = []
+    current = ""
+    for char in mount:
+        if char == ":" and not (len(current) == 1 and current.isalpha()):
+            fields.append(current)
+            current = ""
+        else:
+            current += char
+    return [*fields, current]
 
 
 def _is_short_form_path(source: str) -> bool:
     """Whether a short-form mount source is a path and not a volume name."""
-    return source.startswith((".", "/", "~")) or "$" in source
+    return (
+        source.startswith((".", "/", "~")) or "$" in source or _is_windows_path(source)
+    )
 
 
-def _is_remote_context(context: str) -> bool:
-    return context.startswith(_REMOTE_CONTEXT_PREFIXES)
+def _is_windows_path(source: str) -> bool:
+    """Whether Compose reads a source as a Windows drive or network path."""
+    return source.startswith(r"\\") or (source[:1].isalpha() and source[1:2] == ":")
+
+
+def _is_url_context(context: str) -> bool:
+    """Whether a build context is written as a URL or a ``git@`` remote."""
+    return "://" in context or context.startswith("git@")
 
 
 def _is_docker_socket(source: str, paths: _TaskPaths) -> bool:
@@ -623,6 +773,20 @@ def _is_true(value: Any) -> bool:
         return _BOOL.validate_python(value)
     except ValidationError:
         return False
+
+
+def _is_external(value: Any) -> bool:
+    """Whether an ``external`` value takes the resource from outside the project.
+
+    Compose reads the key as a boolean, so ``"false"`` and ``"no"`` are not
+    external. Anything that is not a boolean is taken as external: the older
+    mapping form (``external: {name: ...}``) is, and so may be a value that
+    still holds a ``$``.
+    """
+    try:
+        return _BOOL.validate_python(value)
+    except ValidationError:
+        return True
 
 
 def _mapping(value: Any) -> Mapping[str, Any]:
