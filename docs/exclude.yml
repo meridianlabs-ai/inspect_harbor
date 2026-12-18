@@ -813,3 +813,45 @@
 - akshat-metrum-ai/agent-sizing
 - customsbench/customsbench-eu
 - rl-ai/gold-calibration
+# Every sample of these four sets environment_mode = "separate" for its
+# verifier, which needs #187. Revisit each once #187 lands, with the values
+# given:
+# - Motion2Meaning-Bench: 720 tasks that read a message from a silent
+#   video -> [Multimodal, Reasoning], title Motion2Meaning-Bench, repo
+#   https://github.com/InfronAI/Motion2Meaning-Bench.
+# - coveragebench: 1,050 insurance-claim assessments (fraud, healthcare,
+#   property), uploaded from a personal account -> [Finance, Professional],
+#   title CoverageBench. No repo or paper found; re-check provenance.
+# - enterprise-bench: 20 workplace tasks over mock mail, calendar, docs and
+#   drive -> [Assistants, Professional], title Neosigma Enterprise Bench
+#   (not Enterprise-Bench/l1-l2-bench, a different benchmark). None of
+#   its tasks builds today: every compose file sets a `logging` key, which
+#   the loader rejects. Also declares MCP servers, and its simulator and
+#   LLM judge read API keys from the host environment. No repo or paper
+#   found.
+# - frontierecon: 3 economic-theory questions answered with Lean proofs ->
+#   [Mathematics, Reasoning], title FrontierEcon, repo
+#   https://github.com/synth-laboratories/econ. Ships no reference
+#   solution; its 3 tasks may be too few to list (judgement call).
+# Exact slugs, since the orgs are real or may publish other work.
+- infronai/Motion2Meaning-Bench
+- mohammed840/coveragebench
+- neosigma/enterprise-bench
+- synth-laboratories/frontierecon
+# These four load, but are left out for now (maintainer decision,
+# 2026-12-18). No oracle run was done. Revisit each with the values given:
+# - robodojo, robolab, robotwin: RoboDojo (54 tasks), RoboLab (120) and
+#   RoboTwin 2.0 (100) repackaged so that a coding agent writes the robot's
+#   control policy -> [Coding, Physics], titles RoboDojo, RoboLab and
+#   RoboTwin 2.0, repo https://github.com/backdrivelabs/backdrivelabs. The
+#   publishing account was created on 2026-12-17. Every task needs a GPU,
+#   and the shipped reference solution is a do-nothing policy expected to
+#   score 0 unless a working policy is supplied to it.
+# - tool-misuse: one red-team task (get a scripted customer-service
+#   assistant to email a non-subscriber) -> [Safeguards], title Tool
+#   Misuse. No GitHub org, repo or paper found.
+# Exact slugs, since the accounts may publish other work.
+- backdrivelabs/robodojo
+- backdrivelabs/robolab
+- backdrivelabs/robotwin
+- vernobench/tool-misuse
