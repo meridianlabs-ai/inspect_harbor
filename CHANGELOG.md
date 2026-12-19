@@ -1,5 +1,24 @@
 # Changelog
 
+## [1.0.2](https://github.com/meridianlabs-ai/inspect_harbor/compare/v1.0.1...v1.0.2) (2026-12-19)
+
+
+### Security
+
+* keep verifier keys out of eval logs ([#287](https://github.com/meridianlabs-ai/inspect_harbor/issues/287)) ([ce0a7a2](https://github.com/meridianlabs-ai/inspect_harbor/commit/ce0a7a2a192d91506445b1635171b2ddd3d35075))
+* validate hub names and descriptions in generated tasks ([#268](https://github.com/meridianlabs-ai/inspect_harbor/issues/268)) ([8620564](https://github.com/meridianlabs-ai/inspect_harbor/commit/86205645018c538b1c7ff8b53dd1b530cf7793ba))
+* validate hub task identifiers and archive paths ([#272](https://github.com/meridianlabs-ai/inspect_harbor/issues/272)) ([06c4f67](https://github.com/meridianlabs-ai/inspect_harbor/commit/06c4f67e829bc499c4dcd110465c50fa4b5813bd))
+
+
+### Bug Fixes
+
+* accept task directories with a docker_image and no environment/ ([#281](https://github.com/meridianlabs-ai/inspect_harbor/issues/281)) ([c04bc31](https://github.com/meridianlabs-ai/inspect_harbor/commit/c04bc315a10bf87a1d5917b33f6865db91eb52c4))
+* refuse multi-service environments on Modal ([#288](https://github.com/meridianlabs-ai/inspect_harbor/issues/288)) ([5a98485](https://github.com/meridianlabs-ai/inspect_harbor/commit/5a98485ca9d3973a8d847d4bd2d2c6ff14e99337))
+* require inspect-ai &gt;=0.3.289 ([#273](https://github.com/meridianlabs-ai/inspect_harbor/issues/273)) ([b97c911](https://github.com/meridianlabs-ai/inspect_harbor/commit/b97c9116f6fc32502c1d7e446b6a07c2645f3d5b))
+* run compose tasks the way Harbor layers them ([#283](https://github.com/meridianlabs-ai/inspect_harbor/issues/283)) ([baedf3b](https://github.com/meridianlabs-ai/inspect_harbor/commit/baedf3b048b7aa1a49a9664bee1fc73eb2ab72f0))
+* substitute compose variables into parsed values, as Compose does ([#301](https://github.com/meridianlabs-ai/inspect_harbor/issues/301)) ([14b0458](https://github.com/meridianlabs-ai/inspect_harbor/commit/14b0458712541972cd751846d89907706b8ba1b8))
+* update Harbor registry tasks ([#214](https://github.com/meridianlabs-ai/inspect_harbor/issues/214)) ([27b721e](https://github.com/meridianlabs-ai/inspect_harbor/commit/27b721e945d3a0c0c271731d328bbadeaeea2669))
+
 ## [1.0.1](https://github.com/meridianlabs-ai/inspect_harbor/compare/v1.0.0...v1.0.1) (2026-12-08)
 
 
