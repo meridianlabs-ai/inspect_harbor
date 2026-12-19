@@ -7,9 +7,6 @@ from pathlib import Path, PurePosixPath
 
 from inspect_ai import Task, task
 from inspect_ai._util._async import run_coroutine
-from inspect_ai.agent import react
-from inspect_ai.model import CompactionEdit
-from inspect_ai.tool import bash, python, update_plan
 
 from inspect_harbor._harbor.converters import harbor_task_to_sample
 from inspect_harbor._harbor.git_tasks import GitTaskSpec, download_git_tasks
@@ -27,6 +24,7 @@ from inspect_harbor._harbor.setup import (
     ENVIRONMENT_SERVICES_METADATA_KEY,
     harbor_setup,
 )
+from inspect_harbor._harbor.solver import default_agent
 from inspect_harbor._harbor.task_dir import HarborTask
 
 logger = logging.getLogger(__name__)
@@ -132,10 +130,7 @@ def harbor(
     return Task(
         dataset=samples,
         setup=harbor_setup() if needs_setup else None,
-        solver=react(
-            tools=[bash(timeout=300), python(timeout=300), update_plan()],
-            compaction=CompactionEdit(),
-        ),
+        solver=default_agent(),
         scorer=harbor_scorer(),
     )
 

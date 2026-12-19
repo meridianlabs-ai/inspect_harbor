@@ -12,12 +12,21 @@ When no agent or solver is specified, Inspect Harbor provides a default agent sc
 - **Agent Type**: [ReAct agent](https://inspect.aisi.org.uk/react-agent.html).
 - **Tools**: [`bash(timeout=300)`](https://inspect.aisi.org.uk/tools-standard.html#sec-bash-session), [`python(timeout=300)`](https://inspect.aisi.org.uk/tools-standard.html#sec-bash-and-python), [`update_plan()`](https://inspect.aisi.org.uk/tools-standard.html#sec-update-plan).
 - **Compaction**: [`CompactionEdit()`](https://inspect.aisi.org.uk/compaction.html) for context window management.
+- **User**: when a task sets `[agent].user` in its `task.toml`, `bash` and `python` run their commands as that user. Without it they run as the sandbox's default user.
 
 This default configuration is suitable for most Harbor tasks that require command execution and file manipulation.
 
+Before the model is called, a trial command is run in the sandbox as the task's user. A single-service task on Daytona, for example, needs `sudo` in its image for that. If the command fails as that user and works without a user, and `id` does not show that the sandbox already runs as that user, the sample ends in an error that names `[agent].user`. By default Inspect then fails the whole eval; pass `--no-fail-on-error` to let the remaining samples run (see [Verifier Errors](tasks.qmd#verifier-errors)).
+
+On Modal, a command run as the task's user keeps the default user's `HOME`, so a path under `~` may not be writable.
+
+On Modal, use `inspect-sandboxes` 0.6.0 or later. It is the first release whose Modal sandbox runs a command as the user it is given; with an earlier one the tools run as the image's default user.
+
+The default agent is registered as `inspect_harbor/default_agent`, which is the name eval logs show for it.
+
 ## Custom Agents
 
-You can provide your own agent or solver implementation using the `--solver` flag.
+You can provide your own agent or solver implementation using the `--solver` flag. A custom agent or solver decides for itself which user its commands run as; the task's `[agent].user` is in each sample's metadata as `agent_user`.
 
 **Using a custom agent:**
 
@@ -65,7 +74,7 @@ For more details:
 
 ## Oracle Solver
 
-The `oracle()` solver is useful for verifying that a dataset is correctly configured and solvable. It executes the task's reference solution (`solution/solve.sh` or `solve.bat`) instead of using a model.
+The `oracle()` solver is useful for verifying that a dataset is correctly configured and solvable. It executes the task's reference solution (`solution/solve.sh` or `solve.bat`) instead of using a model. Like the default agent, it runs the script as the task's `[agent].user`.
 
 **CLI:**
 

@@ -102,7 +102,9 @@ TEMPLATES_FILE = Path(__file__).resolve().parent / "_templates.py"
 # not a builtin and not one of these names, which would replace the decorator
 # or a package export through `from inspect_harbor._tasks import *`.
 _FUNCTION_NAME = re.compile(r"[a-z][a-z0-9_]*")
-RESERVED_FUNCTION_NAMES = frozenset({"task", "harbor", "harbor_scorer", "oracle"})
+RESERVED_FUNCTION_NAMES = frozenset(
+    {"task", "harbor", "harbor_scorer", "harbor_setup", "oracle", "default_agent"}
+)
 # What a function's name, docstring and slug are replaced with before its
 # syntax tree is compared with the template's.
 _PLACEHOLDER_NAME = "generated_task"
