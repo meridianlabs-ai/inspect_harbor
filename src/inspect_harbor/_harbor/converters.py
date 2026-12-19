@@ -813,13 +813,10 @@ def _expand_compose_vars(
             var_name, default = body, None
         if var_name == "MAIN_IMAGE_NAME":
             return main_image()
-        if var_name in var_map:
-            return var_map[var_name]
-        if var_name in os.environ:
-            return os.environ[var_name]
+        value = var_map.get(var_name, os.environ.get(var_name))
         if default is not None:
-            return default
-        return match.group(0)
+            return value or default
+        return value if value is not None else match.group(0)
 
     return re.sub(r"\$\$|\$\{([^}]+)}", _replace, text)
 
