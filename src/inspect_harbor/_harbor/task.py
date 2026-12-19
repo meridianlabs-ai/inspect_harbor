@@ -11,6 +11,7 @@ from inspect_ai.agent import react
 from inspect_ai.model import CompactionEdit
 from inspect_ai.tool import bash, python, update_plan
 
+from inspect_harbor._harbor.compose_policy import parse_compose_allow
 from inspect_harbor._harbor.converters import harbor_task_to_sample
 from inspect_harbor._harbor.git_tasks import GitTaskSpec, download_git_tasks
 from inspect_harbor._harbor.hub import (
@@ -51,6 +52,7 @@ def harbor(
     override_cpus: int | None = None,
     override_memory_mb: int | None = None,
     override_gpus: int | None = None,
+    compose_allow: str | list[str] | None = None,
 ) -> Task:
     """Harbor task loader for Inspect AI.
 
@@ -73,10 +75,17 @@ def harbor(
         override_cpus: Override the number of CPUs for the environment.
         override_memory_mb: Override the memory (in MB) for the environment.
         override_gpus: Override the number of GPUs for the environment.
+        compose_allow: What a task's ``docker-compose.yaml`` may ask of the machine
+            that runs it, beyond the default: one or more of ``privileged``,
+            ``docker-socket``, ``devices``, ``capabilities``, ``security-opt``,
+            ``runtime``, ``host-namespaces``, ``host-binds``, ``external-resources``
+            and ``image-tags`` (a comma-separated string or a list). A task that asks
+            for more than is allowed fails to load, and the error names what to add.
 
     Returns:
         Task: Configured Inspect AI task
     """
+    allowed = parse_compose_allow(compose_allow)
     harbor_task_objects = load_harbor_tasks(
         path=path,
         task_git_url=task_git_url,
@@ -101,6 +110,7 @@ def harbor(
             override_cpus=override_cpus,
             override_memory_mb=override_memory_mb,
             override_gpus=override_gpus,
+            compose_allow=allowed,
             sample_id=sid,
         )
         for ht, sid in zip(harbor_task_objects, sample_ids, strict=True)

@@ -231,6 +231,7 @@ def test_generate_tasks_includes_all_parameters(
     assert "override_cpus: int | None = None" in content
     assert "override_memory_mb: int | None = None" in content
     assert "override_gpus: int | None = None" in content
+    assert "compose_allow: str | list[str] | None = None" in content
 
 
 def test_generate_tasks_passes_parameters_to_base(
@@ -246,6 +247,7 @@ def test_generate_tasks_passes_parameters_to_base(
     assert "override_cpus=override_cpus" in content
     assert "override_memory_mb=override_memory_mb" in content
     assert "override_gpus=override_gpus" in content
+    assert "compose_allow=compose_allow" in content
 
 
 def test_collision_between_listed_datasets_raises() -> None:
