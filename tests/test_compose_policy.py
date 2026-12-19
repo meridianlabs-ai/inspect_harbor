@@ -1,5 +1,6 @@
 """Tests for what a task's compose file may ask of the machine it runs on."""
 
+import itertools
 import os
 import shutil
 from pathlib import Path
@@ -7,7 +8,7 @@ from pathlib import Path
 import pytest
 import yaml
 from inspect_ai.util import ComposeBuild
-from inspect_harbor._harbor import converters
+from inspect_harbor._harbor import compose_policy, converters
 from inspect_harbor._harbor.compose_policy import (
     COMPOSE_GRANTS,
     compose_refusals,
@@ -343,6 +344,48 @@ def test_mount_source_under_the_home_directory_is_judged_as_compose_reads_it(
 
 
 @pytest.mark.parametrize(
+    "mount,expected",
+    [
+        ("{root}/var/run:/host-run:ro", {"docker-socket", "host-binds"}),
+        ("{root}/private/var/run:/host-run:ro", {"docker-socket", "host-binds"}),
+        ("./socket-dir:/host-run:ro", {"docker-socket", "host-binds"}),
+        ("{root}/private:/host-private:ro", {"docker-socket", "host-binds"}),
+        ("{root}/home/.docker/run:/host-run:ro", {"docker-socket", "host-binds"}),
+        ("{root}/private/var/run/docker.sock:/s", {"docker-socket"}),
+        ("{root}/private/var/log:/host-log:ro", {"host-binds"}),
+    ],
+)
+def test_directory_that_holds_the_docker_socket_is_found_through_links(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mount: str, expected: set[str]
+):
+    """The socket may be a link in a directory that is reached through a link.
+
+    This is the layout of a Mac with Docker Desktop: ``/var`` is a link to
+    ``private/var`` and the socket in ``/var/run`` is a link into the home
+    directory.
+    """
+    root = tmp_path / "root"
+    (root / "private" / "var" / "run").mkdir(parents=True)
+    (root / "private" / "var" / "log").mkdir()
+    (root / "var").symlink_to("private/var")
+    (root / "home" / ".docker" / "run").mkdir(parents=True)
+    (root / "home" / ".docker" / "run" / "docker.sock").touch()
+    (root / "var" / "run" / "docker.sock").symlink_to(
+        root / "home" / ".docker" / "run" / "docker.sock"
+    )
+    environment = tmp_path / "environment"
+    environment.mkdir()
+    (environment / "socket-dir").symlink_to(root / "var" / "run")
+    monkeypatch.setattr(
+        compose_policy, "_DOCKER_SOCKETS", (f"{root}/var/run/docker.sock",)
+    )
+    mount = mount.replace("{root}", str(root))
+    compose_yaml = f"services:\n  main:\n    volumes:\n      - '{mount}'\n"
+
+    assert _grants(compose_yaml, environment) == expected
+
+
+@pytest.mark.parametrize(
     "compose_yaml,where,what",
     [
         # Each reaches the sandbox as the plain spelling: an external network
@@ -415,6 +458,80 @@ def test_date_in_a_compose_file_is_read_as_its_text(task_dir: Path):
     )
 
     assert _grants(compose_yaml, task_dir / "environment") == set()
+
+
+def _nested_aliases() -> str:
+    """Nine lists, each holding the one before nine times, the last as ``&i``.
+
+    Written out in full the last list has 9**9 values.
+    """
+    names = "abcdefghi"
+    lines = [f"x-a: &a [{', '.join('1' * 9)}]"]
+    for before, name in itertools.pairwise(names):
+        lines.append(f"x-{name}: &{name} [{', '.join([f'*{before}'] * 9)}]")
+    return "\n".join(lines) + "\n"
+
+
+def _chained_aliases() -> str:
+    """1,500 lists, each holding the one before, the last as ``&i``."""
+    lines = ["x-0: &a0 [1]"]
+    lines += [f"x-{n}: &a{n} [*a{n - 1}]" for n in range(1, 1499)]
+    return "\n".join(lines) + "\nx-i: &i [*a1498]\n"
+
+
+ALIASES = [
+    pytest.param(_nested_aliases(), id="used many times"),
+    pytest.param(_chained_aliases(), id="nested deeply"),
+    pytest.param("x-i: &i [*i]\n", id="list that holds itself"),
+    pytest.param("x-i: &i {again: *i}\n", id="mapping that holds itself"),
+]
+
+
+@pytest.mark.parametrize("aliases", ALIASES)
+def test_yaml_aliases_do_not_lengthen_the_check(task_dir: Path, aliases: str):
+    """A node the file reuses through an alias is read once, wherever it is used."""
+    task = _write_compose(
+        task_dir, aliases + "services:\n  main:\n    image: ${MAIN_IMAGE_NAME}\n"
+    )
+
+    assert "main" in harbor_to_compose_config(task).services
+
+
+@pytest.mark.parametrize("aliases", ALIASES)
+@pytest.mark.parametrize(
+    "key_yaml,grant",
+    [
+        ("cap_add: *i", "capabilities"),
+        ("devices: *i", "devices"),
+        ("network_mode: *i", "host-namespaces"),
+        ("volumes: *i", "host-binds"),
+    ],
+)
+def test_aliased_node_under_a_judged_key_is_refused_without_writing_it_out(
+    task_dir: Path, aliases: str, key_yaml: str, grant: str
+):
+    """A rule reads and quotes only the start of a value that is not text."""
+    compose_yaml = aliases + f"services:\n  main:\n    {key_yaml}\n"
+
+    refusals = compose_refusals(
+        yaml.safe_load(compose_yaml),
+        task_dir / "environment",
+        written=yaml.safe_load(compose_yaml),
+    )
+
+    assert {refusal.grant for refusal in refusals} == {grant}
+    assert all(len(refusal.what) < 200 for refusal in refusals)
+
+
+def test_rule_reads_only_the_start_of_a_value_that_is_not_text():
+    """A rule compares a list as the text a refusal would quote, and no more."""
+    nested = yaml.safe_load(
+        "a: &a [1, 2, 3, 4, 5, 6, 7, 8, 9]\nb: [*a, *a, *a, *a, *a]\n"
+    )
+
+    assert compose_policy._text(nested["b"]) == compose_policy._show(nested["b"])
+    assert len(compose_policy._text(nested["b"])) == 120
+    assert compose_policy._text(2) == "2"
 
 
 def test_sidecar_may_share_the_network_of_the_main_the_converter_adds(task_dir: Path):
@@ -685,8 +802,10 @@ def test_refusal_quotes_the_file_and_not_what_substitution_filled_in(
         "services:\n"
         "  main:\n"
         "    devices: ['${HOST_VALUE}:/dev/a', '${GREETING}:/dev/b']\n"
+        "    cap_add: [SYS_ADMIN]\n"
         "    volumes:\n"
         "      - /srv/${HOST_VALUE}:/srv\n"
+        "      - {type: bind, source: '/srv/${HOST_VALUE}', target: /data}\n"
         "    ports: ['${HOST_VALUE}:80']\n"
         "  db:\n"
         "    build: ./sidecar\n"
@@ -702,8 +821,13 @@ def test_refusal_quotes_the_file_and_not_what_substitution_filled_in(
     message = str(raised.value)
     # ``GREETING`` comes from the task's ``[environment].env``.
     assert "value-from-the-host" not in message and "from-task-toml" not in message
-    assert '`devices: ["${HOST_VALUE}:/dev/a", "${GREETING}:/dev/b"]`' in message
-    assert "mount `/srv/${HOST_VALUE}:/srv`, as the environment fills it in" in message
+    filled_in = ", as the environment fills it in (grant"
+    devices = '`devices: ["${HOST_VALUE}:/dev/a", "${GREETING}:/dev/b"]`'
+    long_form = '{"type": "bind", "source": "/srv/${HOST_VALUE}", "target": "/data"}'
+    assert devices + filled_in in message
+    assert f"mount `/srv/${{HOST_VALUE}}:/srv`{filled_in}" in message
+    assert f"mount `{long_form}`{filled_in}" in message
+    assert '`cap_add: ["SYS_ADMIN"]` (grant' in message
     assert (
         "stores it as `registry.example/${HOST_VALUE}`, as the environment fills it in"
         in message
@@ -987,16 +1111,28 @@ def test_refused_task_logs_nothing_the_environment_filled_in(
         assert "dropping mount 'harbor-agent-logs/value-from-the-host'" in caplog.text
 
 
-def test_refusal_quotes_a_value_json_cannot_write(task_dir: Path):
-    """YAML reads an unquoted date as a mapping key; the refusal still names the mount."""
-    compose_yaml = (
-        "services:\n  main:\n    volumes:\n"
-        "      - {type: bind, source: /etc, target: /x, bind: {2026-01-01: a}}\n"
-    )
+@pytest.mark.parametrize(
+    "devices,shown",
+    [
+        # YAML reads an unquoted date, number, boolean or null as a mapping key.
+        (
+            "{2026-01-01: a, 2: b, 1.5: c, true: d, null: e}",
+            '{"2026-01-01": "a", "2": "b", "1.5": "c", "true": "d", "null": "e"}',
+        ),
+        # As long as a quoted value may be, and one character longer.
+        (f"[/dev/{'a' * 111}]", f'["/dev/{"a" * 111}"]'),
+        (f"[/dev/{'a' * 112}]", f'["/dev/{"a" * 110}...'),
+    ],
+)
+def test_refusal_quotes_a_value_that_is_not_text_as_json(
+    task_dir: Path, devices: str, shown: str
+):
+    """A mapping or a list is quoted as JSON on one line, cut to 120 characters."""
+    compose_yaml = f"services:\n  main:\n    devices: {devices}\n"
 
     refusals = compose_refusals(yaml.safe_load(compose_yaml), task_dir / "environment")
 
-    assert [(r.grant, "2026" in r.what) for r in refusals] == [("host-binds", True)]
+    assert [(r.grant, r.what) for r in refusals] == [("devices", f"`devices: {shown}`")]
 
 
 def test_host_environment_variable_is_not_a_grant(

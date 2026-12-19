@@ -179,6 +179,8 @@ _NOT_FOUND = ", source not found in the task"
 # Added to a mount whose source Compose has yet to fill in.
 _NOT_KNOWN = ", source not known while a `$` is left in it"
 _DOCKER_SOCKETS = ("/var/run/docker.sock", "/run/docker.sock")
+# How much of a value a refusal quotes.
+_SHOWN_LENGTH = 120
 # Top-level keys that hold settings of an Inspect sandbox provider.
 _SANDBOX_SETTINGS_PREFIX = "x-inspect_"
 # Harbor's agent service, which the converter adds to a file without one.
@@ -456,39 +458,46 @@ def enforce_compose_policy(
     raise ValueError("\n".join(lines))
 
 
-def _unreadable_refusals(node: Any, where: str = "") -> list[Refusal]:
+def _unreadable_refusals(compose: Any) -> list[Refusal]:
     """Refusals for each key or value that is not plain YAML.
 
     Plain is a mapping, a list, text, a number, a boolean, a null or a date.
     Anything else (``!!binary``, ``!!set``, ``!!pairs``, ``!!omap``) reaches
     the sandbox as text or a list that no rule read, so nothing grants it.
 
-    Args:
-        node: The parsed file, or a part of it.
-        where: The path to ``node`` from the top of the file.
+    A mapping or list the file reuses through a YAML alias is one object
+    here. It is walked once, at the first place that refers to it, so the
+    walk is as long as the file and ends when a node refers to itself.
     """
-    if isinstance(node, Mapping):
-        refusals: list[Refusal] = []
-        for key, value in node.items():
-            if not isinstance(key, _PLAIN_SCALARS):
-                what = f"a key written as {_yaml_tag(key)}"
-                refusals.append(
-                    Refusal(f"`{where}`" if where else "top level", what, None)
-                )
-                continue
-            below = f"{where}.{_show(str(key))}" if where else _show(str(key))
-            refusals.extend(_unreadable_refusals(value, below))
-        return refusals
-    if isinstance(node, list):
-        return [
-            refusal
-            for index, item in enumerate(node)
-            for refusal in _unreadable_refusals(item, f"{where}[{index}]")
-        ]
-    if isinstance(node, _PLAIN_SCALARS):
-        return []
-    what = f"a value written as {_yaml_tag(node)}"
-    return [Refusal(f"`{where}`" if where else "top level", what, None)]
+    refusals: list[Refusal] = []
+    walked: set[int] = set()
+
+    def walk(node: Any, where: str) -> None:
+        if isinstance(node, Mapping | list):
+            if id(node) in walked:
+                return
+            walked.add(id(node))
+        if isinstance(node, Mapping):
+            for key, value in node.items():
+                if isinstance(key, _PLAIN_SCALARS):
+                    shown = _show(str(key))
+                    walk(value, f"{where}.{shown}" if where else shown)
+                else:
+                    what = f"a key written as {_yaml_tag(key)}"
+                    refusals.append(Refusal(_place(where), what, None))
+        elif isinstance(node, list):
+            for index, item in enumerate(node):
+                walk(item, f"{where}[{index}]")
+        elif not isinstance(node, _PLAIN_SCALARS):
+            what = f"a value written as {_yaml_tag(node)}"
+            refusals.append(Refusal(_place(where), what, None))
+
+    walk(compose, "")
+    return refusals
+
+
+def _place(where: str) -> str:
+    return f"`{where}`" if where else "top level"
 
 
 def _yaml_tag(node: Any) -> str:
@@ -533,7 +542,7 @@ def _service_refusals(
     ):
         refuse("cap_add", "capabilities")
     if not all(
-        _keeps_confinement(str(opt)) for opt in _listed(service.get("security_opt"))
+        _keeps_confinement(_text(opt)) for opt in _listed(service.get("security_opt"))
     ):
         refuse("security_opt", "security-opt")
     if service.get("runtime"):
@@ -549,10 +558,10 @@ def _service_refusals(
     if (
         network_mode is not None
         and not replaced_with_none
-        and not _network_mode_stays_inside(str(network_mode), services)
+        and not _network_mode_stays_inside(_text(network_mode), services)
     ):
         refuse("network_mode", "host-namespaces")
-    if str(service.get("cgroup") or "private") != "private":
+    if _text(service.get("cgroup") or "private") != "private":
         refuse("cgroup", "host-namespaces")
 
     if service.get("ports"):
@@ -574,7 +583,7 @@ def _service_refusals(
         grants, note = _mount_grants(mount, paths, own_volumes)
         if len(shown_mounts) == len(mounts):
             what = f"mount `{_show(shown_mounts[index])}`"
-            if shown_mounts[index] != mount:
+            if _differs(shown_mounts[index], mount):
                 what += _FILLED_IN
         else:
             what = f"mount {index + 1} of `volumes`"
@@ -609,7 +618,7 @@ def _as_written(key: str, shown: Mapping[str, Any], resolved: Any) -> str:
     if key not in shown:
         return f"`{key}`"
     text = f"`{key}: {_show(shown[key])}`"
-    return text + _FILLED_IN if shown[key] != resolved else text
+    return text + _FILLED_IN if _differs(shown[key], resolved) else text
 
 
 def _build_reads_outside_task(build: Any, paths: _TaskPaths) -> bool:
@@ -618,11 +627,11 @@ def _build_reads_outside_task(build: Any, paths: _TaskPaths) -> bool:
         context, dockerfile = build.get("context"), build.get("dockerfile")
     else:
         context, dockerfile = build, None
-    context_text = str(context) if context else "."
+    context_text = _text(context) if context else "."
     if _is_url_context(context_text) or not paths.inside(context_text):
         return True
     context_dir = paths.clean(context_text)
-    return bool(dockerfile) and not paths.inside(str(dockerfile), context_dir)
+    return bool(dockerfile) and not paths.inside(_text(dockerfile), context_dir)
 
 
 def _mount_grants(
@@ -637,13 +646,13 @@ def _mount_grants(
     """
     unknown = ["docker-socket", "host-binds"]
     if isinstance(mount, Mapping):
-        mount_type = str(mount.get("type", "volume"))
+        mount_type = _text(mount.get("type", "volume"))
         source = mount.get("source")
         read_only = _is_true(mount.get("read_only"))
         bind = _mapping(mount.get("bind"))
         writable_submounts = (
-            str(bind.get("propagation") or "rprivate") not in _PRIVATE_PROPAGATION
-            or str(bind.get("recursive") or "enabled") not in _READ_ONLY_RECURSIVE
+            _text(bind.get("propagation") or "rprivate") not in _PRIVATE_PROPAGATION
+            or _text(bind.get("recursive") or "enabled") not in _READ_ONLY_RECURSIVE
         )
         if "$" in mount_type:
             return unknown, ""  # Compose may make a bind of it
@@ -703,8 +712,8 @@ def _reserves_other_devices(deploy: Any) -> bool:
     for device in _listed(devices):
         if not isinstance(device, Mapping):
             return True
-        capabilities = {str(c) for c in _listed(device.get("capabilities"))}
-        if str(device.get("driver") or "nvidia") != "nvidia":
+        capabilities = {_text(c) for c in _listed(device.get("capabilities"))}
+        if _text(device.get("driver") or "nvidia") != "nvidia":
             return True
         if not capabilities or not capabilities <= _GPU_CAPABILITIES:
             return True
@@ -724,7 +733,7 @@ def _external_volume_key(volume: Any) -> str | None:
         return None
     if "external" in volume and _is_external(volume["external"]):
         return "external"
-    if str(volume.get("driver") or "local") != "local":
+    if _text(volume.get("driver") or "local") != "local":
         return "driver"
     if volume.get("driver_opts"):
         return "driver_opts"
@@ -739,7 +748,7 @@ def _external_network_key(network: Any) -> str | None:
         return None
     if "external" in network and _is_external(network["external"]):
         return "external"
-    if str(network.get("driver") or "bridge") != "bridge":
+    if _text(network.get("driver") or "bridge") != "bridge":
         return "driver"
     if network.get("name"):
         # Compose joins a network of that name when another project made it.
@@ -810,14 +819,21 @@ def _is_docker_socket(source: str, paths: _TaskPaths) -> bool:
 def _holds_docker_socket(source: str, paths: _TaskPaths) -> bool:
     """Whether a mount source is a directory the Docker socket is under.
 
-    Both are compared as written and with symlinks followed, since ``/var``
-    is itself a link on some systems.
+    The source is compared as written and with symlinks followed. So is the
+    socket, which has a third name where it is a symlink itself and a
+    directory above it is one too (``/var`` on some systems): its own name
+    under its directory with that directory's symlinks followed.
     """
     cleaned = paths.clean(source)
     directories = {cleaned, paths.resolve(source) or cleaned}
-    sockets = {Path(s) for s in _DOCKER_SOCKETS} | {
-        Path(os.path.realpath(s)) for s in _DOCKER_SOCKETS
-    }
+    sockets: set[Path] = set()
+    for socket in map(Path, _DOCKER_SOCKETS):
+        directory = paths.resolve(str(socket.parent)) or socket.parent
+        sockets |= {
+            socket,
+            paths.resolve(str(socket)) or socket,
+            directory / socket.name,
+        }
     return any(
         socket.is_relative_to(directory)
         for socket in sockets
@@ -833,7 +849,7 @@ def _keeps_confinement(option: str) -> bool:
 
 
 def _capability(value: Any) -> str:
-    return str(value).upper().removeprefix("CAP_")
+    return _text(value).upper().removeprefix("CAP_")
 
 
 def _is_true(value: Any) -> bool:
@@ -872,6 +888,48 @@ def _listed(value: Any) -> list[Any]:
     return [value]
 
 
+def _text(value: Any) -> str:
+    """A value as the text a rule compares.
+
+    A mapping or a list is written only as far as ``_show`` goes. No rule
+    accepts one, and a YAML alias can make one too large to write out.
+    """
+    return str(value) if isinstance(value, _PLAIN_SCALARS) else _show(value)
+
+
+def _differs(written: Any, resolved: Any) -> bool:
+    """Whether substitution changed a value.
+
+    Substitution keeps the shape of the file, so the two are read together,
+    part by part. A pair of nodes met again through a YAML alias is not
+    compared again, and the parts still to compare wait in a list, so
+    neither the size nor the depth that aliases give a value is a limit.
+    """
+    sequence = list | tuple  # ``_listed`` makes pairs of a mapping
+    compared: set[tuple[int, int]] = set()
+    waiting = [(written, resolved)]
+    while waiting:
+        before, after = waiting.pop()
+        if before is after:
+            continue  # substitution hands back what it did not change
+        both_mappings = isinstance(before, Mapping) and isinstance(after, Mapping)
+        both_lists = isinstance(before, sequence) and isinstance(after, sequence)
+        if not both_mappings and not both_lists:
+            if before != after:
+                return True
+        elif (id(before), id(after)) not in compared:
+            compared.add((id(before), id(after)))
+            if len(before) != len(after):
+                return True
+            if both_lists:
+                waiting.extend(zip(before, after, strict=True))
+            elif before.keys() != after.keys():
+                return True
+            else:
+                waiting.extend((item, after[key]) for key, item in before.items())
+    return False
+
+
 def _show(value: Any) -> str:
     """A value as YAML would write it on one line, cut to a readable length.
 
@@ -879,15 +937,55 @@ def _show(value: Any) -> str:
     character) is written as its escape, so text from a task's file stays
     inside the line that quotes it.
     """
-    if isinstance(value, str):
-        text = value
-    else:
-        try:
-            text = json.dumps(value, default=str)
-        except TypeError:  # a mapping key JSON cannot write, such as a date
-            text = str(value)
+    text = value if isinstance(value, str) else _json_start(value, _SHOWN_LENGTH + 1)
     text = "".join(
         char if char.isprintable() else char.encode("unicode_escape").decode()
         for char in text
     )
-    return text if len(text) <= 120 else text[:117] + "..."
+    return text if len(text) <= _SHOWN_LENGTH else text[: _SHOWN_LENGTH - 3] + "..."
+
+
+def _json_start(value: Any, length: int) -> str:
+    """A value as JSON on one line, written until it is ``length`` long.
+
+    Stopping there keeps the work small for a value that YAML aliases make
+    large, and ends it for one that holds itself.
+    """
+    parts: list[str] = []
+    room = length
+
+    def write(text: str) -> bool:
+        nonlocal room
+        parts.append(text)
+        room -= len(text)
+        return room > 0
+
+    def walk(node: Any) -> bool:
+        if isinstance(node, Mapping):
+            if not write("{"):
+                return False
+            for count, (key, item) in enumerate(node.items()):
+                comma = ", " if count else ""
+                if not (write(f"{comma}{_json_key(key)}: ") and walk(item)):
+                    return False
+            return write("}")
+        if isinstance(node, list | tuple):
+            if not write("["):
+                return False
+            for count, item in enumerate(node):
+                if not (write(", " if count else "") and walk(item)):
+                    return False
+            return write("]")
+        return write(json.dumps(node, default=str))
+
+    walk(value)
+    return "".join(parts)
+
+
+def _json_key(key: Any) -> str:
+    """A mapping key as JSON writes it: text as it is, anything else quoted."""
+    if isinstance(key, str):
+        return json.dumps(key)
+    if key is None or isinstance(key, bool | int | float):
+        return f'"{json.dumps(key)}"'
+    return json.dumps(str(key))
