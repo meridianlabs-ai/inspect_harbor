@@ -3,6 +3,7 @@
 import itertools
 import os
 import shutil
+import sys
 from pathlib import Path
 
 import pytest
@@ -1046,7 +1047,10 @@ def test_mount_the_converter_replaces_needs_no_grant(
         assert harbor_to_compose_config(task).services["main"].volumes == handed_on
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root reads any file")
+@pytest.mark.skipif(
+    sys.platform == "win32" or os.geteuid() == 0,
+    reason="needs a file its owner cannot read",
+)
 @pytest.mark.parametrize(
     "service_yaml,grant",
     [
@@ -1069,7 +1073,10 @@ def test_unreadable_environment_file_does_not_hide_a_refusal(
         harbor_to_compose_config(task)
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root reads any file")
+@pytest.mark.skipif(
+    sys.platform == "win32" or os.geteuid() == 0,
+    reason="needs a file its owner cannot read",
+)
 def test_build_with_a_name_of_its_own_loads_when_the_environment_cannot_be_hashed(
     task_dir: Path, monkeypatch: pytest.MonkeyPatch
 ):

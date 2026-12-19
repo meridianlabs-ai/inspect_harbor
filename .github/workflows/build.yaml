@@ -189,7 +189,7 @@ jobs:
           python-version: "3.12"
           extras: dev
       - name: Run tests
-        run: uv run --no-sync pytest -q --tb=short -ra
+        run: uv run --no-sync pytest -q --tb=short -ra --continue-on-collection-errors
 
   # Pushes the coverage data commit py-test made to the action's data branch.
   # Nothing from the branch is checked out or run: git only reads the bundle
