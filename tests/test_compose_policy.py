@@ -730,77 +730,39 @@ def test_refusal_keeps_text_from_the_file_on_the_line_that_quotes_it(task_dir: P
 @pytest.mark.parametrize(
     "compose_yaml,expected",
     [
-        # A name the environment fills in: which written entry it was is not
-        # known, so the entry is called by its position.
         (
             "services:\n  main: {}\n  ${HOST_VALUE}:\n    privileged: true\n",
-            "service 2: `privileged` (grant",
+            "service '${HOST_VALUE}': `privileged: true` (grant",
         ),
         (
             "services:\n  main: {}\nvolumes:\n  ${HOST_VALUE}: {external: true}\n",
-            "volume 1: `external` (grant",
+            "volume '${HOST_VALUE}': `external: true` (grant",
         ),
         (
             "services:\n  main: {}\nnetworks:\n  ${HOST_VALUE}: {external: true}\n",
-            "network 1: `external` (grant",
+            "network '${HOST_VALUE}': `external: true` (grant",
         ),
         (
             "services:\n  ${HOST_VALUE}:\n    build: ./sidecar\n"
             "    image: ${HOST_VALUE}/side\n",
-            "service 1: builds an image and stores it under the name its `image` gives",
-        ),
-        # One written name fills in to two entries and two others to one, so
-        # there are as many entries as before and they are not the same ones.
-        (
-            "services:\n  ${TWO_NAMES}:\n    privileged: true\n"
-            "  ${OTHER:-web}: {}\n  web: {}\n",
-            "service 2: `privileged` (grant",
-        ),
-        # Two written names that fill in to one: the blocks no longer line up,
-        # and the written ``main`` is not the service that is refused.
-        (
-            "services:\n  main: {privileged: false}\n  other: {}\n"
-            "  ${MAIN:-main}: {privileged: true}\n",
-            "service 1: `privileged` (grant",
-        ),
-        # The file only parses once it is filled in, so nothing of it is quoted.
-        (
-            "services:\n  main:\n    command: [sleep, ${SLEEP:-infinity}]\n"
-            "  side:\n    build: ./sidecar\n    image: ${HOST_VALUE}/side\n"
-            "    ports: ['${HOST_VALUE}:80']\n",
-            "service 2: builds an image and stores it under the name its `image` gives",
+            "service '${HOST_VALUE}': builds an image and stores it as "
+            "`${HOST_VALUE}/side`, as the environment fills it in (grant",
         ),
     ],
 )
 def test_refusal_names_a_service_volume_or_network_as_the_file_wrote_it(
     task_dir: Path, monkeypatch: pytest.MonkeyPatch, compose_yaml: str, expected: str
 ):
-    """A name is quoted from the file, or given by position; never filled in."""
+    """A name is quoted from the file. Only values are substituted, never names."""
     monkeypatch.setenv("HOST_VALUE", "value-from-the-host")
-    monkeypatch.setenv("TWO_NAMES", "first: {}\n  second")
     task = _write_compose(task_dir, compose_yaml)
 
     with pytest.raises(ValueError) as raised:
         harbor_to_compose_config(task)
 
     message = str(raised.value)
-    assert "value-from-the-host" not in message and "'second'" not in message
+    assert "value-from-the-host" not in message
     assert expected in message
-
-
-def test_services_block_filled_in_from_a_variable_is_judged(
-    task_dir: Path, monkeypatch: pytest.MonkeyPatch
-):
-    """A ``services`` the file leaves to a variable is checked like any other."""
-    monkeypatch.setenv(
-        "SERVICES", "{main: {}, side: {build: ./sidecar, image: 'side:1'}}"
-    )
-    task = _write_compose(task_dir, "services: ${SERVICES}\n")
-
-    with pytest.raises(ValueError, match="service 2: builds an image .*image-tags"):
-        harbor_to_compose_config(task)
-    config = harbor_to_compose_config(task, compose_allow=frozenset({"image-tags"}))
-    assert config.services["side"].image == "side:1"
 
 
 _OTHER_DEVICE = (

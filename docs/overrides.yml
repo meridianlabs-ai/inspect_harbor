@@ -1293,6 +1293,13 @@ skill2env/skill2env-lite:
   title: Skill2Env (lite)
   repo: https://github.com/NVlabs/Skill2Env
 
+skill2env/skill2env-mid:
+  categories:
+  - Coding
+  function_name: skill2env_mid
+  title: Skill2Env (mid)
+  repo: https://github.com/NVlabs/Skill2Env
+
 sldbench/sldbench:
   categories:
   - Science

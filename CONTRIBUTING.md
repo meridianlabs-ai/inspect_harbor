@@ -70,18 +70,19 @@ merged commit types, opens a release PR that updates the changelog and version, 
 merging that PR tags the release; the publish then runs once a maintainer approves
 the deployment.
 
-Choose the type deliberately — `feat:` and `fix:` drive the version bump and
-headline the release notes:
+Choose the type deliberately — `feat:`, `fix:` and `security:` headline the
+release notes:
 
 | Type | Effect |
 | --- | --- |
 | `feat:` | a user-facing feature — bumps the minor version |
 | `fix:` | a user-facing bug fix — bumps the patch version |
-| `perf:`, `revert:` | appear in the release notes (no bump on their own) |
+| `security:` | a user-facing fix to a vulnerability — listed under Security, ahead of Features; bumps the patch version |
+| `perf:`, `revert:` | appear in the release notes — bump the patch version |
 | `docs:`, `refactor:`, `chore:`, `build:`, `ci:`, `test:`, `style:` | hidden from the release notes |
 
-Anything that isn't a user-facing feature or fix should avoid `feat:`/`fix:` so it
-stays out of the headline sections.
+Anything that isn't a user-facing feature or fix should avoid `feat:`, `fix:` and
+`security:` so it stays out of the headline sections.
 
 ## Reporting issues
 

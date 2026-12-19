@@ -1729,7 +1729,7 @@ def test_expand_compose_vars_missing_host_ref_in_task_env_raises(
 
 
 def test_expand_compose_vars_in_harbor_to_compose_config(tmp_path: Path):
-    """Test end-to-end: compose YAML with variables is expanded before parsing."""
+    """Test end-to-end: variables in compose YAML values are expanded."""
     env_dir = tmp_path / "environment"
     env_dir.mkdir()
 
@@ -1766,6 +1766,303 @@ services:
     assert service.image == _hb(mock_task)
     assert isinstance(service.build, ComposeBuild)
     assert service.build.context == str(env_dir)
+
+
+@pytest.mark.parametrize(
+    ("literal", "expected"),
+    [
+        ("3", "3"),
+        ("-5", "-5"),
+        ("0022", "18"),
+        ("0x1A", "26"),
+        ("18446744073709551615", "18446744073709551615"),
+        ("0xFFFFFFFFFFFFFFFF", "18446744073709551615"),
+        ("-9223372036854775808", "-9223372036854775808"),
+        ("1.0", "1"),
+        ("1.50", "1.5"),
+        ("-0.0", "-0"),
+        ("999999.0", "999999"),
+        ("1000000.0", "1e+06"),
+        ("1234567.5", "1.2345675e+06"),
+        ("0.0001", "0.0001"),
+        ("0.00001", "1e-05"),
+        (".inf", "+Inf"),
+        (".nan", "NaN"),
+        ("true", "true"),
+        ("False", "false"),
+        ("three", "three"),
+    ],
+)
+def test_compose_literal_environment_value_becomes_compose_string(
+    tmp_path: Path, literal: str, expected: str
+):
+    """A number or boolean written in ``environment`` loads as Compose's string.
+
+    Each expected string is what ``docker compose config`` gives for the
+    literal. Pairs either side of a threshold (``999999.0``/``1000000.0``,
+    ``0.0001``/``0.00001``) check where the spelling switches.
+    """
+    mock_task = _write_compose_task(
+        tmp_path,
+        f"""\
+services:
+  main:
+    image: ${{MAIN_IMAGE_NAME}}
+  sim:
+    image: python:3.12
+    environment:
+      VALUE: {literal}
+      UNSET:
+  listed:
+    image: python:3.12
+    environment:
+      - LISTED=3
+      - PASSED_THROUGH
+""",
+    )
+
+    result = harbor_to_compose_config(mock_task)
+
+    assert result.services["sim"].environment == {"VALUE": expected, "UNSET": None}
+    assert result.services["listed"].environment == ["LISTED=3", "PASSED_THROUGH"]
+
+
+@pytest.mark.parametrize(
+    "literal",
+    [
+        "18446744073709551616",
+        "-9223372036854775809",
+        "0x52908400098527886E0F7030069857D2E4169EE7",
+    ],
+)
+def test_compose_literal_environment_integer_outside_64_bits_raises(
+    tmp_path: Path, literal: str
+):
+    """An integer outside the 64-bit range fails rather than change its text.
+
+    Compose keeps the hex value as written and turns the decimal ones into
+    floats, and the spelling is gone once parsed, so neither can be matched.
+    """
+    mock_task = _write_compose_task(
+        tmp_path,
+        f"""\
+services:
+  main:
+    image: ${{MAIN_IMAGE_NAME}}
+    environment:
+      ADDR: {literal}
+""",
+    )
+
+    with pytest.raises(ValueError, match="ADDR in service 'main'.*Quote the value"):
+        harbor_to_compose_config(mock_task)
+
+
+@pytest.mark.parametrize(
+    ("reference", "host_value", "expected"),
+    [
+        ("${SUBST_VALUE:-3.10}", None, "3.10"),
+        ("${SUBST_VALUE:-0022}", None, "0022"),
+        ("${SUBST_VALUE:-False}", None, "False"),
+        ("${SUBST_VALUE:-}", None, ""),
+        ("${SUBST_VALUE}", "3.10", "3.10"),
+        ("${SUBST_VALUE}", "a: b", "a: b"),
+        ("${SUBST_VALUE}", "abc #def", "abc #def"),
+        ("${SUBST_VALUE}", 'say "hi"', 'say "hi"'),
+        ("${SUBST_VALUE}", "one\nTWO: 2", "one\nTWO: 2"),
+    ],
+)
+def test_compose_substituted_value_keeps_its_text(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    reference: str,
+    host_value: str | None,
+    expected: str,
+):
+    """A substituted value is the exact text, written plain, quoted or in a list.
+
+    It is never read as YAML: as in Compose, ``3.10`` is not the number 3.1,
+    an empty default is an empty string, and ``: `` or `` #`` in a host
+    value does not change the file.
+    """
+    if host_value is None:
+        monkeypatch.delenv("SUBST_VALUE", raising=False)
+    else:
+        monkeypatch.setenv("SUBST_VALUE", host_value)
+    mock_task = _write_compose_task(
+        tmp_path,
+        f"""\
+services:
+  main:
+    image: ${{MAIN_IMAGE_NAME}}
+  plain:
+    image: python:3.12
+    environment:
+      VALUE: {reference}
+      AFTER: kept
+  quoted:
+    image: python:3.12
+    environment:
+      VALUE: "{reference}"
+  listed:
+    image: python:3.12
+    environment:
+      - VALUE={reference}
+""",
+    )
+
+    result = harbor_to_compose_config(mock_task)
+
+    assert result.services["plain"].environment == {"VALUE": expected, "AFTER": "kept"}
+    assert result.services["quoted"].environment == {"VALUE": expected}
+    assert result.services["listed"].environment == [f"VALUE={expected}"]
+
+
+def test_compose_reference_in_typed_field_converts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A reference substituted into a typed field arrives as text.
+
+    Fields typed int, bool or float read the text as that type. Fields that
+    take a string or a number keep the text, which Compose reads the same
+    way as the number when it runs the converted file. ``${CPUS}`` and
+    ``${MEMORY}`` are filled from the task's limits.
+    """
+    for name in ("INIT", "RETRIES", "NOFILE", "PIDS", "SHM", "PORT", "EXPOSE"):
+        monkeypatch.delenv(name, raising=False)
+    mock_task = _write_compose_task(
+        tmp_path,
+        """\
+services:
+  main:
+    image: ${MAIN_IMAGE_NAME}
+    cpus: ${CPUS}
+    mem_limit: ${MEMORY}
+    init: ${INIT:-true}
+    healthcheck:
+      test: [CMD, "true"]
+      retries: ${RETRIES:-3}
+    ulimits:
+      nofile: ${NOFILE:-65535}
+    pids_limit: ${PIDS:-100}
+    shm_size: ${SHM:-1024}
+    ports: ["${PORT:-8080}"]
+    expose: ["${EXPOSE:-9000}"]
+""",
+    )
+    mock_task.config.environment.cpus = 2
+    mock_task.config.environment.memory_mb = 8192
+
+    service = harbor_to_compose_config(
+        mock_task, compose_allow=frozenset({"external-resources"})
+    ).services["main"]
+
+    assert service.cpus == 2.0
+    assert service.mem_limit == "8192m"
+    assert service.init is True
+    assert service.healthcheck is not None
+    assert service.healthcheck.retries == 3
+    assert service.ulimits == {"nofile": 65535}
+    assert service.pids_limit == "100"
+    assert service.shm_size == "1024"
+    assert service.ports == ["8080"]
+    assert service.expose == ["9000"]
+
+
+@pytest.mark.parametrize(
+    ("written", "expected"),
+    [
+        ("http://$${ESCAPED:-172.30.0.2}:5000", "http://$${ESCAPED:-172.30.0.2}:5000"),
+        ("http://${ESCAPED:-172.30.0.2}:5000", "http://172.30.0.2:5000"),
+        ("$$${ESCAPED:-d}", "$$d"),
+        ("echo $$HOME", "echo $$HOME"),
+    ],
+)
+def test_compose_dollar_escape_is_left_for_compose(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, written: str, expected: str
+):
+    """``$$`` is Compose's escape for ``$``; it is kept, not substituted into."""
+    monkeypatch.delenv("ESCAPED", raising=False)
+    mock_task = _write_compose_task(
+        tmp_path,
+        f"""\
+services:
+  main:
+    image: ${{MAIN_IMAGE_NAME}}
+    command: ["sh", "-c", "{written}"]
+""",
+    )
+
+    result = harbor_to_compose_config(mock_task)
+
+    assert result.services["main"].command == ["sh", "-c", expected]
+
+
+def test_compose_reference_in_key_is_not_expanded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """As in Compose, only values are substituted; a key stays as written."""
+    monkeypatch.setenv("KEY_NAME", "RENAMED")
+    mock_task = _write_compose_task(
+        tmp_path,
+        """\
+services:
+  main:
+    image: ${MAIN_IMAGE_NAME}
+    environment:
+      ${KEY_NAME}: ${KEY_NAME}
+""",
+    )
+
+    result = harbor_to_compose_config(mock_task)
+
+    assert result.services["main"].environment == {"${KEY_NAME}": "RENAMED"}
+
+
+@pytest.mark.parametrize(
+    "service_yaml",
+    ["    command: [echo, ${MSG:-hi}]\n", "    environment: {A: ${MSG:-hi}}\n"],
+)
+def test_compose_unquoted_reference_in_flow_collection_fails_to_parse(
+    tmp_path: Path, service_yaml: str
+):
+    """An unquoted ``${...}`` inside ``[...]`` or ``{...}`` is not valid YAML.
+
+    The file is parsed before substitution, as in Compose, which rejects it
+    too. Quoting the reference fixes both.
+    """
+    mock_task = _write_compose_task(
+        tmp_path, "services:\n  main:\n    image: ${MAIN_IMAGE_NAME}\n" + service_yaml
+    )
+
+    with pytest.raises(yaml.YAMLError):
+        harbor_to_compose_config(mock_task)
+
+
+def test_compose_values_reached_through_an_alias_are_expanded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Values reached through a YAML alias are expanded at every use."""
+    monkeypatch.delenv("SHARED_VALUE", raising=False)
+    mock_task = _write_compose_task(
+        tmp_path,
+        """\
+x-env: &env
+  SHARED: ${SHARED_VALUE:-3.10}
+services:
+  main:
+    image: ${MAIN_IMAGE_NAME}
+    environment: *env
+  sidecar:
+    image: python:3.12
+    environment: *env
+""",
+    )
+
+    result = harbor_to_compose_config(mock_task)
+
+    assert result.services["main"].environment == {"SHARED": "3.10"}
+    assert result.services["sidecar"].environment == {"SHARED": "3.10"}
 
 
 def test_harbor_to_compose_config_compose_yaml_build_without_image_gets_stable_tag(

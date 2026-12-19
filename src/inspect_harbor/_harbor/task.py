@@ -24,6 +24,10 @@ from inspect_harbor._harbor.local import filter_entries, list_local_dataset_task
 from inspect_harbor._harbor.models import NetworkMode
 from inspect_harbor._harbor.registry import resolve_registry_dataset
 from inspect_harbor._harbor.scorer import harbor_scorer
+from inspect_harbor._harbor.setup import (
+    ENVIRONMENT_SERVICES_METADATA_KEY,
+    harbor_setup,
+)
 from inspect_harbor._harbor.task_dir import HarborTask
 
 logger = logging.getLogger(__name__)
@@ -112,8 +116,32 @@ def harbor(
         for ht, sid in zip(harbor_task_objects, sample_ids, strict=True)
     ]
 
+    # We run a task on Modal as a single sandbox, so only one compose service
+    # would start. Running without the other services would produce
+    # misleading scores. The services are those of the converted environment,
+    # so the refusal and the conversion cannot disagree about a compose file.
+    if sandbox_env_name == "modal":
+        multi_service = [
+            ht.name
+            for ht, sample in zip(harbor_task_objects, samples, strict=True)
+            if ENVIRONMENT_SERVICES_METADATA_KEY in (sample.metadata or {})
+        ]
+        if multi_service:
+            raise NotImplementedError(
+                "Harbor task features not yet supported by inspect_harbor:\n  - "
+                "Tasks with more than one compose service are not supported on "
+                f"Modal (`environment/docker-compose.yaml`): {multi_service}"
+            )
+
+    # The setup solver is only attached when a sample needs it, so the plan
+    # of every other task is unchanged.
+    needs_setup = any(
+        ENVIRONMENT_SERVICES_METADATA_KEY in (s.metadata or {}) for s in samples
+    )
+
     return Task(
         dataset=samples,
+        setup=harbor_setup() if needs_setup else None,
         solver=react(
             tools=[bash(timeout=300), python(timeout=300), update_plan()],
             compaction=CompactionEdit(),

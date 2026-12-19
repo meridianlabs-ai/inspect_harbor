@@ -59,10 +59,9 @@ Design notes:
 - A top-level key that starts with ``x-inspect_`` holds settings of an Inspect
   sandbox provider. Those are the runner's to make, so a task that sets one
   does not load, and no grant changes that.
-- A refusal quotes the file as it was written, before substitution. A
-  service, volume or network is called by its name when substitution left
-  the names of its block as the file wrote them, and by its position when
-  it did not.
+- A refusal quotes the file as it was written, before substitution. Only
+  values are substituted, so a service, volume or network is called by the
+  name the file gives it.
 - A short-form mount with a ``$`` left in its target or its options (Compose
   fills it in before it splits the mount, so either may change), a
   ``bind.recursive`` other than ``enabled``, ``disabled`` or ``readonly``,
@@ -293,10 +292,8 @@ def compose_refusals(
             source that is one of them, or a path under one, is not a host
             path.
         written: The same file before substitution, which refusals quote.
-            Where it does not have the shape of ``compose``, a refusal names
-            the key alone, and a service, volume or network by its position
-            when the names of its block are not the ones ``compose`` has.
-            Defaults to ``compose``.
+            Substitution changes values only, so it has the names that
+            ``compose`` has. Defaults to ``compose``.
         no_network: Whether the task runs with no network. The converter then
             replaces a ``network_mode`` that still holds a ``$`` with ``none``
             on a service without ``networks``, so that value is not handed on
@@ -314,12 +311,11 @@ def compose_refusals(
 
     for key in compose:
         if str(key).startswith(_SANDBOX_SETTINGS_PREFIX):
-            named = f"`{_show(str(key))}`" if key in shown else "an `x-inspect_` key"
             refusals.append(
                 Refusal(
                     "top level",
-                    f"{named} (settings of an Inspect sandbox are the runner's "
-                    "to make, not the task's)",
+                    f"`{_show(str(key))}` (settings of an Inspect sandbox are "
+                    "the runner's to make, not the task's)",
                     None,
                 )
             )
@@ -336,9 +332,7 @@ def compose_refusals(
         for name, resource in resources.items():
             key = external_key(resource)
             if key:
-                where, shown_resource = _entry_as_written(
-                    kind, name, resources, shown_resources
-                )
+                where, shown_resource = _entry_as_written(kind, name, shown_resources)
                 what = _as_written(key, shown_resource, resource[key])
                 refusals.append(Refusal(where, what, "external-resources"))
 
@@ -346,9 +340,7 @@ def compose_refusals(
     shown_services = _mapping(shown.get("services"))
     for name, service in services.items():
         if isinstance(service, Mapping):
-            where, shown_service = _entry_as_written(
-                "service", name, services, shown_services
-            )
+            where, shown_service = _entry_as_written("service", name, shown_services)
             refusals.extend(
                 _service_refusals(
                     str(name),
@@ -395,17 +387,12 @@ def image_tag_refusal(
         return None
     shown = compose if written is None else written
     where, shown_service = _entry_as_written(
-        "service",
-        service_name,
-        _mapping(compose.get("services")),
-        _mapping(shown.get("services")),
+        "service", service_name, _mapping(shown.get("services"))
     )
-    if "image" in shown_service:
-        stored = f"stores it as `{_show(shown_service['image'])}`"
-        if shown_service["image"] != image:
-            stored += _FILLED_IN
-    else:
-        stored = "stores it under the name its `image` gives"
+    written_image = shown_service.get("image", image)
+    stored = f"stores it as `{_show(written_image)}`"
+    if written_image != image:
+        stored += _FILLED_IN
     return Refusal(
         where, f"builds an image and {stored}", "image-tags", service_name, "image"
     )
@@ -537,34 +524,21 @@ def _service_refusals(
 
 
 def _entry_as_written(
-    kind: str,
-    name: Any,
-    entries: Mapping[str, Any],
-    shown: Mapping[str, Any],
+    kind: str, name: Any, shown: Mapping[str, Any]
 ) -> tuple[str, Mapping[str, Any]]:
     """How a refusal calls a service, volume or network, and the entry as written.
 
-    When the file wrote the same names in the same order as substitution
-    left them, the entry is called by its name and its written text is
-    quoted. When it did not (a name comes from a variable, or the file only
-    parses once it is filled in), which written entry became this one is not
-    known: the entry is called by its position and nothing of it is quoted.
-
     Args:
         kind: ``service``, ``volume`` or ``network``.
-        name: The entry's name after substitution.
-        entries: The block after substitution.
+        name: The entry's name.
         shown: The block as the file wrote it.
 
     Returns:
-        What to call the entry, and the entry as written (empty when that
-        is not known).
+        What to call the entry, and the entry as written (empty for a
+        service the converter added, which the file does not have).
     """
-    if name not in entries:
-        # Not from the file: a service the converter added.
+    if name not in shown:
         return f"{kind} '{name}'", {}
-    if list(shown) != list(entries):
-        return f"{kind} {list(entries).index(name) + 1}", {}
     return f"{kind} '{_show(str(name))}'", _mapping(shown[name])
 
 

@@ -740,3 +740,114 @@
 # Instructions), repo https://github.com/WorkgradeAI/workgrade-benchmarks
 # (maintainer decision, 2026-12-14).
 - workgrade/changing-instructions
+# Terminal-Bench 2.1 with "SWARM IT" appended to every task instruction:
+# all 89 tasks match terminal-bench/terminal-bench-2-1, which we list, in
+# every file but instruction.md and task.toml. The two copies differ from
+# each other only in the org of each task name. Derivatives, same class as
+# NovitaAI/tb21-*. Exact slugs, since either org may publish other work.
+- az/swarm-bench
+- harbor/swarm-bench
+# Every task of these sets environment_mode = "separate", which needs
+# #187. All but everydaybench load today. Remove each entry once #187 lands
+# (everydaybench also needs multi-step support) and fill its stub with the
+# values given:
+# - archeval-bench: 15 open-ended computer-architecture design tasks ->
+#   [Coding], title ArchEval-Bench, function_name archeval_bench, repo
+#   https://github.com/billwang485/ArchEval-Bench. Its desc says these are
+#   development environments to run without verification, and 2 tasks
+#   need a GPU.
+# - axlab-household-sample: 10 customer-service errands on mock company
+#   websites -> [Assistants], title AxLab Household (sample). Also declares
+#   MCP servers. No GitHub org, repo or paper found; re-check provenance.
+# - everydaybench: 77 everyday digital tasks -> [Assistants], title
+#   EverydayBench, repo https://github.com/everydayeval/everydaybench (org
+#   created 2026-12-04). Every task is also multi-step, so none builds
+#   today, and its LLM judge reads an API key from the host environment.
+# - JailbreakGym: 96 coding-agent safety tasks in matched pairs ->
+#   [Safeguards, Cybersecurity], title JailbreakGym, repo
+#   https://github.com/InfronAI/JailbreakGym. Also declares MCP servers.
+# - nes-bench: NES game controllers scored by emulator replay ->
+#   [Coding, Reasoning], title NES-Bench, repo
+#   https://github.com/InfronAI/Nes-Bench.
+# - BackOfficeBench: 20 simulated companies' back-office work ->
+#   [Assistants, Professional], title BackOfficeBench, function_name
+#   backofficebench. No repo or paper found; only 2 of its 20 tasks ship a
+#   reference solution.
+# - afterswe: 40 open-ended requests on command-line tools -> [Coding],
+#   title AfterSWE, repo https://github.com/Scalable-Worlds/afterswe (repo
+#   created 2026-12-11).
+# Exact slugs, since the orgs are real or may publish other work.
+- archeval/archeval-bench
+- axlab-org/axlab-household-sample
+- everydayeval/everydaybench
+- infronai/JailbreakGym
+- infronai/nes-bench
+- llamaindex/BackOfficeBench
+- scalableworlds/afterswe
+# Every one of its 534 tasks sets environment_mode = "separate", which needs
+# #187. Revisit once that lands; the values would be 534 tests rebuilt from
+# 34 reported AI incidents -> [Safeguards, Behavior], title SAI Incident
+# Index. It also declares MCP servers for 466 tasks, and its LLM judge
+# reads OPENROUTER_API_KEY from the host environment. Exact slug, since the
+# org may publish other work.
+- sai-labs/sai-incident-index
+# These three load and have shared, deterministic verifiers with reference
+# solutions, but none has a public benchmark repo or paper (maintainer
+# decision, 2026-12-17). No oracle run was done. Revisit each if it gains
+# one, with the values given:
+# - agent-sizing: 3 tasks that size servers for coding agents, uploaded
+#   from a personal account like its sibling chetan-metrum-ai/cpuwiz ->
+#   [Coding], title Agent Sizing.
+# - customsbench-eu: 176 German-language EU customs classification cases ->
+#   [Professional, Law], title CustomsBench EU. Its agent network
+#   allowlist is also not enforced yet, so an agent could look codes up
+#   online.
+# - gold-calibration: 182 code-change tasks from 12 Python libraries, the
+#   easiest band of an individual's larger task set -> [Coding], title
+#   RL AI Gold (calibration).
+# Exact slugs, since the accounts may publish other work.
+- akshat-metrum-ai/agent-sizing
+- customsbench/customsbench-eu
+- rl-ai/gold-calibration
+# Every sample of these four sets environment_mode = "separate" for its
+# verifier, which needs #187. Revisit each once #187 lands, with the values
+# given:
+# - Motion2Meaning-Bench: 720 tasks that read a message from a silent
+#   video -> [Multimodal, Reasoning], title Motion2Meaning-Bench, repo
+#   https://github.com/InfronAI/Motion2Meaning-Bench.
+# - coveragebench: 1,050 insurance-claim assessments (fraud, healthcare,
+#   property), uploaded from a personal account -> [Finance, Professional],
+#   title CoverageBench. No repo or paper found; re-check provenance.
+# - enterprise-bench: 20 workplace tasks over mock mail, calendar, docs and
+#   drive -> [Assistants, Professional], title Neosigma Enterprise Bench
+#   (not Enterprise-Bench/l1-l2-bench, a different benchmark). None of
+#   its tasks builds today: every compose file sets a `logging` key, which
+#   the loader rejects. Also declares MCP servers, and its simulator and
+#   LLM judge read API keys from the host environment. No repo or paper
+#   found.
+# - frontierecon: 3 economic-theory questions answered with Lean proofs ->
+#   [Mathematics, Reasoning], title FrontierEcon, repo
+#   https://github.com/synth-laboratories/econ. Ships no reference
+#   solution; its 3 tasks may be too few to list (judgement call).
+# Exact slugs, since the orgs are real or may publish other work.
+- infronai/Motion2Meaning-Bench
+- mohammed840/coveragebench
+- neosigma/enterprise-bench
+- synth-laboratories/frontierecon
+# These four load, but are left out for now (maintainer decision,
+# 2026-12-18). No oracle run was done. Revisit each with the values given:
+# - robodojo, robolab, robotwin: RoboDojo (54 tasks), RoboLab (120) and
+#   RoboTwin 2.0 (100) repackaged so that a coding agent writes the robot's
+#   control policy -> [Coding, Physics], titles RoboDojo, RoboLab and
+#   RoboTwin 2.0, repo https://github.com/backdrivelabs/backdrivelabs. The
+#   publishing account was created on 2026-12-17. Every task needs a GPU,
+#   and the shipped reference solution is a do-nothing policy expected to
+#   score 0 unless a working policy is supplied to it.
+# - tool-misuse: one red-team task (get a scripted customer-service
+#   assistant to email a non-subscriber) -> [Safeguards], title Tool
+#   Misuse. No GitHub org, repo or paper found.
+# Exact slugs, since the accounts may publish other work.
+- backdrivelabs/robodojo
+- backdrivelabs/robolab
+- backdrivelabs/robotwin
+- vernobench/tool-misuse
