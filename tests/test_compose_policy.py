@@ -296,7 +296,16 @@ def test_mounts_outside_the_task_or_writable_need_a_grant(
     "home,mount,expected",
     [
         ("/home/someone", "~/.ssh:/keys:ro", {"host-binds"}),
-        ("/home/someone", "~cache/models:/models:ro", {"host-binds"}),
+        # Compose has read a ``~`` followed by a name both as that name in the
+        # home directory and as a path of its own.
+        ("/home/someone", "~cache/models:/models:ro", {"docker-socket", "host-binds"}),
+        ("/var", "~run/docker.sock:/s", {"docker-socket", "host-binds"}),
+        (
+            "/var",
+            "{type: bind, source: ~run, target: /host-run, read_only: true}",
+            {"docker-socket", "host-binds"},
+        ),
+        ("/home/someone", "~:/home:ro", {"host-binds"}),
         (
             "/home/someone",
             "~/../../var/run:/host-run:ro",
@@ -308,8 +317,6 @@ def test_mounts_outside_the_task_or_writable_need_a_grant(
             {"docker-socket", "host-binds"},
         ),
         ("/home/someone", "~/../../var/run/docker.sock:/s", {"docker-socket"}),
-        # ``~run`` is ``run`` in the home directory, not the home of a user.
-        ("/var", "~run:/host-run:ro", {"docker-socket", "host-binds"}),
         # The task's own directory is not reached by way of the home directory.
         ("{environment}", "~/setup.json:/setup.json:ro", {"host-binds"}),
         # Compose leaves the ``~`` in place when no home directory is set.
@@ -323,7 +330,7 @@ def test_mount_source_under_the_home_directory_is_judged_as_compose_reads_it(
     mount: str,
     expected: set[str],
 ):
-    """``~`` is the home directory and the rest a path under it, ``..`` included."""
+    """``~`` or ``~/`` is the home directory, the rest a path under it, ``..`` included."""
     environment = task_dir / "environment"
     if home is None:
         monkeypatch.delenv("HOME")
@@ -333,6 +340,81 @@ def test_mount_source_under_the_home_directory_is_judged_as_compose_reads_it(
     compose_yaml = f"services:\n  main:\n    volumes:\n      - {entry}\n"
 
     assert _grants(compose_yaml, environment) == expected
+
+
+@pytest.mark.parametrize(
+    "compose_yaml,where,what",
+    [
+        # Each reaches the sandbox as the plain spelling: an external network
+        # named ``host``, a build context of ``/home``, the Docker socket, a
+        # bind mount, ``privileged`` and ``SYS_ADMIN``.
+        (
+            "services:\n  main:\n    networks: [hostnet]\n"
+            "networks:\n"
+            "  hostnet: {!!binary ZXh0ZXJuYWw=: true, name: host}\n",
+            "`networks.hostnet`",
+            "a key written as `!!binary`",
+        ),
+        (
+            "services:\n  main:\n    !!binary cHJpdmlsZWdlZA==: true\n",
+            "`services.main`",
+            "a key written as `!!binary`",
+        ),
+        (
+            "services:\n  side:\n    build: {context: !!binary L2hvbWU=}\n",
+            "`services.side.build.context`",
+            "a value written as `!!binary`",
+        ),
+        (
+            "services:\n  main:\n    volumes:\n      - /tmp/data:/data:ro\n"
+            "      - !!binary L3Zhci9ydW4vZG9ja2VyLnNvY2s6L3Zhci9ydW4vZG9ja2VyLnNvY2s=\n",
+            "`services.main.volumes[1]`",
+            "a value written as `!!binary`",
+        ),
+        (
+            "services:\n  main:\n    volumes:\n"
+            "      - {type: !!binary YmluZA==, source: /var/run/docker.sock,"
+            " target: /var/run/docker.sock}\n",
+            "`services.main.volumes[0].type`",
+            "a value written as `!!binary`",
+        ),
+        (
+            "services:\n  main:\n    cap_add: !!set {SYS_ADMIN: null}\n",
+            "`services.main.cap_add`",
+            "a value written as `!!set`",
+        ),
+        (
+            "services:\n  main:\n    cap_add: !!pairs [SYS_ADMIN: null]\n",
+            "`services.main.cap_add[0]`",
+            "a value written as `!!pairs` or `!!omap`",
+        ),
+        ("!!binary c2VydmljZXM6IHt9\n", "top level", "a value written as `!!binary`"),
+    ],
+)
+def test_key_or_value_that_is_not_plain_yaml_cannot_be_granted(
+    task_dir: Path, compose_yaml: str, where: str, what: str
+):
+    """A file is read as text, numbers, booleans, lists and mappings, or not at all."""
+    environment = task_dir / "environment"
+    refusals = compose_refusals(yaml.safe_load(compose_yaml), environment)
+
+    assert [(r.where, r.what.split(" (")[0], r.grant) for r in refusals] == [
+        (where, what, None)
+    ]
+    task = _write_compose(task_dir, compose_yaml)
+    with pytest.raises(ValueError, match="not supported, no grant") as error:
+        harbor_to_compose_config(task, compose_allow=frozenset(COMPOSE_GRANTS))
+    assert f"  - {where}: {what}" in str(error.value)
+
+
+def test_date_in_a_compose_file_is_read_as_its_text(task_dir: Path):
+    """An unquoted date is plain: it can only become the text of that date."""
+    compose_yaml = (
+        "services:\n  main:\n    image: ${MAIN_IMAGE_NAME}\n"
+        "    labels: {built: 2024-01-01, 2024-01-02: at 2001-12-14T21:59:43Z}\n"
+    )
+
+    assert _grants(compose_yaml, task_dir / "environment") == set()
 
 
 def test_sidecar_may_share_the_network_of_the_main_the_converter_adds(task_dir: Path):

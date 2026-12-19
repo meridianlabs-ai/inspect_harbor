@@ -33,8 +33,11 @@ Design notes:
   Docker socket included, so it needs ``docker-socket`` and ``host-binds``
   both, and its refusal says that the source is not known. So does a
   one-field mount with a ``$``, and a long-form mount whose ``type`` holds
-  one. A source that starts with ``~`` is judged as Compose reads it, the
-  home directory followed by the rest, and is never one of the task's files.
+  one. A source that is ``~`` or starts with ``~/`` is judged as Compose
+  reads it, the home directory followed by the rest. A ``~`` followed by a
+  name has been read in more than one way by Compose, as that name in the
+  home directory or as a path of its own, so it needs both grants too. No
+  source that starts with ``~`` is one of the task's files.
 - ``network_mode`` may be ``bridge``, ``none``, ``default`` or
   ``service:<name>`` for a service the file declares or for ``main``, which
   the converter adds to a file without one. Any other value names the
@@ -50,6 +53,13 @@ Design notes:
   inside the task and needs ``host-binds``.
 - Booleans are read as Inspect's compose model reads them, so ``privileged:
   "yes"`` is privileged.
+- The rules read mappings, lists, text, numbers, booleans, nulls and dates.
+  YAML can also write binary data (``!!binary``), a set or a list of pairs.
+  Compose reads binary data as the text it encodes, and Inspect's compose
+  model turns all three into text and lists on the way to the sandbox, so
+  they would be handed on as something the rules had not read. A file that
+  holds one, as a key or as a value, does not load, and no grant changes
+  that.
 - A GPU request under ``deploy`` (``driver: nvidia`` or none, capabilities of
   a GPU) needs no grant, like ``gpus`` in ``task.toml``. Any other device
   reservation is a device.
@@ -81,6 +91,7 @@ import json
 import os
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -158,6 +169,9 @@ _INSIDE_NETWORK_MODES = frozenset({"", "bridge", "none", "default"})
 # What a GPU request may say (the NVIDIA runtime's capability names).
 _GPU_CAPABILITIES = frozenset({"gpu", "nvidia", "compute", "utility"})
 _BOOL = TypeAdapter(bool)
+# What a YAML scalar may be for the rules to read it. A date is here because
+# it can only become the text of a date.
+_PLAIN_SCALARS = (str, int, float, bool, type(None), date)
 # Added to a quoted value that substitution changed.
 _FILLED_IN = ", as the environment fills it in"
 # Added to a mount whose source is a path in the task that is not there.
@@ -300,9 +314,12 @@ def compose_refusals(
             and is not judged.
 
     Returns:
-        Every refusal found, in file order.
+        Every refusal found, in file order. For a mapping with a key or value
+        the rules cannot read (see ``_unreadable_refusals``), only those.
     """
-    refusals: list[Refusal] = []
+    refusals = _unreadable_refusals(compose)
+    if refusals:
+        return refusals
     paths = _TaskPaths(
         base=Path(environment_dir), root=Path(os.path.realpath(environment_dir))
     )
@@ -437,6 +454,51 @@ def enforce_compose_policy(
             "run on inspect_harbor as written."
         )
     raise ValueError("\n".join(lines))
+
+
+def _unreadable_refusals(node: Any, where: str = "") -> list[Refusal]:
+    """Refusals for each key or value that is not plain YAML.
+
+    Plain is a mapping, a list, text, a number, a boolean, a null or a date.
+    Anything else (``!!binary``, ``!!set``, ``!!pairs``, ``!!omap``) reaches
+    the sandbox as text or a list that no rule read, so nothing grants it.
+
+    Args:
+        node: The parsed file, or a part of it.
+        where: The path to ``node`` from the top of the file.
+    """
+    if isinstance(node, Mapping):
+        refusals: list[Refusal] = []
+        for key, value in node.items():
+            if not isinstance(key, _PLAIN_SCALARS):
+                what = f"a key written as {_yaml_tag(key)}"
+                refusals.append(
+                    Refusal(f"`{where}`" if where else "top level", what, None)
+                )
+                continue
+            below = f"{where}.{_show(str(key))}" if where else _show(str(key))
+            refusals.extend(_unreadable_refusals(value, below))
+        return refusals
+    if isinstance(node, list):
+        return [
+            refusal
+            for index, item in enumerate(node)
+            for refusal in _unreadable_refusals(item, f"{where}[{index}]")
+        ]
+    if isinstance(node, _PLAIN_SCALARS):
+        return []
+    what = f"a value written as {_yaml_tag(node)}"
+    return [Refusal(f"`{where}`" if where else "top level", what, None)]
+
+
+def _yaml_tag(node: Any) -> str:
+    if isinstance(node, bytes):
+        return "`!!binary` (write it as plain text)"
+    if isinstance(node, (set, frozenset)):
+        return "`!!set` (write it as a list)"
+    if isinstance(node, tuple):
+        return "`!!pairs` or `!!omap` (write it as a list or a mapping)"
+    return f"`{type(node).__name__}`"
 
 
 def _service_refusals(
@@ -620,7 +682,7 @@ def _mount_grants(
         return unknown, _NOT_KNOWN
     judged = _home_path(source) if source.startswith("~") else source
     if judged is None:
-        return unknown, ""
+        return unknown, ""  # see ``_home_path``
     if _is_docker_socket(judged, paths):
         return ["docker-socket"], ""
     if _holds_docker_socket(judged, paths):
@@ -728,13 +790,17 @@ def _is_url_context(context: str) -> bool:
 def _home_path(source: str) -> str | None:
     """A source that starts with ``~`` as Compose reads it.
 
-    Compose puts the home directory in place of the ``~`` and reads the rest
-    as a path under it, so ``~/../../var/run`` is ``/var/run`` and ``~name``
-    is ``name`` in the home directory. ``None`` when ``HOME`` is not set:
-    Compose then leaves the ``~`` in place.
+    Compose puts the home directory in place of a ``~`` that stands alone or
+    is followed by ``/``, and reads the rest as a path under it, so
+    ``~/../../var/run`` is ``/var/run``. ``None`` when the path is not known
+    here: ``HOME`` is not set, and Compose then leaves the ``~`` in place, or
+    the ``~`` is followed by a name, which Compose has read both as that name
+    in the home directory and as a path of its own.
     """
     home = os.environ.get("HOME")
-    return os.path.normpath(f"{home}/{source[1:]}") if home else None
+    if not home or source[1:2] not in ("", "/"):
+        return None
+    return os.path.normpath(f"{home}/{source[1:]}")
 
 
 def _is_docker_socket(source: str, paths: _TaskPaths) -> bool:
