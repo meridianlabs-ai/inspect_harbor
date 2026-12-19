@@ -63,7 +63,9 @@ LISTING_DESC_MAX = 100
 MAX_SKIPPED = 10
 # Names a generated task function must not take: they would replace the
 # decorator in ``_tasks.py`` or a package export in ``inspect_harbor``.
-RESERVED_FUNCTION_NAMES = frozenset({"task", "harbor", "harbor_scorer", "oracle"})
+RESERVED_FUNCTION_NAMES = frozenset(
+    {"task", "harbor", "harbor_scorer", "harbor_setup", "oracle", "default_agent"}
+)
 # Prefix for auto-derived names that would otherwise start with a digit. A
 # leading ``_`` would hide the function from ``from inspect_harbor import *``.
 LEADING_DIGIT_PREFIX = "ds_"

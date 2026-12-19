@@ -48,7 +48,7 @@ Inspect Harbor bridges Harbor tasks to the Inspect AI evaluation framework using
 | **task.toml[task]** | [`Sample.metadata`](https://inspect.aisi.org.uk/datasets.html#dataset-samples) | Task name, description, authors, keywords |
 | **task.toml[metadata]** | [`Sample.metadata`](https://inspect.aisi.org.uk/datasets.html#dataset-samples) | Arbitrary custom fields (difficulty, category, tags) |
 | **task.toml[verifier]** | Scorer timeout/env vars | Timeout, env vars, and user for verifier execution |
-| **task.toml[agent]** | Agent solver env vars/user | Environment variables and user for agent execution. Agent `timeout_sec` is ignored. |
+| **task.toml[agent]** | Default agent and Oracle solver user | `user` is the user the default agent's tools and the Oracle solver's solution script run as (see [Agents and Solvers](agents.qmd#default-agent)). Agent `timeout_sec` is ignored. |
 | **task.toml[solution]** | Oracle solver env vars | Environment variables to set when running the solution script |
 | **task.toml[environment]** | [`SandboxEnvironmentSpec.config`](https://inspect.aisi.org.uk/sandboxing.html#sandbox-environments) | Docker image, target OS (`linux`/`windows`), resource specs (CPU, memory, storage, GPU, internet), MCP servers, healthchecks. Overwrites resource limits in `environment/docker-compose.yaml`. |
 
