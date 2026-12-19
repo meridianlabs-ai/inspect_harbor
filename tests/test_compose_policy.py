@@ -569,10 +569,18 @@ def test_mount_source_that_cannot_be_followed_is_refused(task_dir: Path):
     assert _grants(compose_yaml, task_dir / "environment") == {"host-binds"}
 
 
+@pytest.mark.parametrize("raises", [True, False], ids=["host-raises", "host-does-not"])
 @pytest.mark.parametrize("key_yaml", ['volumes: ["./a\\0b:/x:ro"]', 'build: "./a\\0b"'])
-def test_source_that_is_not_a_path_is_refused(task_dir: Path, key_yaml: str):
-    """A source the system cannot read as a path is not one of the task's files."""
+def test_source_that_is_not_a_path_is_refused(
+    task_dir: Path, key_yaml: str, raises: bool, monkeypatch: pytest.MonkeyPatch
+):
+    """A source no system reads as a path is not one of the task's files.
+
+    Following such a path raises on some hosts and hands it back on others.
+    """
     compose_yaml = f"services:\n  main:\n    {key_yaml}\n"
+    if not raises:
+        monkeypatch.setattr(os.path, "realpath", os.path.normpath)
 
     assert _grants(compose_yaml, task_dir / "environment") == {"host-binds"}
 
