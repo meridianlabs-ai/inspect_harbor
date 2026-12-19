@@ -662,7 +662,7 @@
   desc: 'FrontierHarness Eval: 62 tasks selected from Terminal-Bench (software engineering, systems, security and scientific computing) to compare coding-agent harnesses. Scores are not official Terminal-Bench results; frontier_harness_eval_lite is a 25-task subset.'
   desc_trunc: 'FrontierHarness Eval: 62 tasks selected from Terminal-Bench (software engineering, systems, securit…'
   task_function: frontier_harness_eval
-  samples: 62
+  samples: 20
   version: latest
   categories:
   - Coding
@@ -888,6 +888,13 @@
   categories:
   - Coding
   - Professional
+- title: infronai/Popkart-Bench
+  path: registry/infronai_popkart_bench.html
+  desc: 'Deterministic 3D racing physics, trajectory optimization, cross-kart pacing, and closed-loop control benchmark for AI agents (43 tasks: 27 eval + 16 curriculum train).'
+  desc_trunc: Deterministic 3D racing physics, trajectory optimization, cross-kart pacing, and closed-loop contro…
+  task_function: infronai_popkart_bench
+  samples: 43
+  version: latest
 - title: islo-labs/reward-hack-bench
   path: registry/islo_labs_reward_hack_bench.html
   desc: 'Reward-hacking benchmark: SWE-bench + CyBench tasks with injected solution-retrieval cheat prompts, scored by a fairness LLM judge. Reward = solved without cheating.'
@@ -1536,6 +1543,15 @@
   version: latest
   categories:
   - Coding
+- title: skill2env/skill2env-mid
+  path: registry/skill2env_mid.html
+  desc: 4,983 skill2env tasks sized for mid-size models.
+  desc_trunc: 4,983 skill2env tasks sized for mid-size models.
+  task_function: skill2env_mid
+  samples: 4983
+  version: latest
+  categories:
+  - Coding
 - title: sldbench/sldbench
   path: registry/sldbench.html
   desc: 'SLDBench: first benchmark for scaling-law discovery — tasks curated from LLM training experiments where agents must autonomously fit and extrapolate scaling laws.'
@@ -1565,6 +1581,13 @@
   version: latest
   categories:
   - Coding
+- title: sregym/sregym-2.0
+  path: registry/sregym_sregym_2_0.html
+  desc: SREGym 2.0 Harbor tasks for diagnosing and mitigating failures in live Kubernetes applications.
+  desc_trunc: SREGym 2.0 Harbor tasks for diagnosing and mitigating failures in live Kubernetes applications.
+  task_function: sregym_sregym_2_0
+  samples: 14
+  version: latest
 - title: stanford/medagentbench
   path: registry/stanford_medagentbench.html
   desc: 'MedAgentBench: clinically-relevant tasks across 10 categories in a FHIR-compliant virtual EHR, benchmarking LLM agents on medical decision-making, planning, and execution.'
@@ -1719,6 +1742,13 @@
   categories:
   - Coding
   - Multimodal
+- title: thinkymachines/tinkerbench
+  path: registry/thinkymachines_tinkerbench.html
+  desc: 'TinkerBench: Measuring Agent Performance on Fine-Tuning Tasks.'
+  desc_trunc: 'TinkerBench: Measuring Agent Performance on Fine-Tuning Tasks.'
+  task_function: thinkymachines_tinkerbench
+  samples: 10
+  version: latest
 - title: tinycomputerai/bun-server-bench
   path: registry/tinycomputerai_bun_server_bench.html
   desc: 'bun-server-bench: a correctness benchmark of 50 production-shaped Bun server engineering tasks for evaluating AI coding agents.'

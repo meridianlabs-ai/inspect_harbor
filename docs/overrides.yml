@@ -753,6 +753,9 @@ infra-bench/infra-bench-v1:
   function_name: infra_bench_v1
   title: InfraBench v1
 
+infronai/Popkart-Bench:
+  categories: []
+
 islo-labs/reward-hack-bench:
   categories:
   - Safeguards
@@ -1323,6 +1326,9 @@ snowflake-labs/data-eng-bench:
   - Coding
   repo: https://github.com/Snowflake-Labs/data-eng-bench
 
+sregym/sregym-2.0:
+  categories: []
+
 stanford/medagentbench:
   categories:
   - Professional
@@ -1466,6 +1472,9 @@ thetalab/vector-edit-gym:
   - Coding
   - Multimodal
   title: Vector Edit Gym
+
+thinkymachines/tinkerbench:
+  categories: []
 
 tinycomputerai/bun-server-bench:
   categories:

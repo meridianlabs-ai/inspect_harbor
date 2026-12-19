@@ -27,7 +27,7 @@ def enterprise_bench_l1_l2_bench(
     r"""Enterprise-Bench (L1-L2): DevRev's enterprise agent benchmark — answering L1/L2 support-tier questions (ticket SLAs, triage, customer-account data) over fragmented enterprise systems.
 
     Slug: Enterprise-Bench/l1-l2-bench
-    Latest digest: sha256:834e40f54800287c913cebc9fa8e8273292940436168a56c1c5c72ff8a687e8d
+    Latest digest: sha256:62835328993a7e6f43d49b92717a2f38f4f9dccf3da943b3f7113254554deacf
     """
     return _harbor_base(
         package_name="Enterprise-Bench/l1-l2-bench",
@@ -2135,7 +2135,7 @@ def frontier_harness_eval(
     r"""FrontierHarness Eval: 62 tasks selected from Terminal-Bench (software engineering, systems, security and scientific computing) to compare coding-agent harnesses. Scores are not official Terminal-Bench results; frontier_harness_eval_lite is a 25-task subset.
 
     Slug: frontier-harness-eval/frontier-harness-eval
-    Latest digest: sha256:9236400fc1a6619eb72a663445c580417be9bbbab32f816c7dff76d0a96ab24a
+    Latest digest: sha256:4baf57c495700b3f13a0d6aba1a8712b499e0cdac04ab927805ef1b2c3d25c3b
     """
     return _harbor_base(
         package_name="frontier-harness-eval/frontier-harness-eval",
@@ -2821,6 +2821,37 @@ def infra_bench_v1(
     """
     return _harbor_base(
         package_name="infra-bench/infra-bench-v1",
+        package_ref=ref,
+        dataset_task_names=dataset_task_names,
+        dataset_exclude_task_names=dataset_exclude_task_names,
+        n_tasks=n_tasks,
+        overwrite_cache=overwrite_cache,
+        sandbox_env_name=sandbox_env_name,
+        override_cpus=override_cpus,
+        override_memory_mb=override_memory_mb,
+        override_gpus=override_gpus,
+    )
+
+
+@task
+def infronai_popkart_bench(
+    ref: str = "latest",
+    dataset_task_names: list[str] | None = None,
+    dataset_exclude_task_names: list[str] | None = None,
+    n_tasks: int | None = None,
+    overwrite_cache: bool = False,
+    sandbox_env_name: str = "docker",
+    override_cpus: int | None = None,
+    override_memory_mb: int | None = None,
+    override_gpus: int | None = None,
+) -> Task:
+    r"""Deterministic 3D racing physics, trajectory optimization, cross-kart pacing, and closed-loop control benchmark for AI agents (43 tasks: 27 eval + 16 curriculum train).
+
+    Slug: infronai/Popkart-Bench
+    Latest digest: sha256:450a9e98b3d735b7d22504a4a06770a0b7c5efe59bb5f6c384f9481544a6c7e6
+    """
+    return _harbor_base(
+        package_name="infronai/Popkart-Bench",
         package_ref=ref,
         dataset_task_names=dataset_task_names,
         dataset_exclude_task_names=dataset_exclude_task_names,
@@ -4948,6 +4979,37 @@ def skill2env_lite(
 
 
 @task
+def skill2env_mid(
+    ref: str = "latest",
+    dataset_task_names: list[str] | None = None,
+    dataset_exclude_task_names: list[str] | None = None,
+    n_tasks: int | None = None,
+    overwrite_cache: bool = False,
+    sandbox_env_name: str = "docker",
+    override_cpus: int | None = None,
+    override_memory_mb: int | None = None,
+    override_gpus: int | None = None,
+) -> Task:
+    r"""4,983 skill2env tasks sized for mid-size models
+
+    Slug: skill2env/skill2env-mid
+    Latest digest: sha256:cf4e5e964c5b8bf5b87469355e6807673f2623223ea988b7b5995ec3a4b33384
+    """
+    return _harbor_base(
+        package_name="skill2env/skill2env-mid",
+        package_ref=ref,
+        dataset_task_names=dataset_task_names,
+        dataset_exclude_task_names=dataset_exclude_task_names,
+        n_tasks=n_tasks,
+        overwrite_cache=overwrite_cache,
+        sandbox_env_name=sandbox_env_name,
+        override_cpus=override_cpus,
+        override_memory_mb=override_memory_mb,
+        override_gpus=override_gpus,
+    )
+
+
+@task
 def sldbench(
     ref: str = "latest",
     dataset_task_names: list[str] | None = None,
@@ -5028,6 +5090,37 @@ def snowflake_labs_data_eng_bench(
     """
     return _harbor_base(
         package_name="snowflake-labs/data-eng-bench",
+        package_ref=ref,
+        dataset_task_names=dataset_task_names,
+        dataset_exclude_task_names=dataset_exclude_task_names,
+        n_tasks=n_tasks,
+        overwrite_cache=overwrite_cache,
+        sandbox_env_name=sandbox_env_name,
+        override_cpus=override_cpus,
+        override_memory_mb=override_memory_mb,
+        override_gpus=override_gpus,
+    )
+
+
+@task
+def sregym_sregym_2_0(
+    ref: str = "latest",
+    dataset_task_names: list[str] | None = None,
+    dataset_exclude_task_names: list[str] | None = None,
+    n_tasks: int | None = None,
+    overwrite_cache: bool = False,
+    sandbox_env_name: str = "docker",
+    override_cpus: int | None = None,
+    override_memory_mb: int | None = None,
+    override_gpus: int | None = None,
+) -> Task:
+    r"""SREGym 2.0 Harbor tasks for diagnosing and mitigating failures in live Kubernetes applications.
+
+    Slug: sregym/sregym-2.0
+    Latest digest: sha256:c58992f454c1bf2984c63266cd23bd8718efaf5b66ec8dc68caa086053faf907
+    """
+    return _harbor_base(
+        package_name="sregym/sregym-2.0",
         package_ref=ref,
         dataset_task_names=dataset_task_names,
         dataset_exclude_task_names=dataset_exclude_task_names,
@@ -5524,6 +5617,37 @@ def thetalab_vector_edit_gym(
     """
     return _harbor_base(
         package_name="thetalab/vector-edit-gym",
+        package_ref=ref,
+        dataset_task_names=dataset_task_names,
+        dataset_exclude_task_names=dataset_exclude_task_names,
+        n_tasks=n_tasks,
+        overwrite_cache=overwrite_cache,
+        sandbox_env_name=sandbox_env_name,
+        override_cpus=override_cpus,
+        override_memory_mb=override_memory_mb,
+        override_gpus=override_gpus,
+    )
+
+
+@task
+def thinkymachines_tinkerbench(
+    ref: str = "latest",
+    dataset_task_names: list[str] | None = None,
+    dataset_exclude_task_names: list[str] | None = None,
+    n_tasks: int | None = None,
+    overwrite_cache: bool = False,
+    sandbox_env_name: str = "docker",
+    override_cpus: int | None = None,
+    override_memory_mb: int | None = None,
+    override_gpus: int | None = None,
+) -> Task:
+    r"""TinkerBench: Measuring Agent Performance on Fine-Tuning Tasks
+
+    Slug: thinkymachines/tinkerbench
+    Latest digest: sha256:a96f6e93e3bd42c95354406d2d062e6124a74cdcc79dc97d26f19db582f2de49
+    """
+    return _harbor_base(
+        package_name="thinkymachines/tinkerbench",
         package_ref=ref,
         dataset_task_names=dataset_task_names,
         dataset_exclude_task_names=dataset_exclude_task_names,
