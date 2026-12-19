@@ -231,6 +231,8 @@ class _TaskPaths:
         ``None`` when it cannot be followed here (no permission, or not a
         path the system accepts).
         """
+        if "\0" in path:
+            return None  # only some hosts raise for it below
         try:
             return Path(os.path.realpath(self.clean(path, base)))
         except (OSError, ValueError):
