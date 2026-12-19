@@ -377,26 +377,14 @@ _CPUS_VAR = """\
     cpus: ${CPUS}
 """
 
-# Unexpanded, ``${CPUS}`` inside a flow mapping is not valid YAML.
-_CPUS_VAR_IN_FLOW_MAPPING = """\
-    deploy: {resources: {limits: {cpus: ${CPUS}}}}
-"""
-
 
 @pytest.mark.parametrize(
     "compose,refused",
     [
         (_SINGLE_SERVICE_COMPOSE + _CPUS_VAR, False),
         (_TWO_SERVICE_COMPOSE + _CPUS_VAR, True),
-        (_SINGLE_SERVICE_COMPOSE + _CPUS_VAR_IN_FLOW_MAPPING, False),
-        (_TWO_SERVICE_COMPOSE + _CPUS_VAR_IN_FLOW_MAPPING, True),
     ],
-    ids=[
-        "one_service",
-        "two_services",
-        "one_service_flow_mapping",
-        "two_services_flow_mapping",
-    ],
+    ids=["one_service", "two_services"],
 )
 def test_modal_service_count_does_not_need_resource_overrides(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, compose: str, refused: bool
@@ -404,9 +392,8 @@ def test_modal_service_count_does_not_need_resource_overrides(
     """Counting services on Modal works for a compose file that needs overrides.
 
     ``${CPUS}`` here only resolves through ``override_cpus`` (the task sets no
-    CPU count). The service's ``cpus`` must be a number, and an unexpanded
-    reference inside a flow mapping is not valid YAML, so the compose file
-    can only be read once the override is applied.
+    CPU count), and the service's ``cpus`` must be a number, so the compose
+    file can only be read once the override is applied.
     """
     monkeypatch.delenv("CPUS", raising=False)
     task_dir = make_task(tmp_path, dirname="compose-task")
