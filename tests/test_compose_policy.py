@@ -729,6 +729,9 @@ def test_top_level_resources_from_outside_the_project_need_a_grant(
         ("privileged", {"privileged"}),
         ("privileged, docker-socket", {"privileged", "docker-socket"}),
         (["host-binds", "image-tags"], {"host-binds", "image-tags"}),
+        ("all", set(COMPOSE_GRANTS)),
+        (["all"], set(COMPOSE_GRANTS)),
+        ("privileged, all", set(COMPOSE_GRANTS)),
     ],
 )
 def test_parse_compose_allow_reads_a_string_or_a_list(
@@ -738,7 +741,9 @@ def test_parse_compose_allow_reads_a_string_or_a_list(
     assert parse_compose_allow(value) == expected
 
 
-@pytest.mark.parametrize("value", ["all", "privileged,host", ["Privileged"]])
+@pytest.mark.parametrize(
+    "value", ["All", "everything", "privileged,host", "all,host", ["Privileged"]]
+)
 def test_parse_compose_allow_rejects_a_name_that_is_not_a_grant(
     value: str | list[str],
 ):
@@ -747,6 +752,7 @@ def test_parse_compose_allow_rejects_a_name_that_is_not_a_grant(
         parse_compose_allow(value)
 
     assert all(grant in str(raised.value) for grant in COMPOSE_GRANTS)
+    assert "`all` gives every one" in str(raised.value)
 
 
 @pytest.mark.parametrize("value", [True, 1, ["privileged", 1], {"privileged": True}])
@@ -1415,6 +1421,56 @@ def test_paths_only_compose_can_finish_are_handed_on_as_written(task_dir: Path):
     assert dockerfiles == ["./$UNSET_NAME/../Dockerfile", "~/files/../Dockerfile"]
 
 
+ALL_USED = "compose_allow allows everything, and its docker-compose.yaml uses: "
+
+
+@pytest.mark.parametrize(
+    "service_yaml,allow,used",
+    [
+        (
+            "privileged: true\n    cap_add: [NET_ADMIN]",
+            "all",
+            "capabilities, privileged",
+        ),
+        # Naming each grant is the same as ``all``.
+        ("privileged: true", ",".join(COMPOSE_GRANTS), "privileged"),
+        ("privileged: true", "privileged", None),
+        # All but one: the person named what they gave.
+        ("privileged: true", ",".join(sorted(COMPOSE_GRANTS)[1:]), None),
+        ("cap_add: [CHOWN]", "all", None),
+        # A build stored under a name of the file's own is one of the uses,
+        # and one stored under the task's own name is not.
+        ("build: .\n    image: example:1", "all", "image-tags"),
+        ("build: .\n    image: ${MAIN_IMAGE_NAME}", "all", None),
+    ],
+)
+def test_all_gives_every_grant_and_says_which_a_task_used(
+    task_dir: Path,
+    caplog: pytest.LogCaptureFixture,
+    service_yaml: str,
+    allow: str,
+    used: str | None,
+):
+    """With every grant given, the log names the task and the grants it used."""
+    task = _write_compose(task_dir, f"services:\n  main:\n    {service_yaml}\n")
+
+    with caplog.at_level("WARNING", logger="inspect_harbor._harbor.compose_policy"):
+        harbor_to_compose_config(task, compose_allow=parse_compose_allow(allow))
+
+    said = [record.getMessage() for record in caplog.records]
+    assert said == ([f"'harbor-test/overlay-task': {ALL_USED}{used}."] if used else [])
+
+
+def test_all_does_not_allow_a_key_that_has_no_grant(task_dir: Path):
+    """``all`` is every grant, and a key without one stays refused."""
+    task = _write_compose(task_dir, "services:\n  main:\n    pid: host\n")
+
+    with pytest.raises(ValueError, match="not supported, no grant") as raised:
+        harbor_to_compose_config(task, compose_allow=parse_compose_allow("all"))
+
+    assert "pass compose_allow" not in str(raised.value)
+
+
 def test_harbor_task_parameter_grants_access(task_dir: Path):
     """``compose_allow`` on the task is what lets a refused task load."""
     _write_compose(task_dir, "services:\n  main:\n    cap_add: [NET_ADMIN]\n")
@@ -1423,5 +1479,6 @@ def test_harbor_task_parameter_grants_access(task_dir: Path):
         harbor(path=task_dir)
 
     assert len(harbor(path=task_dir, compose_allow="capabilities").dataset) == 1
+    assert len(harbor(path=task_dir, compose_allow="all").dataset) == 1
     with pytest.raises(ValueError, match="unknown grant"):
         harbor(path=task_dir, compose_allow="net-admin")

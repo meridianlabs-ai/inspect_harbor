@@ -70,6 +70,8 @@ inspect eval inspect_harbor/handshake_ai_atlas_finance \
 
 The error for a refused task names the service and the key, and gives the whole `compose_allow` value the task needs. Read the task's compose file before you pass it. In Python, `compose_allow` takes a list (`compose_allow=["privileged", "devices"]`) or the same comma-separated string.
 
+`compose_allow=all` gives every grant in the table. Each task that uses one of them is then named in a warning, with the grants it used. A key that has no grant (see below) stays refused.
+
 ::: {.column-page-right}
 | Grant | What it allows |
 |-------|----------------|

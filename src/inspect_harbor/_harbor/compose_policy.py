@@ -5,8 +5,9 @@ such a file says stays inside the task's own containers, and the converter
 passes it on. Some keys reach further: they give a container the machine's
 devices, its network, its Docker socket, or files outside the task. Those
 stop the task at load unless the person running the eval allowed them with
-the ``compose_allow`` task parameter, one named grant per kind of access. A
-task cannot grant itself anything.
+the ``compose_allow`` task parameter, one named grant per kind of access.
+``all`` gives every grant, and a task that uses one is then named in the log
+with the grants it used. A task cannot grant itself anything.
 
 Design notes:
 
@@ -88,6 +89,7 @@ Design notes:
 """
 
 import json
+import logging
 import os
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -96,6 +98,8 @@ from pathlib import Path
 from typing import Any
 
 from pydantic import TypeAdapter, ValidationError
+
+logger = logging.getLogger(__name__)
 
 # One grant per kind of access; ``compose_allow`` takes these names.
 COMPOSE_GRANTS: dict[str, str] = {
@@ -119,6 +123,8 @@ COMPOSE_GRANTS: dict[str, str] = {
     ),
     "image-tags": "a built image stored under a name that is not the task's own",
 }
+# ``compose_allow`` takes this in place of the names, for every grant.
+ALL_GRANTS = "all"
 
 # Capabilities a container has without asking (Docker's default set).
 _DEFAULT_CAPABILITIES = frozenset(
@@ -185,6 +191,10 @@ _SHOWN_LENGTH = 120
 _SANDBOX_SETTINGS_PREFIX = "x-inspect_"
 # Harbor's agent service, which the converter adds to a file without one.
 _MAIN_SERVICE = "main"
+# What an error about the ``compose_allow`` value itself ends with.
+_GRANT_NAMES = (
+    f"The grants are: {', '.join(COMPOSE_GRANTS)}. `{ALL_GRANTS}` gives every one."
+)
 
 
 @dataclass(frozen=True)
@@ -260,7 +270,8 @@ def parse_compose_allow(value: object) -> frozenset[str]:
 
     Args:
         value: Grant names as a list, or as one comma-separated string (the
-            form ``-T compose_allow=a,b`` gives).
+            form ``-T compose_allow=a,b`` gives). ``all`` stands for every
+            grant.
 
     Returns:
         The set of grants.
@@ -280,16 +291,22 @@ def parse_compose_allow(value: object) -> frozenset[str]:
     if not all(isinstance(name, str) for name in names):
         raise ValueError(
             "compose_allow takes grant names, as a comma-separated string or "
-            f"a list; got {value!r}. The grants are: {', '.join(COMPOSE_GRANTS)}."
+            f"a list; got {value!r}. {_GRANT_NAMES}"
         )
     grants = frozenset(name.strip() for name in names if name.strip())
-    unknown = sorted(grants - COMPOSE_GRANTS.keys())
+    unknown = sorted(grants - COMPOSE_GRANTS.keys() - {ALL_GRANTS})
     if unknown:
         raise ValueError(
-            f"compose_allow: unknown grant(s) {', '.join(unknown)}. "
-            f"The grants are: {', '.join(COMPOSE_GRANTS)}."
+            f"compose_allow: unknown grant(s) {', '.join(unknown)}. {_GRANT_NAMES}"
         )
+    if ALL_GRANTS in grants:
+        return frozenset(COMPOSE_GRANTS)
     return grants
+
+
+def allows_everything(allow: frozenset[str]) -> bool:
+    """Whether every grant was given, by ``all`` or by naming each one."""
+    return allow >= COMPOSE_GRANTS.keys()
 
 
 def compose_refusals(
@@ -426,6 +443,9 @@ def enforce_compose_policy(
 ) -> None:
     """Stop a task whose compose file asks for more than was allowed.
 
+    When every grant was given, a task that loads is named in a warning with
+    the grants it used, since the person running the eval did not name them.
+
     Args:
         task_name: The task, for the error.
         refusals: What ``compose_refusals`` and ``image_tag_refusal`` found.
@@ -437,6 +457,14 @@ def enforce_compose_policy(
     """
     open_items = [r for r in refusals if r.grant is None or r.grant not in allow]
     if not open_items:
+        used = sorted({r.grant for r in refusals if r.grant})
+        if used and allows_everything(allow):
+            logger.warning(
+                "%r: compose_allow allows everything, and its "
+                "docker-compose.yaml uses: %s.",
+                task_name,
+                ", ".join(used),
+            )
         return
     lines = [
         f"{task_name!r}: its docker-compose.yaml asks for access beyond the "

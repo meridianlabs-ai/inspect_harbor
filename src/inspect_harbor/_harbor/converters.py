@@ -29,6 +29,7 @@ from inspect_ai.util._sandbox.compose import (
 
 from inspect_harbor._harbor.compose_policy import (
     Refusal,
+    allows_everything,
     compose_refusals,
     enforce_compose_policy,
     image_tag_refusal,
@@ -182,13 +183,13 @@ def harbor_to_compose_config(
         # A service with a build and a name of its own stores the build under
         # that name. ``main`` may have gained its build just above.
         # With the grant every name is allowed, so the task's own name is
-        # not worked out here.
+        # not worked out here. With every grant it is, for the warning that
+        # says which grants the task used.
+        names_judged = "image-tags" not in compose_allow or allows_everything(
+            compose_allow
+        )
         for svc_name, svc in compose_config.services.items():
-            if (
-                svc.build is not None
-                and svc.image
-                and "image-tags" not in compose_allow
-            ):
+            if svc.build is not None and svc.image and names_judged:
                 refusal = image_tag_refusal(
                     svc_name, svc.image, _own_image(main_image), compose_dict, written
                 )

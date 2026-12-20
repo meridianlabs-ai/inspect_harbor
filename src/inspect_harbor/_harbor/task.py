@@ -79,8 +79,9 @@ def harbor(
             that runs it, beyond the default: one or more of ``privileged``,
             ``docker-socket``, ``devices``, ``capabilities``, ``security-opt``,
             ``runtime``, ``host-namespaces``, ``host-binds``, ``external-resources``
-            and ``image-tags`` (a comma-separated string or a list). A task that asks
-            for more than is allowed fails to load, and the error names what to add.
+            and ``image-tags`` (a comma-separated string or a list), or ``all`` for
+            every one of them. A task that asks for more than is allowed fails to
+            load, and the error names what to add.
 
     Returns:
         Task: Configured Inspect AI task
