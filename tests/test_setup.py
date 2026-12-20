@@ -310,7 +310,7 @@ def test_setup_fails_when_a_service_named_default_is_missing(tmp_path: Path) -> 
     compose = """\
 services:
   main:
-    image: python:3.12
+    image: ${MAIN_IMAGE_NAME}
     x-default: true
   default:
     image: postgres:16
@@ -334,7 +334,7 @@ services:
   helper:
     image: postgres:16
   main:
-    image: python:3.12
+    image: ${MAIN_IMAGE_NAME}
 """
 
 
@@ -356,7 +356,7 @@ def test_environment_services_lists_the_agents_service_first(
 ) -> None:
     """``*`` marks a service flagged ``x-default``."""
     compose = "services:\n" + "".join(
-        f"  {name.rstrip('*')}:\n    image: python:3.12\n"
+        f"  {name.rstrip('*')}:\n    image: ${{MAIN_IMAGE_NAME}}\n"
         + ("    x-default: true\n" if name.endswith("*") else "")
         for name in services
     )

@@ -40,6 +40,7 @@ harbor_task = pytest.importorskip("harbor.models.task.task")
 harbor_trial_paths = pytest.importorskip("harbor.models.trial.paths")
 harbor_env = pytest.importorskip("harbor.utils.env")
 
+from inspect_harbor._harbor.compose_policy import COMPOSE_GRANTS  # noqa: E402
 from inspect_harbor._harbor.converters import (  # noqa: E402
     _LOG_VOLUMES,
     _is_no_network,
@@ -91,6 +92,21 @@ services:
       - ${HOST_ARTIFACTS_PATH}:${ENV_ARTIFACTS_PATH}:z
 """
 
+OWN_FILES_MOUNTED_READ_ONLY = """\
+services:
+  main:
+    volumes:
+      - ./Dockerfile:/opt/Dockerfile:ro
+      - type: bind
+        source: .
+        target: /opt/environment
+        read_only: true
+  sidecar:
+    image: busybox
+    volumes:
+      - ${CONTEXT_DIR}/Dockerfile:/opt/Dockerfile:ro
+"""
+
 ONLY_A_SIDECAR = """\
 services:
   sidecar:
@@ -122,6 +138,7 @@ CASES = {
     "dockerfile-only": _written(None),
     "main-names-an-image-next-to-a-dockerfile": _written(IMAGE_NEXT_TO_A_DOCKERFILE),
     "long-form-log-mounts-with-bind-options": _written(LONG_FORM_LOG_MOUNTS),
+    "own-files-mounted-read-only": _written(OWN_FILES_MOUNTED_READ_ONLY),
     "compose-file-declares-only-a-sidecar": _written(ONLY_A_SIDECAR),
     "only-a-sidecar-with-a-prebuilt-image": _written(
         ONLY_A_SIDECAR, '[environment]\ndocker_image = "example/agent:1"\n'
@@ -223,7 +240,12 @@ def _layered_project(
 
 def _converted_project(task_dir: Path, work: Path) -> dict[str, Any]:
     """Render the converted config from a file outside the task, as Inspect does."""
-    config = harbor_to_compose_config(HarborTask(task_dir, disable_verification=True))
+    # Every grant is given: the comparison is of the project a task runs as
+    # once it is allowed to, and what needs allowing has its own tests.
+    config = harbor_to_compose_config(
+        HarborTask(task_dir, disable_verification=True),
+        compose_allow=frozenset(COMPOSE_GRANTS),
+    )
     path = work / "converted.yaml"
     path.write_text(
         yaml.safe_dump(
