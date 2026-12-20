@@ -26,6 +26,7 @@ from inspect_harbor._harbor.paths import (
     environment_content_hash,
     sanitize_docker_image_name,
 )
+from inspect_harbor._harbor.task_dir import HarborTask
 
 
 def _hb(mock_task: Any, service: str | None = None) -> str:
@@ -44,11 +45,13 @@ def test_harbor_to_compose_config_with_existing_compose_yaml():
     """Test converting Harbor task with existing docker-compose.yaml file."""
     # Setup mock Harbor task
     mock_task = Mock()
+    mock_task.config.environment.docker_image = None
     mock_paths = Mock()
     mock_paths.environment_dir = Path("/task/environment")
     mock_task.paths = mock_paths
 
     mock_env_config = Mock()
+    mock_env_config.docker_image = None
     mock_env_config.env = {}
     mock_env_config.cpus = 2.0
     mock_env_config.memory_mb = 4096
@@ -116,9 +119,9 @@ def test_harbor_to_compose_config_with_dockerfile():
 
         assert isinstance(result, ComposeConfig)
         assert result.services is not None
-        assert "default" in result.services
+        assert "main" in result.services
 
-        service = result.services["default"]
+        service = result.services["main"]
         assert service.build is not None
         assert isinstance(service.build, ComposeBuild)
         assert service.build.context == "/task/environment"
@@ -128,8 +131,9 @@ def test_harbor_to_compose_config_with_dockerfile():
         assert service.cpus == 1.0
         # 6GB minimum is applied (config has 2048m which is below minimum)
         assert service.mem_limit == "6144m"
-        assert service.command == "tail -f /dev/null"
+        assert service.command == ["sh", "-c", "sleep infinity"]
         assert service.init is True
+        assert service.x_default is True
         assert service.network_mode == "bridge"
 
 
@@ -170,11 +174,11 @@ def test_harbor_to_compose_config_dockerfile_image_tag_is_deterministic():
         second = harbor_to_compose_config(mock_task)
 
     # Same task -> same tag across invocations (this is the whole point).
-    assert first.services["default"].image == second.services["default"].image
+    assert first.services["main"].image == second.services["main"].image
     # Sanitized: lowercased, '/' replaced with '-'.
-    assert first.services["default"].image == _hb(mock_task)
+    assert first.services["main"].image == _hb(mock_task)
     # And we're still building from the Dockerfile.
-    assert isinstance(first.services["default"].build, ComposeBuild)
+    assert isinstance(first.services["main"].build, ComposeBuild)
 
 
 def test_harbor_to_compose_config_dockerfile_path_injects_task_env(
@@ -214,7 +218,7 @@ def test_harbor_to_compose_config_dockerfile_path_injects_task_env(
     with patch("pathlib.Path.exists", exists_side_effect):
         result = harbor_to_compose_config(mock_task)
 
-    service = result.services["default"]
+    service = result.services["main"]
     assert service.environment == {
         "OPENAI_API_KEY": "sk-resolved",
         "MODEL": "gpt-5",
@@ -275,9 +279,9 @@ def test_harbor_to_compose_config_with_prebuilt_image():
 
         assert isinstance(result, ComposeConfig)
         assert result.services is not None
-        assert "default" in result.services
+        assert "main" in result.services
 
-        service = result.services["default"]
+        service = result.services["main"]
         assert service.image == "my-custom-image:latest"
         assert service.build is None
         assert service.cpus == 1.5
@@ -308,7 +312,7 @@ def test_harbor_to_compose_config_custom_resource_limits():
     with patch("pathlib.Path.exists", return_value=False):
         result = harbor_to_compose_config(mock_task)
 
-        service = result.services["default"]
+        service = result.services["main"]
         assert service.cpus == 4.0
         assert service.mem_limit == "8192m"
 
@@ -336,7 +340,7 @@ def test_harbor_to_compose_config_omitted_resources_impose_no_limits():
     with patch("pathlib.Path.exists", return_value=False):
         result = harbor_to_compose_config(mock_task)
 
-        service = result.services["default"]
+        service = result.services["main"]
         assert service.cpus is None
         assert service.mem_limit is None
         assert service.deploy is None
@@ -380,14 +384,20 @@ services:
     assert service.environment == {"CPU_COUNT": "4", "MEM": "2G"}
 
 
-def test_harbor_to_compose_config_compose_yaml_no_internet_overrides_network_mode():
-    """Test that network_mode='no-network' forces network_mode=none even when compose file sets it."""
+def test_harbor_to_compose_config_compose_yaml_no_network_respects_explicit_network_mode():
+    """A service's own ``network_mode`` survives ``no-network``.
+
+    Harbor only routes services without their own ``network_mode``/``networks``
+    through its egress control; task-authored networking is respected.
+    """
     mock_task = Mock()
+    mock_task.config.environment.docker_image = None
     mock_paths = Mock()
     mock_paths.environment_dir = Path("/task/environment")
     mock_task.paths = mock_paths
 
     mock_env_config = Mock()
+    mock_env_config.docker_image = None
     mock_env_config.env = {}
     mock_env_config.cpus = 1.0
     mock_env_config.memory_mb = 2048
@@ -413,17 +423,19 @@ services:
         result = harbor_to_compose_config(mock_task)
 
         service = result.services["default"]
-        assert service.network_mode == "none"
+        assert service.network_mode == "bridge"
 
 
 def test_harbor_to_compose_config_compose_yaml_preserves_custom_network_mode():
     """Test that compose file's network_mode is preserved when network_mode='public'."""
     mock_task = Mock()
+    mock_task.config.environment.docker_image = None
     mock_paths = Mock()
     mock_paths.environment_dir = Path("/task/environment")
     mock_task.paths = mock_paths
 
     mock_env_config = Mock()
+    mock_env_config.docker_image = None
     mock_env_config.env = {}
     mock_env_config.cpus = 1.0
     mock_env_config.memory_mb = 2048
@@ -446,7 +458,9 @@ services:
     ):
         mock_exists.side_effect = lambda: True
 
-        result = harbor_to_compose_config(mock_task)
+        result = harbor_to_compose_config(
+            mock_task, compose_allow=frozenset({"host-namespaces"})
+        )
 
         service = result.services["default"]
         assert service.network_mode == "host"
@@ -459,11 +473,13 @@ def test_harbor_to_compose_config_compose_yaml_no_network_mode_left_unset():
     matching Harbor's behavior of not touching network_mode when the network is allowed.
     """
     mock_task = Mock()
+    mock_task.config.environment.docker_image = None
     mock_paths = Mock()
     mock_paths.environment_dir = Path("/task/environment")
     mock_task.paths = mock_paths
 
     mock_env_config = Mock()
+    mock_env_config.docker_image = None
     mock_env_config.env = {}
     mock_env_config.cpus = 1.0
     mock_env_config.memory_mb = 2048
@@ -510,7 +526,7 @@ def test_harbor_to_compose_config_network_mode_field_no_network():
 
     with patch("pathlib.Path.exists", return_value=False):
         result = harbor_to_compose_config(mock_task)
-        assert result.services["default"].network_mode == "none"
+        assert result.services["main"].network_mode == "none"
 
 
 @pytest.mark.parametrize("network_mode", ["public", "allowlist"])
@@ -539,7 +555,7 @@ def test_harbor_to_compose_config_network_mode_field_allows_network(
 
     with patch("pathlib.Path.exists", return_value=False):
         result = harbor_to_compose_config(mock_task)
-        assert result.services["default"].network_mode == "bridge"
+        assert result.services["main"].network_mode == "bridge"
 
 
 def test_harbor_to_compose_config_deprecated_allow_internet_isolated():
@@ -564,7 +580,7 @@ def test_harbor_to_compose_config_deprecated_allow_internet_isolated():
 
     with patch("pathlib.Path.exists", return_value=False):
         result = harbor_to_compose_config(mock_task)
-        assert result.services["default"].network_mode == "none"
+        assert result.services["main"].network_mode == "none"
 
 
 # A kumo-style compose: per-service ``networks:`` plus a top-level network.
@@ -572,7 +588,7 @@ def test_harbor_to_compose_config_deprecated_allow_internet_isolated():
 EXPLICIT_NETWORKS_YAML = """\
 services:
   main:
-    image: python:3.11
+    image: ${MAIN_IMAGE_NAME}
     networks:
       - internal
   verifier:
@@ -598,6 +614,7 @@ def test_compose_yaml_explicit_networks_not_clobbered_by_network_mode():
     mock_task.paths = Mock()
     mock_task.paths.environment_dir = Path("/task/environment")
     mock_task.config.environment = Mock()
+    mock_task.config.environment.docker_image = None
     mock_task.config.environment.cpus = 4
     mock_task.config.environment.memory_mb = 8192
     mock_task.config.environment.gpus = 0
@@ -632,6 +649,7 @@ def test_compose_yaml_no_network_leaves_explicit_networks_alone():
     mock_task.paths = Mock()
     mock_task.paths.environment_dir = Path("/task/environment")
     mock_task.config.environment = Mock()
+    mock_task.config.environment.docker_image = None
     mock_task.config.environment.cpus = 4
     mock_task.config.environment.memory_mb = 8192
     mock_task.config.environment.gpus = 0
@@ -669,6 +687,83 @@ def test_compose_yaml_no_network_still_isolates_services_without_networks():
 
     assert result.services["main"].network_mode == "none"
     assert result.services["helper"].network_mode == "none"
+
+
+def test_compose_yaml_no_network_isolates_service_with_empty_network_mode(
+    tmp_path: Path,
+):
+    """An empty ``network_mode`` is not networking of the service's own.
+
+    Compose drops an empty mode, and the service joins the project's default
+    network when the project has one, so under ``no-network`` it is isolated
+    like a service with none.
+    """
+    compose_yaml = (
+        'services:\n  main:\n    image: ${MAIN_IMAGE_NAME}\n    network_mode: ""\n'
+    )
+    mock_task = _write_compose_task(tmp_path, compose_yaml)
+    mock_task.config.environment.network_mode = "no-network"
+
+    result = harbor_to_compose_config(mock_task)
+
+    assert result.services["main"].network_mode == "none"
+
+
+@pytest.mark.parametrize(
+    "written,expected",
+    [
+        # Still holds a reference after the converter's expansion: isolated.
+        ("${UNSET_NETWORK_MODE}", "none"),
+        ("$UNSET_NETWORK_MODE", "none"),
+        ("${UNSET_NETWORK_MODE-}", "none"),
+        ("${UNSET_NETWORK_MODE-bridge}", "none"),
+        ("$SET_NETWORK_MODE", "none"),
+        ("service:${UNSET_NETWORK_MODE}", "none"),
+        # Resolved by the converter: the service's own mode, kept.
+        ("${SET_NETWORK_MODE}", "bridge"),
+        ("${UNSET_NETWORK_MODE:-bridge}", "bridge"),
+        # Resolved to nothing: the empty case above.
+        ("${UNSET_NETWORK_MODE:-}", "none"),
+    ],
+)
+def test_compose_yaml_no_network_isolates_service_with_unresolved_network_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, written: str, expected: str
+):
+    """A ``network_mode`` the converter could not resolve is not a declared one.
+
+    What the reference stands for is known only once Compose substitutes it,
+    so under ``no-network`` the service is isolated like one with an empty
+    mode.
+    """
+    monkeypatch.delenv("UNSET_NETWORK_MODE", raising=False)
+    monkeypatch.setenv("SET_NETWORK_MODE", "bridge")
+    compose_yaml = f'services:\n  main:\n    image: ${{MAIN_IMAGE_NAME}}\n    network_mode: "{written}"\n'
+    mock_task = _write_compose_task(tmp_path, compose_yaml)
+    mock_task.config.environment.network_mode = "no-network"
+
+    result = harbor_to_compose_config(
+        mock_task, compose_allow=frozenset({"host-namespaces"})
+    )
+
+    assert result.services["main"].network_mode == expected
+
+
+def test_compose_yaml_public_leaves_unresolved_network_mode_as_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Only ``no-network`` replaces an unresolved ``network_mode``."""
+    monkeypatch.delenv("UNSET_NETWORK_MODE", raising=False)
+    compose_yaml = (
+        "services:\n  main:\n    image: ${MAIN_IMAGE_NAME}\n"
+        '    network_mode: "${UNSET_NETWORK_MODE}"\n'
+    )
+    mock_task = _write_compose_task(tmp_path, compose_yaml)
+
+    result = harbor_to_compose_config(
+        mock_task, compose_allow=frozenset({"host-namespaces"})
+    )
+
+    assert result.services["main"].network_mode == "${UNSET_NETWORK_MODE}"
 
 
 def test_harbor_task_to_sample_metadata_preserved():
@@ -764,9 +859,9 @@ def test_harbor_task_to_sample_sandbox_spec():
 
         compose_config = result.sandbox.config
         assert compose_config.services is not None
-        assert "default" in compose_config.services
+        assert "main" in compose_config.services
 
-        service = compose_config.services["default"]
+        service = compose_config.services["main"]
         assert service.image == "ubuntu:latest"
         assert service.cpus == 1.0
         # 6GB minimum is applied (config has 2048m which is below minimum)
@@ -798,9 +893,9 @@ def test_harbor_to_compose_config_with_gpu_settings():
 
         assert isinstance(result, ComposeConfig)
         assert result.services is not None
-        assert "default" in result.services
+        assert "main" in result.services
 
-        service = result.services["default"]
+        service = result.services["main"]
         assert service.deploy is not None
         assert service.deploy.resources is not None
         assert service.deploy.resources.reservations is not None
@@ -837,7 +932,7 @@ def test_harbor_to_compose_config_without_gpus():
     with patch("pathlib.Path.exists", return_value=False):
         result = harbor_to_compose_config(mock_task)
 
-        service = result.services["default"]
+        service = result.services["main"]
         # deploy should be None when gpus=0
         assert service.deploy is None
 
@@ -864,7 +959,7 @@ def test_harbor_to_compose_config_with_gpus_no_types():
     with patch("pathlib.Path.exists", return_value=False):
         result = harbor_to_compose_config(mock_task)
 
-        service = result.services["default"]
+        service = result.services["main"]
         assert service.deploy is not None
         assert service.deploy.resources is not None
         assert service.deploy.resources.reservations is not None
@@ -905,6 +1000,7 @@ services:
     mock_task.config.environment.gpu_types = None
     mock_task.config.environment.healthcheck = None
     mock_task.config.environment.docker_image = None
+    mock_task.config.environment.env = {}
 
     with pytest.raises(yaml.YAMLError):
         harbor_to_compose_config(mock_task)
@@ -1218,7 +1314,7 @@ def test_harbor_to_compose_config_overrides(
             override_gpus=override_gpus,
         )
 
-        service = result.services["default"]
+        service = result.services["main"]
         assert service.cpus == expected_cpus
         assert service.mem_limit == expected_memory
 
@@ -1245,7 +1341,7 @@ def test_harbor_task_to_sample_passes_overrides(mock_harbor_task: Any):
 
         assert result.sandbox is not None
         compose_config = result.sandbox.config
-        service = compose_config.services["default"]
+        service = compose_config.services["main"]
 
         assert service.cpus == 8
         assert service.mem_limit == "16384m"
@@ -1260,7 +1356,7 @@ def test_harbor_task_to_sample_passes_overrides(mock_harbor_task: Any):
 MULTI_SERVICE_YAML = """\
 services:
   main:
-    image: python:3.11
+    image: ${MAIN_IMAGE_NAME}
     command: tail -f /dev/null
   helper:
     image: redis:7
@@ -1287,6 +1383,7 @@ def _make_multi_service_task(
     mock_task.config.environment.network_mode = network_mode
     mock_task.config.verifier.env = {}
     mock_task.config.environment.env = {}
+    mock_task.config.environment.docker_image = None
     return mock_task
 
 
@@ -1385,8 +1482,8 @@ services:
     assert result.services["main"].mem_limit is None
 
 
-def test_multi_service_first_service_fallback():
-    """When no service is named 'default'/'main' or has x-default, first wins."""
+def test_multi_service_resources_on_added_main():
+    """With no 'default', 'main' or x-default service, ``main`` is added and gets them."""
     yaml_no_default = """\
 services:
   app:
@@ -1403,9 +1500,9 @@ services:
         mock_exists.side_effect = lambda: True
         result = harbor_to_compose_config(mock_task)
 
-    # First service gets resources
-    assert result.services["app"].cpus == 2
-    assert result.services["app"].mem_limit == "8192m"
+    assert result.services["main"].cpus == 2
+    assert result.services["main"].mem_limit == "8192m"
+    assert result.services["app"].cpus is None
     assert result.services["db"].cpus is None
     assert result.services["db"].mem_limit is None
 
@@ -1413,6 +1510,7 @@ services:
 def test_expand_compose_vars_basic():
     """Test that ${VAR} references are expanded in compose YAML."""
     mock_task = Mock()
+    mock_task.config.environment.docker_image = None
     mock_task.name = "my-task"
     mock_task.paths = Mock()
     mock_task.paths.environment_dir = Path("/cache/tasks/abc/my-task/environment")
@@ -1457,6 +1555,7 @@ def test_expand_compose_vars_no_vars():
 def test_expand_compose_vars_unknown_left_as_is():
     """Test that unknown variables are left as literal strings."""
     mock_task = Mock()
+    mock_task.config.environment.docker_image = None
     mock_task.name = "t"
     mock_task.paths = Mock()
     mock_task.paths.environment_dir = Path("/env")
@@ -1482,6 +1581,7 @@ def test_expand_compose_vars_default_syntax(
 ) -> None:
     """``${VAR:-default}`` is resolved per Harbor 0.6.3+ template syntax."""
     mock_task = Mock()
+    mock_task.config.environment.docker_image = None
     mock_task.name = "t"
     mock_task.paths = Mock()
     mock_task.paths.environment_dir = Path("/env")
@@ -1494,6 +1594,7 @@ def test_expand_compose_vars_default_syntax(
 def test_expand_compose_vars_image_name_sanitized_for_package_task():
     """Sanitize ``MAIN_IMAGE_NAME`` for package-style task names."""
     mock_task = Mock()
+    mock_task.config.environment.docker_image = None
     mock_task.name = "harbor/Hello.World"
     mock_task.paths = Mock()
     mock_task.paths.environment_dir = Path("/env")
@@ -1507,6 +1608,7 @@ def test_expand_compose_vars_image_name_sanitized_for_package_task():
 def test_expand_compose_vars_test_dir_from_verifier_env():
     """Test that TEST_DIR is pulled from verifier env if set."""
     mock_task = Mock()
+    mock_task.config.environment.docker_image = None
     mock_task.name = "t"
     mock_task.paths = Mock()
     mock_task.paths.environment_dir = Path("/env")
@@ -1548,11 +1650,13 @@ def test_expand_compose_vars_task_env(
 ) -> None:
     """``[environment].env`` entries flow into the substitution map."""
     mock_task = Mock()
+    mock_task.config.environment.docker_image = None
     mock_task.name = "t"
     mock_task.paths = Mock()
     mock_task.paths.environment_dir = Path("/env")
     mock_task.config.verifier.env = {}
     mock_task.config.environment.env = task_env
+    mock_task.config.environment.docker_image = None
 
     result = _expand_compose_vars(raw, mock_task, cpus, 2048)
     assert expected_substring in result, reason
@@ -1565,6 +1669,7 @@ def _make_expand_task(task_env: dict[str, str]) -> Mock:
     mock_task.paths.environment_dir = Path("/env")
     mock_task.config.verifier.env = {}
     mock_task.config.environment.env = task_env
+    mock_task.config.environment.docker_image = None
     return mock_task
 
 
@@ -1624,7 +1729,7 @@ def test_expand_compose_vars_missing_host_ref_in_task_env_raises(
 
 
 def test_expand_compose_vars_in_harbor_to_compose_config(tmp_path: Path):
-    """Test end-to-end: compose YAML with variables is expanded before parsing."""
+    """Test end-to-end: variables in compose YAML values are expanded."""
     env_dir = tmp_path / "environment"
     env_dir.mkdir()
 
@@ -1661,6 +1766,303 @@ services:
     assert service.image == _hb(mock_task)
     assert isinstance(service.build, ComposeBuild)
     assert service.build.context == str(env_dir)
+
+
+@pytest.mark.parametrize(
+    ("literal", "expected"),
+    [
+        ("3", "3"),
+        ("-5", "-5"),
+        ("0022", "18"),
+        ("0x1A", "26"),
+        ("18446744073709551615", "18446744073709551615"),
+        ("0xFFFFFFFFFFFFFFFF", "18446744073709551615"),
+        ("-9223372036854775808", "-9223372036854775808"),
+        ("1.0", "1"),
+        ("1.50", "1.5"),
+        ("-0.0", "-0"),
+        ("999999.0", "999999"),
+        ("1000000.0", "1e+06"),
+        ("1234567.5", "1.2345675e+06"),
+        ("0.0001", "0.0001"),
+        ("0.00001", "1e-05"),
+        (".inf", "+Inf"),
+        (".nan", "NaN"),
+        ("true", "true"),
+        ("False", "false"),
+        ("three", "three"),
+    ],
+)
+def test_compose_literal_environment_value_becomes_compose_string(
+    tmp_path: Path, literal: str, expected: str
+):
+    """A number or boolean written in ``environment`` loads as Compose's string.
+
+    Each expected string is what ``docker compose config`` gives for the
+    literal. Pairs either side of a threshold (``999999.0``/``1000000.0``,
+    ``0.0001``/``0.00001``) check where the spelling switches.
+    """
+    mock_task = _write_compose_task(
+        tmp_path,
+        f"""\
+services:
+  main:
+    image: ${{MAIN_IMAGE_NAME}}
+  sim:
+    image: python:3.12
+    environment:
+      VALUE: {literal}
+      UNSET:
+  listed:
+    image: python:3.12
+    environment:
+      - LISTED=3
+      - PASSED_THROUGH
+""",
+    )
+
+    result = harbor_to_compose_config(mock_task)
+
+    assert result.services["sim"].environment == {"VALUE": expected, "UNSET": None}
+    assert result.services["listed"].environment == ["LISTED=3", "PASSED_THROUGH"]
+
+
+@pytest.mark.parametrize(
+    "literal",
+    [
+        "18446744073709551616",
+        "-9223372036854775809",
+        "0x52908400098527886E0F7030069857D2E4169EE7",
+    ],
+)
+def test_compose_literal_environment_integer_outside_64_bits_raises(
+    tmp_path: Path, literal: str
+):
+    """An integer outside the 64-bit range fails rather than change its text.
+
+    Compose keeps the hex value as written and turns the decimal ones into
+    floats, and the spelling is gone once parsed, so neither can be matched.
+    """
+    mock_task = _write_compose_task(
+        tmp_path,
+        f"""\
+services:
+  main:
+    image: ${{MAIN_IMAGE_NAME}}
+    environment:
+      ADDR: {literal}
+""",
+    )
+
+    with pytest.raises(ValueError, match="ADDR in service 'main'.*Quote the value"):
+        harbor_to_compose_config(mock_task)
+
+
+@pytest.mark.parametrize(
+    ("reference", "host_value", "expected"),
+    [
+        ("${SUBST_VALUE:-3.10}", None, "3.10"),
+        ("${SUBST_VALUE:-0022}", None, "0022"),
+        ("${SUBST_VALUE:-False}", None, "False"),
+        ("${SUBST_VALUE:-}", None, ""),
+        ("${SUBST_VALUE}", "3.10", "3.10"),
+        ("${SUBST_VALUE}", "a: b", "a: b"),
+        ("${SUBST_VALUE}", "abc #def", "abc #def"),
+        ("${SUBST_VALUE}", 'say "hi"', 'say "hi"'),
+        ("${SUBST_VALUE}", "one\nTWO: 2", "one\nTWO: 2"),
+    ],
+)
+def test_compose_substituted_value_keeps_its_text(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    reference: str,
+    host_value: str | None,
+    expected: str,
+):
+    """A substituted value is the exact text, written plain, quoted or in a list.
+
+    It is never read as YAML: as in Compose, ``3.10`` is not the number 3.1,
+    an empty default is an empty string, and ``: `` or `` #`` in a host
+    value does not change the file.
+    """
+    if host_value is None:
+        monkeypatch.delenv("SUBST_VALUE", raising=False)
+    else:
+        monkeypatch.setenv("SUBST_VALUE", host_value)
+    mock_task = _write_compose_task(
+        tmp_path,
+        f"""\
+services:
+  main:
+    image: ${{MAIN_IMAGE_NAME}}
+  plain:
+    image: python:3.12
+    environment:
+      VALUE: {reference}
+      AFTER: kept
+  quoted:
+    image: python:3.12
+    environment:
+      VALUE: "{reference}"
+  listed:
+    image: python:3.12
+    environment:
+      - VALUE={reference}
+""",
+    )
+
+    result = harbor_to_compose_config(mock_task)
+
+    assert result.services["plain"].environment == {"VALUE": expected, "AFTER": "kept"}
+    assert result.services["quoted"].environment == {"VALUE": expected}
+    assert result.services["listed"].environment == [f"VALUE={expected}"]
+
+
+def test_compose_reference_in_typed_field_converts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A reference substituted into a typed field arrives as text.
+
+    Fields typed int, bool or float read the text as that type. Fields that
+    take a string or a number keep the text, which Compose reads the same
+    way as the number when it runs the converted file. ``${CPUS}`` and
+    ``${MEMORY}`` are filled from the task's limits.
+    """
+    for name in ("INIT", "RETRIES", "NOFILE", "PIDS", "SHM", "PORT", "EXPOSE"):
+        monkeypatch.delenv(name, raising=False)
+    mock_task = _write_compose_task(
+        tmp_path,
+        """\
+services:
+  main:
+    image: ${MAIN_IMAGE_NAME}
+    cpus: ${CPUS}
+    mem_limit: ${MEMORY}
+    init: ${INIT:-true}
+    healthcheck:
+      test: [CMD, "true"]
+      retries: ${RETRIES:-3}
+    ulimits:
+      nofile: ${NOFILE:-65535}
+    pids_limit: ${PIDS:-100}
+    shm_size: ${SHM:-1024}
+    ports: ["${PORT:-8080}"]
+    expose: ["${EXPOSE:-9000}"]
+""",
+    )
+    mock_task.config.environment.cpus = 2
+    mock_task.config.environment.memory_mb = 8192
+
+    service = harbor_to_compose_config(
+        mock_task, compose_allow=frozenset({"external-resources"})
+    ).services["main"]
+
+    assert service.cpus == 2.0
+    assert service.mem_limit == "8192m"
+    assert service.init is True
+    assert service.healthcheck is not None
+    assert service.healthcheck.retries == 3
+    assert service.ulimits == {"nofile": 65535}
+    assert service.pids_limit == "100"
+    assert service.shm_size == "1024"
+    assert service.ports == ["8080"]
+    assert service.expose == ["9000"]
+
+
+@pytest.mark.parametrize(
+    ("written", "expected"),
+    [
+        ("http://$${ESCAPED:-172.30.0.2}:5000", "http://$${ESCAPED:-172.30.0.2}:5000"),
+        ("http://${ESCAPED:-172.30.0.2}:5000", "http://172.30.0.2:5000"),
+        ("$$${ESCAPED:-d}", "$$d"),
+        ("echo $$HOME", "echo $$HOME"),
+    ],
+)
+def test_compose_dollar_escape_is_left_for_compose(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, written: str, expected: str
+):
+    """``$$`` is Compose's escape for ``$``; it is kept, not substituted into."""
+    monkeypatch.delenv("ESCAPED", raising=False)
+    mock_task = _write_compose_task(
+        tmp_path,
+        f"""\
+services:
+  main:
+    image: ${{MAIN_IMAGE_NAME}}
+    command: ["sh", "-c", "{written}"]
+""",
+    )
+
+    result = harbor_to_compose_config(mock_task)
+
+    assert result.services["main"].command == ["sh", "-c", expected]
+
+
+def test_compose_reference_in_key_is_not_expanded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """As in Compose, only values are substituted; a key stays as written."""
+    monkeypatch.setenv("KEY_NAME", "RENAMED")
+    mock_task = _write_compose_task(
+        tmp_path,
+        """\
+services:
+  main:
+    image: ${MAIN_IMAGE_NAME}
+    environment:
+      ${KEY_NAME}: ${KEY_NAME}
+""",
+    )
+
+    result = harbor_to_compose_config(mock_task)
+
+    assert result.services["main"].environment == {"${KEY_NAME}": "RENAMED"}
+
+
+@pytest.mark.parametrize(
+    "service_yaml",
+    ["    command: [echo, ${MSG:-hi}]\n", "    environment: {A: ${MSG:-hi}}\n"],
+)
+def test_compose_unquoted_reference_in_flow_collection_fails_to_parse(
+    tmp_path: Path, service_yaml: str
+):
+    """An unquoted ``${...}`` inside ``[...]`` or ``{...}`` is not valid YAML.
+
+    The file is parsed before substitution, as in Compose, which rejects it
+    too. Quoting the reference fixes both.
+    """
+    mock_task = _write_compose_task(
+        tmp_path, "services:\n  main:\n    image: ${MAIN_IMAGE_NAME}\n" + service_yaml
+    )
+
+    with pytest.raises(yaml.YAMLError):
+        harbor_to_compose_config(mock_task)
+
+
+def test_compose_values_reached_through_an_alias_are_expanded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Values reached through a YAML alias are expanded at every use."""
+    monkeypatch.delenv("SHARED_VALUE", raising=False)
+    mock_task = _write_compose_task(
+        tmp_path,
+        """\
+x-env: &env
+  SHARED: ${SHARED_VALUE:-3.10}
+services:
+  main:
+    image: ${MAIN_IMAGE_NAME}
+    environment: *env
+  sidecar:
+    image: python:3.12
+    environment: *env
+""",
+    )
+
+    result = harbor_to_compose_config(mock_task)
+
+    assert result.services["main"].environment == {"SHARED": "3.10"}
+    assert result.services["sidecar"].environment == {"SHARED": "3.10"}
 
 
 def test_harbor_to_compose_config_compose_yaml_build_without_image_gets_stable_tag(
@@ -1756,7 +2158,9 @@ services:
     mock_task.config.environment.env = {}
     mock_task.config.verifier.env = {}
 
-    result = harbor_to_compose_config(mock_task)
+    result = harbor_to_compose_config(
+        mock_task, compose_allow=frozenset({"image-tags"})
+    )
 
     assert result.services["default"].image == "my-registry/my-image:v1.2.3"
     # Pure pull-only service (no build:) is also left alone.
@@ -1796,7 +2200,7 @@ def test_harbor_to_compose_config_memory_minimum(
     with patch("pathlib.Path.exists", return_value=False):
         result = harbor_to_compose_config(mock_task)
 
-        service = result.services["default"]
+        service = result.services["main"]
         assert service.mem_limit == expected_memory
 
 
@@ -1838,7 +2242,7 @@ def test_healthcheck_mapped_on_programmatic_service():
     with patch("pathlib.Path.exists", return_value=False):
         result = harbor_to_compose_config(mock_task)
 
-    healthcheck = result.services["default"].healthcheck
+    healthcheck = result.services["main"].healthcheck
     assert healthcheck is not None
     assert healthcheck.test == ["CMD-SHELL", "curl -f http://localhost:8080/health"]
     assert healthcheck.interval == "2s"
@@ -1855,7 +2259,7 @@ def test_healthcheck_absent_leaves_service_without_one():
     with patch("pathlib.Path.exists", return_value=False):
         result = harbor_to_compose_config(mock_task)
 
-    assert result.services["default"].healthcheck is None
+    assert result.services["main"].healthcheck is None
 
 
 def test_healthcheck_defaults_omit_inert_start_interval():
@@ -1869,7 +2273,7 @@ def test_healthcheck_defaults_omit_inert_start_interval():
     with patch("pathlib.Path.exists", return_value=False):
         result = harbor_to_compose_config(mock_task)
 
-    healthcheck = result.services["default"].healthcheck
+    healthcheck = result.services["main"].healthcheck
     assert healthcheck is not None
     # Harbor's HealthcheckConfig defaults.
     assert healthcheck.interval == "5s"
@@ -1898,7 +2302,7 @@ def test_healthcheck_fractional_seconds_render_as_whole_milliseconds():
     with patch("pathlib.Path.exists", return_value=False):
         result = harbor_to_compose_config(mock_task)
 
-    healthcheck = result.services["default"].healthcheck
+    healthcheck = result.services["main"].healthcheck
     assert healthcheck is not None
     assert healthcheck.interval == "1500ms"
     assert healthcheck.timeout == "250ms"
@@ -1962,3 +2366,898 @@ services:
     assert healthcheck is not None
     assert healthcheck.test == ["CMD", "pg_isready"]
     assert healthcheck.retries == 7
+
+
+def _write_compose_task(
+    tmp_path: Path,
+    compose_yaml: str,
+    docker_image: str | None = None,
+    task_env: dict[str, str] | None = None,
+) -> Mock:
+    """A task whose environment dir holds ``compose_yaml`` and a Dockerfile."""
+    env_dir = tmp_path / "environment"
+    env_dir.mkdir()
+    (env_dir / "docker-compose.yaml").write_text(compose_yaml)
+    (env_dir / "Dockerfile").write_text("FROM python:3.12\n")
+    mock_task = Mock()
+    mock_task.name = "compose-task"
+    mock_task.paths = Mock()
+    mock_task.paths.environment_dir = env_dir
+    mock_task.config.environment = Mock()
+    mock_task.config.environment.cpus = None
+    mock_task.config.environment.memory_mb = None
+    mock_task.config.environment.gpus = 0
+    mock_task.config.environment.gpu_types = None
+    mock_task.config.environment.healthcheck = None
+    mock_task.config.environment.network_mode = "public"
+    mock_task.config.environment.docker_image = docker_image
+    mock_task.config.environment.env = task_env or {}
+    mock_task.config.verifier.env = {}
+    return mock_task
+
+
+@pytest.mark.parametrize(
+    "main_yaml,docker_image,expect_build_context,expect_image,expect_command",
+    [
+        # Overlay-style task: main declares only what it adds.
+        (
+            "    depends_on: [db]\n",
+            None,
+            True,
+            "hb",
+            ["sh", "-c", "sleep infinity"],
+        ),
+        # Same with a prebuilt image: Harbor's prebuilt overlay applies.
+        (
+            "    depends_on: [db]\n",
+            "ghcr.io/acme/env:1",
+            False,
+            "ghcr.io/acme/env:1",
+            ["sh", "-c", "sleep infinity"],
+        ),
+        # A build that names only the Dockerfile picks up the context.
+        (
+            "    build:\n      dockerfile: Dockerfile.main\n",
+            None,
+            True,
+            "hb",
+            ["sh", "-c", "sleep infinity"],
+        ),
+        # An image with no build names the tag for the build the overlay
+        # supplies; it does not replace the build.
+        (
+            "    image: ${MAIN_IMAGE_NAME}\n    depends_on: [db]\n",
+            None,
+            True,
+            "hb",
+            ["sh", "-c", "sleep infinity"],
+        ),
+        (
+            "    image: acme/agent:dev\n    command: tail -f /dev/null\n",
+            None,
+            True,
+            "acme/agent:dev",
+            "tail -f /dev/null",
+        ),
+        # With a prebuilt image the overlay has no build to give.
+        (
+            "    image: acme/agent:dev\n    command: tail -f /dev/null\n",
+            "ghcr.io/acme/env:1",
+            False,
+            "acme/agent:dev",
+            "tail -f /dev/null",
+        ),
+    ],
+)
+def test_compose_yaml_main_completed_like_harbor_overlay(
+    tmp_path: Path,
+    main_yaml: str,
+    docker_image: str | None,
+    expect_build_context: bool,
+    expect_image: str,
+    expect_command: list[str] | str,
+):
+    """``main`` gets Harbor's base overlay defaults where the task omits them.
+
+    Harbor layers ``docker-compose-build.yaml`` (or ``-prebuilt.yaml``) under
+    every task compose file, so ``main`` may declare only ``depends_on`` or
+    ``environment`` and still get an image or build context and the
+    ``sleep infinity`` keep-alive. Task values always win.
+    """
+    compose_yaml = f"services:\n  main:\n{main_yaml}  db:\n    image: postgres:16\n"
+    mock_task = _write_compose_task(tmp_path, compose_yaml, docker_image=docker_image)
+
+    main = harbor_to_compose_config(
+        mock_task, compose_allow=frozenset({"image-tags"})
+    ).services["main"]
+
+    if expect_build_context:
+        assert isinstance(main.build, ComposeBuild)
+        assert main.build.context == str(tmp_path / "environment")
+    else:
+        assert main.build is None
+    assert main.image == (_hb(mock_task) if expect_image == "hb" else expect_image)
+    assert main.command == expect_command
+    if "dockerfile" in main_yaml:
+        assert isinstance(main.build, ComposeBuild)
+        assert main.build.dockerfile == "Dockerfile.main"
+
+
+def test_compose_yaml_image_only_main_without_dockerfile_is_left_as_written(
+    tmp_path: Path,
+):
+    """An image-only ``main`` gets no build when the task has no Dockerfile.
+
+    There is nothing to build, so the image is one to pull, as in a compose
+    file written for Inspect.
+    """
+    compose_yaml = "services:\n  main:\n    image: python:3.11\n"
+    mock_task = _write_compose_task(tmp_path, compose_yaml)
+    (tmp_path / "environment" / "Dockerfile").unlink()
+
+    main = harbor_to_compose_config(mock_task).services["main"]
+
+    assert main.build is None
+    assert main.image == "python:3.11"
+
+
+def test_compose_yaml_main_pinned_by_digest_is_left_as_written(tmp_path: Path):
+    """An image-only ``main`` pinned by digest gets no build.
+
+    A digest names content that already exists, and a build cannot be tagged
+    with one, so the image stays one to pull even with a Dockerfile present.
+    """
+    image = "python@sha256:" + "a" * 64
+    compose_yaml = f"services:\n  main:\n    image: {image}\n"
+    mock_task = _write_compose_task(tmp_path, compose_yaml)
+
+    main = harbor_to_compose_config(mock_task).services["main"]
+
+    assert main.build is None
+    assert main.image == image
+
+
+@pytest.mark.parametrize(
+    "environment_yaml",
+    [
+        "",
+        "    environment:\n      - FOO=from-compose\n      - BARE\n",
+        "    environment:\n      FOO: from-compose\n      BARE:\n",
+    ],
+    ids=["absent", "list", "mapping"],
+)
+def test_compose_yaml_main_receives_task_env(tmp_path: Path, environment_yaml: str):
+    """``[environment].env`` reaches ``main`` and wins over the compose file.
+
+    Harbor writes the task env as an override that comes after the task's
+    compose file, so a shared key takes the task.toml value.
+    """
+    compose_yaml = (
+        f"services:\n  main:\n    image: ${{MAIN_IMAGE_NAME}}\n{environment_yaml}"
+    )
+    mock_task = _write_compose_task(
+        tmp_path, compose_yaml, task_env={"FOO": "from-toml", "API_KEY": "k"}
+    )
+
+    main = harbor_to_compose_config(mock_task).services["main"]
+
+    expected: dict[str, str | None] = {"FOO": "from-toml", "API_KEY": "k"}
+    if environment_yaml:
+        expected["BARE"] = None
+    assert main.environment == expected
+
+
+@pytest.mark.parametrize(
+    "services_yaml,expected_default",
+    [
+        ("  main:\n    image: ${MAIN_IMAGE_NAME}\n  helper:\n    image: b\n", "main"),
+        ("  helper:\n    image: b\n  main:\n    image: ${MAIN_IMAGE_NAME}\n", "main"),
+        ("  default:\n    image: a\n  helper:\n    image: b\n", None),
+        ("  app:\n    image: a\n  db:\n    image: b\n", "main"),
+    ],
+    ids=["main-first", "main-second", "named-default", "sidecars-only"],
+)
+def test_compose_yaml_default_service_flagged_for_inspect(
+    tmp_path: Path, services_yaml: str, expected_default: str | None
+):
+    """The agent's service is marked ``x-default`` unless it is named ``default``.
+
+    Inspect's Docker provider fails a project with neither, and Harbor's
+    convention is ``main``.
+    """
+    mock_task = _write_compose_task(tmp_path, f"services:\n{services_yaml}")
+
+    services = harbor_to_compose_config(mock_task).services
+
+    flagged = [name for name, svc in services.items() if svc.x_default]
+    assert flagged == ([expected_default] if expected_default else [])
+
+
+@pytest.mark.parametrize(
+    "services_yaml",
+    ["services:\n  app:\n    image: a\n  db:\n    image: b\n", "services: {}\n"],
+    ids=["sidecars-only", "no-services"],
+)
+@pytest.mark.parametrize("docker_image", [None, "registry.example/agent:1"])
+def test_compose_yaml_without_agent_service_gets_main(
+    tmp_path: Path, services_yaml: str, docker_image: str | None
+):
+    """A compose file that declares no agent service runs the agent in ``main``.
+
+    Harbor's base overlay defines ``main`` under every task's compose file, so
+    a file that declares only sidecars still gets a ``main`` built from the
+    task's Dockerfile, or pulled from ``[environment].docker_image``. The
+    declared services stay as written.
+    """
+    mock_task = _write_compose_task(tmp_path, services_yaml, docker_image=docker_image)
+    declared = list(yaml.safe_load(services_yaml)["services"])
+
+    services = harbor_to_compose_config(mock_task).services
+
+    assert set(services) == {"main", *declared}
+    main = services["main"]
+    assert main.x_default is True
+    assert main.command == ["sh", "-c", "sleep infinity"]
+    assert main.init is True
+    if docker_image:
+        assert main.build is None
+        assert main.image == docker_image
+    else:
+        assert isinstance(main.build, ComposeBuild)
+        assert main.build.context == str(tmp_path / "environment")
+    for name in declared:
+        assert not services[name].x_default
+        assert services[name].build is None
+        assert services[name].command is None
+
+
+@pytest.mark.parametrize(
+    "services_yaml",
+    ["services:\n  app:\n    image: a\n  db:\n    image: b\n", "services: {}\n"],
+    ids=["sidecars-only", "no-services"],
+)
+def test_compose_yaml_without_agent_service_or_image_fails_at_load(
+    tmp_path: Path, services_yaml: str
+):
+    """With no Dockerfile and no ``docker_image`` there is nothing to run ``main`` from."""
+    mock_task = _write_compose_task(tmp_path, services_yaml)
+    (tmp_path / "environment" / "Dockerfile").unlink()
+
+    with pytest.raises(ValueError, match="'compose-task'.*no `main` service"):
+        harbor_to_compose_config(mock_task)
+
+
+@pytest.mark.parametrize(
+    "services_yaml,agent",
+    [
+        ("  default:\n    image: a\n  helper:\n    image: b\n", "default"),
+        (
+            "  helper:\n    image: b\n    x-default: true\n  db:\n    image: c\n",
+            "helper",
+        ),
+    ],
+    ids=["named-default", "x-default"],
+)
+def test_compose_yaml_written_for_inspect_gets_no_main(
+    tmp_path: Path, services_yaml: str, agent: str
+):
+    """A ``default`` or ``x-default`` service is the agent's, so no ``main`` is added.
+
+    That holds with no Dockerfile in the task as well.
+    """
+    mock_task = _write_compose_task(tmp_path, f"services:\n{services_yaml}")
+    (tmp_path / "environment" / "Dockerfile").unlink()
+
+    services = harbor_to_compose_config(mock_task).services
+
+    assert "main" not in services
+    assert services[agent].image in ("a", "b")
+    assert services[agent].command is None
+
+
+def test_compose_yaml_host_log_mounts_become_named_volumes(tmp_path: Path):
+    """``HOST_*_PATH`` mounts turn into project-scoped named volumes.
+
+    Harbor binds per-trial host directories there. We may not be on the Docker
+    host at all, so the mounts become named volumes: shared between the
+    services of one sample, private to it, and removed with the project.
+    Volumes the task declares itself are kept.
+    """
+    compose_yaml = """\
+services:
+  verifier:
+    image: verifier:1
+    volumes:
+      - ${HOST_VERIFIER_LOGS_PATH}:${ENV_VERIFIER_LOGS_PATH}
+  main:
+    image: ${MAIN_IMAGE_NAME}
+    volumes:
+      - ${HOST_VERIFIER_LOGS_PATH}:${ENV_VERIFIER_LOGS_PATH}
+      - ${HOST_AGENT_LOGS_PATH}:${ENV_AGENT_LOGS_PATH}
+      - scratch:/scratch
+volumes:
+  scratch:
+"""
+    mock_task = _write_compose_task(tmp_path, compose_yaml)
+
+    result = harbor_to_compose_config(mock_task)
+
+    assert result.services["main"].volumes == [
+        "harbor-verifier-logs:/logs/verifier",
+        "harbor-agent-logs:/logs/agent",
+        "scratch:/scratch",
+    ]
+    assert result.services["verifier"].volumes == [
+        "harbor-verifier-logs:/logs/verifier"
+    ]
+    assert result.volumes is not None
+    assert set(result.volumes) == {
+        "scratch",
+        "harbor-verifier-logs",
+        "harbor-agent-logs",
+    }
+
+
+@pytest.mark.parametrize(
+    "services_yaml,agent_service",
+    [
+        ("  default:\n    image: a\n  helper:\n    image: b\n", "default"),
+        ("  app:\n    image: a\n  db:\n    image: b\n", "main"),
+        ("  main:\n    image: a\n  default:\n    image: b\n", "default"),
+    ],
+    ids=["named-default", "sidecars-only", "default-beats-main"],
+)
+def test_compose_yaml_task_env_follows_agent_service(
+    tmp_path: Path, services_yaml: str, agent_service: str
+):
+    """``[environment].env`` goes to whichever service the agent runs in.
+
+    Harbor injects it into ``main`` because ``main`` is always its agent
+    service; compose files written for Inspect may call that service
+    something else, and the env must not silently vanish for them.
+    """
+    mock_task = _write_compose_task(
+        tmp_path, f"services:\n{services_yaml}", task_env={"FOO": "from-toml"}
+    )
+
+    services = harbor_to_compose_config(mock_task).services
+
+    with_env = [name for name, svc in services.items() if svc.environment]
+    assert with_env == [agent_service]
+    assert services[agent_service].environment == {"FOO": "from-toml"}
+
+
+@pytest.mark.parametrize(
+    "type_yaml", ["type: bind", "type: volume", "read_only: false"]
+)
+def test_compose_yaml_long_form_host_log_mount_becomes_named_volume(
+    tmp_path: Path, type_yaml: str
+):
+    """A long-form ``HOST_*`` mount is declared as a named volume too.
+
+    Whatever type it was written with, or with none, it comes out as a volume
+    mount with no ``bind`` block.
+    """
+    compose_yaml = f"""\
+services:
+  main:
+    image: ${{MAIN_IMAGE_NAME}}
+    volumes:
+      - {type_yaml}
+        source: ${{HOST_VERIFIER_LOGS_PATH}}
+        target: ${{ENV_VERIFIER_LOGS_PATH}}
+        bind:
+          create_host_path: true
+"""
+    mock_task = _write_compose_task(tmp_path, compose_yaml)
+
+    result = harbor_to_compose_config(mock_task)
+
+    (mount,) = result.services["main"].volumes or []
+    assert not isinstance(mount, str)
+    assert (mount.type, mount.source, mount.target) == (
+        "volume",
+        "harbor-verifier-logs",
+        "/logs/verifier",
+    )
+    # Options of the bind it used to be do not belong on a volume mount.
+    assert mount.bind is None
+    assert result.volumes == {"harbor-verifier-logs": {}}
+
+
+@pytest.mark.parametrize(
+    "options,expected",
+    [
+        (":ro,Z,rslave", "harbor-agent-logs:/logs/agent:ro"),
+        (":z", "harbor-agent-logs:/logs/agent"),
+        (":rshared", "harbor-agent-logs:/logs/agent"),
+        (":rw,nocopy", "harbor-agent-logs:/logs/agent:rw,nocopy"),
+        ("", "harbor-agent-logs:/logs/agent"),
+    ],
+)
+def test_compose_yaml_short_form_host_log_mount_loses_bind_options(
+    tmp_path: Path, options: str, expected: str
+):
+    """A short-form ``HOST_*`` mount keeps only the options a volume takes.
+
+    The SELinux label and the propagation mode describe the bind it used to
+    be. Compose reads them into the mount's ``bind`` block whatever the mount
+    turns out to be, so they are removed; ``ro``, ``rw`` and ``nocopy`` stay.
+    """
+    compose_yaml = (
+        "services:\n  main:\n    image: ${MAIN_IMAGE_NAME}\n    volumes:\n"
+        f'      - "${{HOST_AGENT_LOGS_PATH}}:${{ENV_AGENT_LOGS_PATH}}{options}"\n'
+    )
+    mock_task = _write_compose_task(tmp_path, compose_yaml)
+
+    result = harbor_to_compose_config(mock_task)
+
+    assert result.services["main"].volumes == [expected]
+    assert result.volumes == {"harbor-agent-logs": {}}
+
+
+@pytest.mark.parametrize(
+    "main_yaml,sidecar_mount,expected_main_volumes",
+    [
+        (
+            "    depends_on: [sidecar]\n",
+            "      - ${HOST_AGENT_LOGS_PATH}:${ENV_AGENT_LOGS_PATH}\n",
+            ["harbor-agent-logs:/logs/agent"],
+        ),
+        (
+            "    depends_on: [sidecar]\n",
+            "      - type: bind\n        source: ${HOST_AGENT_LOGS_PATH}\n"
+            "        target: /srv/state\n",
+            ["harbor-agent-logs:/logs/agent"],
+        ),
+        (
+            "    volumes:\n      - ${HOST_AGENT_LOGS_PATH}:${ENV_AGENT_LOGS_PATH}:ro\n",
+            "      - ${HOST_AGENT_LOGS_PATH}:${ENV_AGENT_LOGS_PATH}\n",
+            ["harbor-agent-logs:/logs/agent:ro"],
+        ),
+        (
+            "    volumes:\n      - scratch:/logs/agent/\n      - scratch:/data\n",
+            "      - ${HOST_AGENT_LOGS_PATH}:${ENV_AGENT_LOGS_PATH}\n",
+            ["scratch:/data", "harbor-agent-logs:/logs/agent"],
+        ),
+        (
+            "    volumes:\n      - ${HOST_VERIFIER_LOGS_PATH}:${ENV_VERIFIER_LOGS_PATH}\n",
+            "      - scratch:/scratch\n",
+            ["harbor-verifier-logs:/logs/verifier"],
+        ),
+    ],
+    ids=[
+        "main-declares-none",
+        "sidecar-long-form-elsewhere",
+        "main-already-mounts-it",
+        "main-has-another-mount-there",
+        "only-main-mounts-one",
+    ],
+)
+def test_compose_yaml_log_volume_a_sidecar_mounts_reaches_main(
+    tmp_path: Path,
+    main_yaml: str,
+    sidecar_mount: str,
+    expected_main_volumes: list[str],
+):
+    """A log volume another service mounts is mounted in the agent's ``main``.
+
+    Harbor mounts the trial's log directories into ``main`` for every task, in
+    an override applied after the task's file, so a sidecar shares them with
+    the agent and the verifier even when ``main`` declares no mount, and a
+    mount ``main`` has at the same path gives way. A log volume no other
+    service mounts is not added.
+    """
+    compose_yaml = (
+        f"services:\n  sidecar:\n    image: ${{MAIN_IMAGE_NAME}}\n    volumes:\n"
+        f"{sidecar_mount}  main:\n    image: ${{MAIN_IMAGE_NAME}}\n{main_yaml}"
+        "volumes:\n  scratch:\n"
+    )
+    mock_task = _write_compose_task(tmp_path, compose_yaml)
+
+    result = harbor_to_compose_config(mock_task)
+
+    assert result.services["main"].volumes == expected_main_volumes
+
+
+def test_compose_yaml_log_volume_not_added_to_an_agent_service_that_is_not_main(
+    tmp_path: Path,
+):
+    """Only ``main`` stands on Harbor's overlay; ``default`` is left as written."""
+    compose_yaml = (
+        "services:\n  default:\n    image: python:3.11\n"
+        "  sidecar:\n    image: python:3.11\n    volumes:\n"
+        "      - ${HOST_AGENT_LOGS_PATH}:${ENV_AGENT_LOGS_PATH}\n"
+    )
+    mock_task = _write_compose_task(tmp_path, compose_yaml)
+
+    result = harbor_to_compose_config(mock_task)
+
+    assert result.services["default"].volumes is None
+    assert result.services["sidecar"].volumes == ["harbor-agent-logs:/logs/agent"]
+
+
+def test_compose_yaml_host_log_subpath_mount_dropped_with_warning(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+):
+    """A subpath of a ``HOST_*`` directory is not translated: drop, warn."""
+    compose_yaml = """\
+services:
+  main:
+    image: ${MAIN_IMAGE_NAME}
+    volumes:
+      - ${HOST_ARTIFACTS_PATH}/out:/out
+      - ${HOST_ARTIFACTS_PATH}:${ENV_ARTIFACTS_PATH}
+"""
+    mock_task = _write_compose_task(tmp_path, compose_yaml)
+
+    with caplog.at_level("WARNING", logger="inspect_harbor._harbor.converters"):
+        result = harbor_to_compose_config(mock_task)
+
+    assert result.services["main"].volumes == ["harbor-artifacts:/logs/artifacts"]
+    assert result.volumes == {"harbor-artifacts": {}}
+    assert "harbor-artifacts/out" in caplog.text
+    assert "compose-task" in caplog.text
+    assert "service 'main'" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "mount_yaml,expected",
+    [
+        (
+            "      - ${HOST_VERIFIER_LOGS_PATH}/:/logs/verifier:ro\n",
+            "harbor-verifier-logs:/logs/verifier:ro",
+        ),
+        (
+            "      - ${HOST_AGENT_LOGS_PATH}/.:/logs/agent\n",
+            "harbor-agent-logs:/logs/agent",
+        ),
+        (
+            "      - type: bind\n"
+            "        source: ${HOST_ARTIFACTS_PATH}/\n"
+            "        target: /out\n"
+            "        read_only: true\n",
+            {
+                "type": "volume",
+                "source": "harbor-artifacts",
+                "target": "/out",
+                "read_only": True,
+            },
+        ),
+    ],
+    ids=["trailing-slash", "trailing-dot", "long-form-trailing-slash"],
+)
+def test_compose_yaml_host_log_mount_spelled_with_trailing_separator(
+    tmp_path: Path, mount_yaml: str, expected: str | dict[str, Any]
+):
+    """``HOST_*/`` and ``HOST_*/.`` name the whole directory, not a subpath.
+
+    Against Harbor's host directory all three spellings bind the same
+    directory, so all three become the same named volume; a volume name with
+    the separator left on is one compose does not know.
+    """
+    compose_yaml = f"services:\n  main:\n    image: ${{MAIN_IMAGE_NAME}}\n    volumes:\n{mount_yaml}"
+    mock_task = _write_compose_task(tmp_path, compose_yaml)
+
+    result = harbor_to_compose_config(mock_task)
+
+    (mount,) = result.services["main"].volumes or []
+    if not isinstance(mount, str):
+        mount = mount.model_dump(exclude_none=True)
+    assert mount == expected
+    source = expected.split(":")[0] if isinstance(expected, str) else expected["source"]
+    assert result.volumes == {source: {}}
+
+
+@pytest.mark.parametrize(
+    "compose_yaml,docker_image,expected_hashes",
+    [
+        ("services:\n  default:\n    image: alpine\n", None, 0),
+        (
+            "services:\n  default:\n    image: alpine\n"
+            "    environment:\n      - DATA_DIR=${CONTEXT_DIR}\n",
+            None,
+            0,
+        ),
+        (None, "ghcr.io/acme/env:1", 0),
+        (
+            "services:\n  main:\n    depends_on: [db]\n"
+            "  db:\n    build: ./db\n"
+            "  cache:\n    image: ${MAIN_IMAGE_NAME}\n",
+            None,
+            1,
+        ),
+    ],
+    ids=[
+        "image-only-compose",
+        "image-only-with-substitution",
+        "prebuilt-image",
+        "builds-and-reference",
+    ],
+)
+def test_environment_dir_hashed_only_when_a_tag_is_needed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    compose_yaml: str | None,
+    docker_image: str | None,
+    expected_hashes: int,
+):
+    """The image tag is derived when a service needs it, and then once.
+
+    The hash reads every file under ``environment/``. A task that builds
+    nothing and never names ``${MAIN_IMAGE_NAME}`` has no use for it, so files
+    there that have nothing to do with the sandbox are not read.
+    """
+    mock_task = _write_compose_task(tmp_path, compose_yaml or "", docker_image)
+    if compose_yaml is None:
+        (tmp_path / "environment" / "docker-compose.yaml").unlink()
+    calls: list[Path] = []
+
+    def counting_hash(environment_dir: Path, **kwargs: Any) -> str:
+        calls.append(environment_dir)
+        return environment_content_hash(environment_dir, **kwargs)
+
+    monkeypatch.setattr(
+        "inspect_harbor._harbor.converters.environment_content_hash", counting_hash
+    )
+
+    harbor_to_compose_config(mock_task)
+
+    assert len(calls) == expected_hashes
+
+
+@pytest.mark.parametrize("with_compose", [True, False], ids=["compose", "dockerfile"])
+def test_unresolvable_task_env_names_task_and_variable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, with_compose: bool
+):
+    """An unset ``${VAR}`` in ``[environment].env`` fails with the task named.
+
+    Both branches resolve the env at construction time, and neither compose
+    files without ``${`` references nor Dockerfile-only tasks used to say
+    which task was missing what.
+    """
+    monkeypatch.delenv("REVIEW_MISSING_KEY", raising=False)
+    mock_task = _write_compose_task(
+        tmp_path,
+        "services:\n  main:\n    image: python:3.11\n",
+        task_env={"API_KEY": "${REVIEW_MISSING_KEY}"},
+    )
+    if not with_compose:
+        (tmp_path / "environment" / "docker-compose.yaml").unlink()
+
+    with pytest.raises(ValueError, match=r"'compose-task'.*REVIEW_MISSING_KEY"):
+        harbor_to_compose_config(mock_task)
+
+
+def test_compose_yaml_hashes_environment_once(tmp_path: Path):
+    """The environment directory is hashed once, however many services build."""
+    compose_yaml = """\
+services:
+  verifier:
+    build:
+      context: ${CONTEXT_DIR}
+      dockerfile: Dockerfile_verifier
+  main:
+    build:
+      context: ${CONTEXT_DIR}
+    image: ${MAIN_IMAGE_NAME}
+"""
+    mock_task = _write_compose_task(tmp_path, compose_yaml)
+    calls: list[Path] = []
+
+    def counting_hash(environment_dir: Path, **kwargs: Any) -> str:
+        calls.append(environment_dir)
+        return environment_content_hash(environment_dir, **kwargs)
+
+    with patch(
+        "inspect_harbor._harbor.converters.environment_content_hash", counting_hash
+    ):
+        result = harbor_to_compose_config(mock_task)
+
+    assert len(calls) == 1
+    assert result.services["main"].image == _hb(mock_task)
+    assert result.services["verifier"].image == _hb(mock_task, "verifier")
+
+
+@pytest.mark.parametrize(
+    "build_yaml,expected",
+    [
+        ("    build: ./sub\n", "{env}/sub"),
+        ("    build:\n      context: .\n", "{env}"),
+        (
+            "    build:\n      context: ./sub\n      dockerfile: Dockerfile\n",
+            "{env}/sub",
+        ),
+        ("    build:\n      dockerfile: Dockerfile.db\n", "{env}"),
+        ("    build:\n      context: /srv/db\n", "/srv/db"),
+        ("    build:\n      context: ${DB_CONTEXT_UNSET}\n", "${DB_CONTEXT_UNSET}"),
+        ("    build: https://example.com/db.git\n", "https://example.com/db.git"),
+        ("    build: git@example.com:db/db.git\n", "git@example.com:db/db.git"),
+        ("    build: ~/db/../db-context\n", "~/db/../db-context"),
+    ],
+    ids=[
+        "string-form",
+        "dot",
+        "subdirectory",
+        "no-context",
+        "absolute",
+        "unresolved-variable",
+        "url",
+        "git-remote",
+        "home",
+    ],
+)
+def test_compose_yaml_relative_build_context_resolves_in_environment_dir(
+    tmp_path: Path, build_yaml: str, expected: str
+):
+    """A relative build context names a path inside the task's environment dir.
+
+    Harbor runs compose with the environment directory as the project
+    directory. Inspect stores the generated compose file elsewhere and resolves
+    a relative context against the working directory, so the converter has to
+    hand it an absolute one for every service, not only ``main``.
+    """
+    compose_yaml = (
+        f"services:\n  main:\n    image: ${{MAIN_IMAGE_NAME}}\n  db:\n{build_yaml}"
+    )
+    mock_task = _write_compose_task(tmp_path, compose_yaml)
+
+    build = (
+        harbor_to_compose_config(mock_task, compose_allow=frozenset({"host-binds"}))
+        .services["db"]
+        .build
+    )
+
+    context = build if isinstance(build, str) else build.context if build else None
+    assert context == expected.replace("{env}", str(tmp_path / "environment"))
+
+
+_KEEP_ALIVE = ["sh", "-c", "sleep infinity"]
+
+
+@pytest.mark.parametrize(
+    "main_yaml,expected_command,expected_init",
+    [
+        ("    depends_on: [db]\n", _KEEP_ALIVE, True),
+        ("    init: false\n", _KEEP_ALIVE, False),
+        ("    init: null\n", _KEEP_ALIVE, None),
+        ("    command: tail -f /dev/null\n", "tail -f /dev/null", None),
+        ("    command: null\n", None, None),
+        ("    command: []\n", [], None),
+    ],
+    ids=[
+        "keep-alive-supplied",
+        "task-sets-init",
+        "task-clears-init",
+        "task-sets-command",
+        "task-clears-command",
+        "task-empties-command",
+    ],
+)
+def test_compose_yaml_main_keep_alive_runs_under_init(
+    tmp_path: Path,
+    main_yaml: str,
+    expected_command: list[str] | str | None,
+    expected_init: bool | None,
+):
+    """The keep-alive the converter supplies runs under an init process.
+
+    As PID 1 it would ignore SIGTERM, and every sample would wait out Docker's
+    stop timeout at teardown. A task that sets ``init`` or its own command is
+    left as written, and so is one that writes ``command: null``: in Harbor
+    that clears the overlay's keep-alive, so the image's own command runs.
+    """
+    compose_yaml = f"services:\n  main:\n{main_yaml}  db:\n    image: postgres:16\n"
+    mock_task = _write_compose_task(tmp_path, compose_yaml)
+
+    main = harbor_to_compose_config(mock_task).services["main"]
+
+    assert main.command == expected_command
+    assert main.init is expected_init
+
+
+@pytest.mark.parametrize(
+    "agent_yaml,agent_service",
+    [
+        ("  default:\n    image: python:3.11\n", "default"),
+        ("  app:\n    image: python:3.11\n    x-default: true\n", "app"),
+    ],
+    ids=["named-default", "x-default"],
+)
+def test_compose_yaml_main_beside_the_agent_service_is_left_as_written(
+    tmp_path: Path, agent_yaml: str, agent_service: str
+):
+    """Only the agent's service gets the overlay defaults.
+
+    A compose file written for Inspect can run the agent in ``default`` or an
+    ``x-default`` service and still have a service called ``main``. That one
+    is an ordinary sidecar: giving it the keep-alive would replace the command
+    its image starts with.
+    """
+    compose_yaml = f"services:\n{agent_yaml}  main:\n    image: nginx:1.27\n"
+    mock_task = _write_compose_task(tmp_path, compose_yaml)
+
+    services = harbor_to_compose_config(mock_task).services
+
+    assert services["main"].model_dump(exclude_none=True) == {"image": "nginx:1.27"}
+    assert [name for name, svc in services.items() if svc.x_default] == (
+        [] if agent_service == "default" else [agent_service]
+    )
+
+
+@pytest.mark.parametrize(
+    "agent_name,agent_extra",
+    [("default", ""), ("app", "    x-default: true\n")],
+    ids=["named-default", "x-default"],
+)
+def test_compose_yaml_sidecar_called_main_keeps_its_own_image_tag(
+    tmp_path: Path, agent_name: str, agent_extra: str
+):
+    """Only the agent's ``main`` is tagged with the ``${MAIN_IMAGE_NAME}`` name.
+
+    A sidecar called ``main`` that builds from its own directory is a
+    different image from the one the agent's service names with
+    ``${MAIN_IMAGE_NAME}``; under one tag, one build would replace the other.
+    """
+    compose_yaml = (
+        f"services:\n  {agent_name}:\n    build: .\n"
+        f"    image: ${{MAIN_IMAGE_NAME}}\n{agent_extra}"
+        "  main:\n    build: ./worker\n"
+    )
+    mock_task = _write_compose_task(tmp_path, compose_yaml)
+
+    services = harbor_to_compose_config(mock_task).services
+
+    assert services[agent_name].image == _hb(mock_task)
+    assert services["main"].image == _hb(mock_task, "main")
+
+
+def test_task_env_is_part_of_the_sample_sandbox_configuration():
+    """``[environment].env`` values travel in the sample's sandbox configuration.
+
+    Inspect records that configuration with every sample of the eval log, so
+    this is the behaviour ``docs/tasks.qmd`` describes.
+    """
+    task_dir = Path(__file__).parent / "fixtures" / "overlay_task"
+
+    sample = harbor_task_to_sample(HarborTask(task_dir))
+
+    assert isinstance(sample.sandbox, SandboxEnvironmentSpec)
+    assert isinstance(sample.sandbox.config, ComposeConfig)
+    environment = sample.sandbox.config.services["main"].environment
+    assert isinstance(environment, dict)
+    assert environment["TASK_ONLY"] == "task-toml"
+
+
+def test_overlay_task_fixture_converts_to_a_runnable_project():
+    """The overlay fixture, as the oracle runs it.
+
+    Its compose file lists a sidecar first and gives ``main`` only
+    ``depends_on``, ``environment`` and one of the two ``HOST_*`` mounts the
+    sidecar has. The converted project must name ``main`` as the agent's
+    service, build both images from inside the environment directory, let
+    ``task.toml`` win the shared variable, and share both log volumes between
+    the services.
+    """
+    task_dir = Path(__file__).parent / "fixtures" / "overlay_task"
+    env_dir = task_dir / "environment"
+
+    config = harbor_to_compose_config(HarborTask(task_dir))
+
+    assert list(config.services) == ["sidecar", "main"]
+    main, sidecar = config.services["main"], config.services["sidecar"]
+    assert main.x_default is True
+    assert main.build == ComposeBuild(context=str(env_dir))
+    assert main.command == ["sh", "-c", "sleep infinity"]
+    assert main.environment == {
+        "GREETING": "from-task-toml",
+        "COMPOSE_ONLY": "compose",
+        "TASK_ONLY": "task-toml",
+    }
+    assert sidecar.build == str(env_dir / "sidecar")
+    assert main.volumes == sidecar.volumes
+    assert sidecar.volumes == [
+        "harbor-verifier-logs:/logs/verifier",
+        "harbor-agent-logs:/logs/agent",
+    ]
+    assert config.volumes == {"harbor-agent-logs": {}, "harbor-verifier-logs": {}}

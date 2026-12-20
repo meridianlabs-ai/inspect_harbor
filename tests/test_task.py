@@ -6,6 +6,7 @@ from typing import Any
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
+from helpers import make_task
 from inspect_harbor._harbor.models import HealthcheckConfig
 from inspect_harbor._harbor.task import (
     _disambiguate_sample_ids,
@@ -38,6 +39,8 @@ def _make_harbor_task_mock(
     m.config.environment.mcp_servers = []
     m.config.environment.skills_dir = None
     m.config.environment.network_mode = network_mode
+    m.config.agent.network_mode = None
+    m.config.verifier.network_mode = None
     return m
 
 
@@ -222,6 +225,190 @@ def test_build_harbor_tasks_blocks_task_shipping_trajectory(tmp_path: Path) -> N
             load_harbor_tasks(path=str(tmp_path))
 
 
+_SINGLE_SERVICE_COMPOSE = """\
+services:
+  default:
+    image: python:3.12
+"""
+
+_TWO_SERVICE_COMPOSE = (
+    _SINGLE_SERVICE_COMPOSE
+    + """\
+  database:
+    image: postgres:16
+"""
+)
+
+
+# No agent service: the converter adds ``main`` beside the sidecar.
+_SIDECAR_ONLY_COMPOSE = """\
+services:
+  database:
+    image: postgres:16
+"""
+
+
+# The agent's service, flagged with a string the conversion reads as true.
+_QUOTED_X_DEFAULT_COMPOSE = """\
+services:
+  app:
+    image: python:3.12
+    x-default: "true"
+"""
+
+
+@pytest.mark.parametrize(
+    "compose,sandbox_env_name,services",
+    [
+        (_TWO_SERVICE_COMPOSE, "modal", None),
+        (_TWO_SERVICE_COMPOSE, "docker", 2),
+        (_SINGLE_SERVICE_COMPOSE, "modal", 1),
+        (_SINGLE_SERVICE_COMPOSE, "docker", 1),
+        (_SIDECAR_ONLY_COMPOSE, "modal", None),
+        (_SIDECAR_ONLY_COMPOSE, "docker", 2),
+        (_QUOTED_X_DEFAULT_COMPOSE, "modal", 1),
+    ],
+    ids=[
+        "two_services_modal",
+        "two_services_docker",
+        "one_service_modal",
+        "one_service_docker",
+        "sidecar_only_modal",
+        "sidecar_only_docker",
+        "quoted_x_default_modal",
+    ],
+)
+def test_multi_service_environment_is_refused_on_modal(
+    tmp_path: Path, compose: str, sandbox_env_name: str, services: int | None
+) -> None:
+    """A task that runs several services is refused on Modal.
+
+    We run a task on Modal as a single sandbox, so the other services would not
+    start and the scores would be misleading. The same task loads on Docker,
+    and a single-service compose file loads on Modal. ``services`` is the
+    number of services the loaded sample has, or ``None`` when the load is
+    refused.
+    """
+    refused = services is None
+    task_dir = make_task(tmp_path, dirname="compose-task")
+    (task_dir / "environment" / "docker-compose.yaml").write_text(compose)
+
+    if refused:
+        with pytest.raises(
+            NotImplementedError,
+            match=r"more than one compose service are not supported on Modal"
+            r".*\['compose-task'\]",
+        ):
+            harbor(path=task_dir, sandbox_env_name=sandbox_env_name)
+    else:
+        task = harbor(path=task_dir, sandbox_env_name=sandbox_env_name)
+        sample = task.dataset[0]
+        assert sample.sandbox is not None
+        assert sample.sandbox.type == sandbox_env_name
+        assert len(sample.sandbox.config.services) == services
+
+
+@pytest.mark.parametrize(
+    "compose",
+    [
+        # ``${APP_KEY}`` comes from ``[environment.env]``, whose host
+        # variable is not set.
+        'services:\n  main:\n    build: .\n    environment: ["APP_KEY=${APP_KEY}"]\n',
+        "services:\n  main: [unclosed\n",
+        # Not a file at all.
+        None,
+    ],
+    ids=["unresolved_variable", "invalid_yaml", "directory"],
+)
+def test_modal_refusal_keeps_the_unsupported_feature_error_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, compose: str | None
+) -> None:
+    """An unsupported task is reported as such on Modal, whatever its compose file.
+
+    The Modal refusal goes by the converted environment, so a compose file
+    that cannot be converted does not come before the unsupported-feature
+    report.
+    """
+    monkeypatch.delenv("REVIEW_MISSING_KEY", raising=False)
+    task_dir = make_task(
+        tmp_path,
+        dirname="compose-task",
+        toml='[environment.env]\nAPP_KEY = "${REVIEW_MISSING_KEY}"\n',
+    )
+    (task_dir / "trajectory.json").write_text("{}")
+    compose_path = task_dir / "environment" / "docker-compose.yaml"
+    if compose is None:
+        compose_path.mkdir()
+    else:
+        compose_path.write_text(compose)
+
+    with pytest.raises(NotImplementedError, match=r"trajectory\.json"):
+        harbor(path=task_dir, sandbox_env_name="modal")
+
+
+@pytest.mark.parametrize(
+    "compose,dockerfile,message",
+    [
+        (
+            "services:\n  main:\n    image: python:3.12\n  db:\n    typo: xxx\n",
+            True,
+            "Unknown field: 'typo'",
+        ),
+        # A sidecar alone, with nothing to run ``main`` from.
+        (_SIDECAR_ONLY_COMPOSE, False, "declares no `main` service"),
+    ],
+    ids=["unknown_field", "no_agent_image"],
+)
+def test_modal_refusal_does_not_replace_a_compose_error(
+    tmp_path: Path, compose: str, dockerfile: bool, message: str
+) -> None:
+    """A compose file the conversion rejects fails with that error on Modal too."""
+    task_dir = make_task(tmp_path, dirname="compose-task")
+    (task_dir / "environment" / "docker-compose.yaml").write_text(compose)
+    if not dockerfile:
+        (task_dir / "environment" / "Dockerfile").unlink()
+
+    for sandbox_env_name in ("modal", "docker"):
+        with pytest.raises(ValueError, match=message):
+            harbor(path=task_dir, sandbox_env_name=sandbox_env_name)
+
+
+_CPUS_VAR = """\
+    cpus: ${CPUS}
+"""
+
+
+@pytest.mark.parametrize(
+    "compose,refused",
+    [
+        (_SINGLE_SERVICE_COMPOSE + _CPUS_VAR, False),
+        (_TWO_SERVICE_COMPOSE + _CPUS_VAR, True),
+    ],
+    ids=["one_service", "two_services"],
+)
+def test_modal_service_count_does_not_need_resource_overrides(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, compose: str, refused: bool
+) -> None:
+    """Counting services on Modal works for a compose file that needs overrides.
+
+    ``${CPUS}`` here only resolves through ``override_cpus`` (the task sets no
+    CPU count), and the service's ``cpus`` must be a number, so the compose
+    file can only be read once the override is applied.
+    """
+    monkeypatch.delenv("CPUS", raising=False)
+    task_dir = make_task(tmp_path, dirname="compose-task")
+    (task_dir / "environment" / "docker-compose.yaml").write_text(compose)
+
+    def load() -> Any:
+        return harbor(path=task_dir, sandbox_env_name="modal", override_cpus=2)
+
+    if refused:
+        with pytest.raises(NotImplementedError, match="not supported on Modal"):
+            load()
+    else:
+        assert load().dataset[0].sandbox.config.services["default"].cpus == 2.0
+
+
 def test_load_local_task_disable_verification_threaded_to_constructor():
     """``disable_verification=True`` reaches the ``HarborTask`` constructor.
 
@@ -267,6 +454,48 @@ def test_build_harbor_tasks_warns_on_allowlist_network_mode(
 
         assert len(result) == 1
         assert re.search(r"allowlist.*\['allowlist-task'\]", caplog.text)
+
+
+@pytest.mark.parametrize(
+    "agent_mode,verifier_mode,expect_warning",
+    [
+        ("no-network", None, True),
+        (None, "allowlist", True),
+        ("public", None, False),
+        (None, None, False),
+    ],
+    ids=["agent-differs", "verifier-differs", "same-as-environment", "unset"],
+)
+def test_build_harbor_tasks_warns_on_per_phase_network_mode(
+    caplog: pytest.LogCaptureFixture,
+    agent_mode: str | None,
+    verifier_mode: str | None,
+    expect_warning: bool,
+):
+    """A per-phase network policy that differs from the environment's is degraded.
+
+    Harbor switches egress policy between the agent and verifier phases;
+    inspect_ai cannot change a running sandbox's networking, so the
+    ``[environment]`` mode applies to both and the loader says so.
+    """
+    with (
+        patch("inspect_harbor._harbor.task._load_local_path") as mock_load_local,
+        patch("inspect_harbor._harbor.task.HarborTask") as mock_harbor_task,
+    ):
+        task_path = Path("/some/phased/task")
+        mock_load_local.return_value = [task_path]
+        task_mock = _make_harbor_task_mock(name="phased-task", task_dir=task_path)
+        task_mock.config.agent.network_mode = agent_mode
+        task_mock.config.verifier.network_mode = verifier_mode
+        mock_harbor_task.return_value = task_mock
+
+        with caplog.at_level("WARNING", logger="inspect_harbor._harbor.task"):
+            result = load_harbor_tasks(path="/some/phased/task")
+
+        assert len(result) == 1
+        assert bool(re.search(r"network_mode.*\['phased-task'\]", caplog.text)) is (
+            expect_warning
+        )
 
 
 def test_build_harbor_tasks_does_not_warn_on_healthcheck(
@@ -530,7 +759,7 @@ def test_harbor_task_integration():
     assert "test_path" in sample.metadata
 
     assert sample.sandbox is not None
-    service = sample.sandbox.config.services["default"]
+    service = sample.sandbox.config.services["main"]
     assert service.cpus is None
     assert service.mem_limit is None
     assert service.deploy is None
@@ -609,9 +838,9 @@ def test_harbor_task_with_overrides():
     # Verify compose config has overridden values
     compose_config = sample.sandbox.config
     assert compose_config.services is not None
-    assert "default" in compose_config.services
+    assert "main" in compose_config.services
 
-    service = compose_config.services["default"]
+    service = compose_config.services["main"]
 
     # Verify overrides were applied
     assert service.cpus == 8

@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Generate static task functions from the Harbor registry.
 
-We discover every dataset by scraping ``hub.harborframework.com/datasets``
-for ``(org, name)`` slugs, then fetch metadata for each via
-``inspect_harbor._harbor.hub.resolve_hub_dataset``. The website is the only
-public enumeration source until Harbor exposes a listing API
-(see https://github.com/harbor-framework/harbor/issues/1580).
+We discover every dataset by paging through Harbor's public catalog API
+(``GET /v1/packages/versions?type=dataset``, the endpoint behind ``harbor``'s
+``PackageDatasetClient.list_datasets``) for the ``(org, name)`` slugs that
+have a ``latest`` version, then fetch metadata for each via
+``inspect_harbor._harbor.hub.resolve_hub_dataset``.
 
 Per-dataset overrides (categories, hand-mapped function names, paper /
 repo links) live in ``docs/overrides.yml``.
@@ -13,13 +13,16 @@ repo links) live in ``docs/overrides.yml``.
 
 import argparse
 import asyncio
+import builtins
 import fnmatch
 import json
+import keyword
 import re
 import sys
 import time
 from pathlib import Path
-from typing import Any, Callable, TypedDict
+from typing import Any, Callable, NamedTuple, TypedDict
+from urllib.parse import urlencode
 
 import yaml
 from _http import curl_get
@@ -32,22 +35,43 @@ from _templates import (
 from inspect_harbor._harbor.hub import HubClient, resolve_hub_dataset
 
 REGISTRY_SITE_BASE = "https://hub.harborframework.com"
-REGISTRY_SITE_MAX_PAGES = 20
+# Harbor's public API (anonymous for public packages). Every request must
+# name a dated API version: the ``info.version`` of the OpenAPI schema bundled
+# in a ``harbor-framework-client`` release (ours is from 0.6.0). Harbor keeps
+# serving old versions, so bump it only if this one is retired or we need a
+# field a newer one adds.
+HUB_API_BASE = "https://api.harborframework.com/functions/v1/api"
+HUB_API_VERSION = "2026-12-03"
+HUB_API_PAGE_SIZE = 100  # the API's maximum
+# Bound on catalog pages (one row per dataset version; ~1,100 rows today),
+# so a cursor that never ends fails the run instead of hanging it.
+HUB_API_MAX_PAGES = 200
 # Concurrency cap on Supabase metadata fetches. ~190 packages × 600ms each
 # is ~2min sequential; with 10 in flight it's ~12s.
 PACKAGE_FETCH_CONCURRENCY = 10
-# Minimum slug count we expect from the scrape (pre-exclude). Below this we
-# refuse to proceed: the website likely changed its HTML, our regex stopped
-# matching, or the site is partially down. Without this guard a broken scrape
-# would silently orphan-drop every entry in overrides.yml.
+# Minimum slug count we expect from the catalog (pre-exclude). Below this we
+# refuse to proceed: the API likely changed shape or is serving a partial
+# listing. Without this guard a broken listing would silently orphan-drop
+# every entry in overrides.yml.
 MIN_EXPECTED_SLUGS = 50
-# Re-fetches of a listing page that adds no slugs while the hub's advertised
-# total hasn't been reached yet (a transiently empty page, not the end).
-SHORT_PAGE_RETRIES = 3
-SHORT_PAGE_RETRY_DELAY = 5
 # Hard cap on description length in the registry listing table; longer descs
 # are truncated with an ellipsis. Per-dataset .qmd pages keep the full text.
 LISTING_DESC_MAX = 100
+# Above this many skipped new datasets the run stops instead of opening a PR:
+# that many bad datasets at once points to a hub or generator change, not to
+# a few odd uploads.
+MAX_SKIPPED = 10
+# Names a generated task function must not take: they would replace the
+# decorator in ``_tasks.py`` or a package export in ``inspect_harbor``.
+RESERVED_FUNCTION_NAMES = frozenset(
+    {"task", "harbor", "harbor_scorer", "harbor_setup", "oracle", "default_agent"}
+)
+# Prefix for auto-derived names that would otherwise start with a digit. A
+# leading ``_`` would hide the function from ``from inspect_harbor import *``.
+LEADING_DIGIT_PREFIX = "ds_"
+# Each part starts with a letter or digit, so ``.``, ``..`` and ``-x`` fail.
+_SLUG_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*")
+_FUNCTION_NAME_RE = re.compile(r"[a-z][a-z0-9_]*")
 
 TASKS_FILE = Path(__file__).parent.parent / "src" / "inspect_harbor" / "_tasks.py"
 REGISTRY_YML_FILE = Path(__file__).parent.parent / "docs" / "registry-listing.yml"
@@ -57,7 +81,7 @@ EXCLUDE_FILE = Path(__file__).parent.parent / "docs" / "exclude.yml"
 # registry listing. Wiped and regenerated on every run; don't hand-edit.
 REGISTRY_PAGES_DIR = Path(__file__).parent.parent / "docs" / "registry"
 # Local-dev cache: speeds up Quarto preview reloads (otherwise every
-# reload would re-scrape + re-fetch metadata). Cleared by deleting the dir.
+# reload would re-list + re-fetch metadata). Cleared by deleting the dir.
 CACHE_DIR = Path(__file__).parent.parent / ".cache" / "harbor-registry"
 CACHE_TTL_SECONDS = 10 * 60  # 10 minutes
 
@@ -80,6 +104,14 @@ class Dataset(FetchedDataset):
     func_name: str
     harbor_url: str
     clean_description: str
+    listed: bool  # has an entry in ``docs/overrides.yml``
+
+
+class SkippedDataset(NamedTuple):
+    """A new dataset left out of this run, and why."""
+
+    slug: str
+    reason: str
 
 
 def _cached(
@@ -111,68 +143,60 @@ def _default_description(dataset_name: str) -> str:
     return f"{dataset_name} dataset from Harbor registry"
 
 
-def scrape_hub_slugs() -> set[tuple[str, str]]:
-    """Paginate ``hub.harborframework.com/datasets`` and return all (org, name) pairs."""
-    print(f"Scraping {REGISTRY_SITE_BASE}/datasets...")
-    pairs: set[tuple[str, str]] = set()
-    pages_scraped = 0
-    href_pattern = re.compile(r"/datasets/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)")
-    # The hub streams its payload as Next.js Flight chunks: a single dataset
-    # href can be split across a `</script><script>self.__next_f.push([N,"`
-    # boundary (e.g. `/datasets/scale-ai/hil-b"]) ... push([1,"ench`), which
-    # both fabricates a truncated slug (`hil-b`) and hides the real one
-    # (`hil-bench`). Strip the inter-chunk boilerplate to rejoin the string
-    # before matching.
-    chunk_boundary = re.compile(r'"\]\)</script><script>self\.__next_f\.push\(\[\d+,"')
-    # Every page renders the hub's total (`"350 datasets"`). The hub sometimes
-    # serves a mid-listing page with no datasets, which we used to read as the
-    # end of the listing (2026-10-13: stopped at 300 slugs after 348 the night
-    # before, dropping live datasets).
-    total_pattern = re.compile(r'\\?"(\d+) datasets?\\?"')
-    advertised: int | None = None
+def list_hub_slugs() -> set[tuple[str, str]]:
+    """Page through Harbor's dataset catalog and return all (org, name) pairs.
 
-    for page in range(1, REGISTRY_SITE_MAX_PAGES + 1):
-        url = f"{REGISTRY_SITE_BASE}/datasets?page={page}"
-        body = _cached(
-            f"hub-page-{page}.html",
-            lambda url=url: curl_get(url, max_time=60),
-        ).decode()
-        attempts = 0
-        while True:
-            if match := total_pattern.search(body):
-                advertised = int(match.group(1))
-            new_pairs = set(href_pattern.findall(chunk_boundary.sub("", body)))
-            short = advertised is not None and len(pairs) < advertised
-            if new_pairs - pairs or not short or attempts >= SHORT_PAGE_RETRIES:
-                break
-            attempts += 1
-            print(
-                f"  page {page} has no new slugs but only {len(pairs)} of "
-                f"{advertised} seen; retrying ({attempts}/{SHORT_PAGE_RETRIES})",
-                file=sys.stderr,
-            )
-            time.sleep(SHORT_PAGE_RETRY_DELAY)
-            body = curl_get(url, max_time=60).decode()
-            (CACHE_DIR / f"hub-page-{page}.html").write_text(body)
-        pages_scraped = page
-        if not new_pairs - pairs:
-            break
-        pairs |= new_pairs
+    The catalog has one row per published dataset version. We keep the row
+    tagged ``latest``: that is the version every generated task resolves, so
+    a dataset without one could not be generated.
 
-    print(f"  {len(pairs)} unique slugs across {pages_scraped} page(s)")
+    Raises:
+        RuntimeError: if the catalog does not end within ``HUB_API_MAX_PAGES``
+            pages, or lists fewer than ``MIN_EXPECTED_SLUGS`` datasets.
+    """
+    print(f"Listing datasets from {HUB_API_BASE}...")
+    pairs = {
+        (org, name)
+        for org, name in json.loads(_cached("hub-slugs.json", _fetch_hub_slugs))
+    }
+    print(f"  {len(pairs)} unique slugs")
     if len(pairs) < MIN_EXPECTED_SLUGS:
         raise RuntimeError(
-            f"Scrape returned only {len(pairs)} slug(s) (expected ≥ "
-            f"{MIN_EXPECTED_SLUGS}). The website likely changed shape or is "
-            "down; refusing to proceed (would orphan-drop every override)."
-        )
-    if advertised is not None and len(pairs) < advertised:
-        raise RuntimeError(
-            f"Scrape returned {len(pairs)} slug(s) but the hub lists "
-            f"{advertised}. A listing page came back short; refusing to "
-            "proceed (would orphan-drop live datasets)."
+            f"Catalog returned only {len(pairs)} slug(s) (expected ≥ "
+            f"{MIN_EXPECTED_SLUGS}). The API likely changed shape; refusing "
+            "to proceed (would orphan-drop every override)."
         )
     return pairs
+
+
+def _fetch_hub_slugs() -> bytes:
+    """Fetch every catalog page; return the slugs as JSON ``[[org, name], …]``."""
+    pairs: set[tuple[str, str]] = set()
+    cursor: str | None = None
+    for _ in range(HUB_API_MAX_PAGES):
+        query = {"type": "dataset", "page_size": str(HUB_API_PAGE_SIZE)}
+        if cursor is not None:
+            query["cursor"] = cursor
+        page = json.loads(
+            curl_get(
+                f"{HUB_API_BASE}/v1/packages/versions?{urlencode(query)}",
+                max_time=60,
+                headers={"Harbor-API-Version": HUB_API_VERSION},
+            )
+        )
+        pairs |= {
+            (item["organization_name"], item["name"])
+            for item in page["items"]
+            if "latest" in item["tags"]
+        }
+        cursor = page.get("next_cursor")
+        if cursor is None:
+            return json.dumps(sorted(pairs)).encode()
+    raise RuntimeError(
+        f"Catalog did not end within {HUB_API_MAX_PAGES} pages of "
+        f"{HUB_API_PAGE_SIZE}; refusing to proceed with a partial listing "
+        "(would orphan-drop live datasets)."
+    )
 
 
 def load_exclude_patterns() -> list[str]:
@@ -218,7 +242,7 @@ def filter_excluded(
 
 
 def fetch_package_datasets(slugs: set[tuple[str, str]]) -> list[FetchedDataset]:
-    """Fetch metadata for every scraped slug from the Harbor hub.
+    """Fetch metadata for every listed slug from the Harbor hub.
 
     Per-slug responses are cached under
     ``.cache/harbor-registry/pkg-<org>__<name>.json`` to keep Quarto
@@ -285,80 +309,222 @@ def dataset_name_to_function_name(dataset_name: str) -> str:
     Callers can override per-dataset via ``function_name:`` in
     ``docs/overrides.yml`` — see ``decorate_datasets``.
 
+    The first step (lowercase; ``-``, ``.`` and ``/`` to ``_``) is the
+    original mapping, and published names depend on it. The later steps only
+    change names that step leaves invalid: any other character becomes ``_``,
+    a leading digit gets ``LEADING_DIGIT_PREFIX``, and a keyword gets a
+    trailing ``_``. Repeated ``_`` are kept, so no existing name changes.
+
     Examples:
         terminal-bench/terminal-bench   -> terminal_bench_terminal_bench
         scale-ai/swe-atlas-qna          -> scale_ai_swe_atlas_qna
         harbor/hello-world              -> harbor_hello_world
         LiteCoder/LiteCoder-rl          -> litecoder_litecoder_rl
+        21st/copy-bench                 -> ds_21st_copy_bench
     """
-    return dataset_name.lower().replace("-", "_").replace(".", "_").replace("/", "_")
+    name = _legacy_function_name(dataset_name)
+    name = re.sub(r"[^a-z0-9_]", "_", name)
+    if name[:1].isdigit():
+        name = LEADING_DIGIT_PREFIX + name
+    if keyword.iskeyword(name):
+        name += "_"
+    return name
+
+
+def derived_name_was_cleaned(dataset_name: str) -> bool:
+    """Whether ``dataset_name_to_function_name`` had to fix the original mapping.
+
+    True for names it prefixed, suffixed or had characters replaced, such as
+    ``21st/copy-bench`` -> ``ds_21st_copy_bench``. Such names read badly, so
+    ``validate_overrides.py`` requires a curated ``function_name:`` for them
+    before they are listed.
+    """
+    return dataset_name_to_function_name(dataset_name) != _legacy_function_name(
+        dataset_name
+    )
+
+
+def slug_error(slug: str) -> str | None:
+    """Say why ``slug`` can't be used for naming, templating or paths, or None."""
+    if _SLUG_RE.fullmatch(slug):
+        return None
+    return (
+        "slug must be org/name, each part using only A-Z a-z 0-9 . _ - "
+        "and starting with a letter or digit"
+    )
+
+
+def drop_invalid_slugs(
+    slugs: set[tuple[str, str]], overrides: dict[str, dict[str, Any]]
+) -> tuple[set[tuple[str, str]], list[SkippedDataset]]:
+    """Remove catalog slugs that fail ``slug_error`` before anything is fetched.
+
+    The slug names the metadata cache file, so it is checked before the
+    fetch. A new dataset is skipped; a listed one raises, as in
+    ``decorate_datasets``.
+
+    Raises:
+        RuntimeError: if a slug with an entry in ``docs/overrides.yml`` fails.
+    """
+    kept: set[tuple[str, str]] = set()
+    skipped: list[SkippedDataset] = []
+    for org, name in slugs:
+        slug = f"{org}/{name}"
+        problem = slug_error(slug)
+        if problem is None:
+            kept.add((org, name))
+        elif slug in overrides:
+            raise RuntimeError(
+                f"Listed dataset {slug!r}: {problem}. Fix its entry in "
+                "docs/overrides.yml or exclude it in docs/exclude.yml."
+            )
+        else:
+            skipped.append(SkippedDataset(slug, problem))
+    return kept, skipped
+
+
+def function_name_error(name: object) -> str | None:
+    """Say why ``name`` can't be a generated task function, or return None.
+
+    The same rule applies to auto-derived names and to ``function_name:``
+    overrides: lowercase ASCII starting with a letter, not a keyword, not a
+    builtin, and not one of ``RESERVED_FUNCTION_NAMES``.
+    """
+    if not isinstance(name, str):
+        return f"must be a string, not {type(name).__name__}"
+    if not _FUNCTION_NAME_RE.fullmatch(name):
+        return (
+            "must be lowercase ASCII letters, digits and underscores, "
+            "starting with a letter"
+        )
+    if keyword.iskeyword(name):
+        return "is a Python keyword"
+    if name in vars(builtins):
+        return "would shadow a Python builtin"
+    if name in RESERVED_FUNCTION_NAMES:
+        return "is reserved by inspect_harbor"
+    return None
 
 
 def decorate_datasets(
     fetched: list[FetchedDataset], overrides: dict[str, dict[str, Any]]
-) -> list[Dataset]:
-    """Attach the derived fields every consumer needs.
+) -> tuple[list[Dataset], list[SkippedDataset]]:
+    """Attach the derived fields every consumer needs; skip bad new datasets.
 
     Honors two per-dataset overrides from ``docs/overrides.yml``:
 
     * ``function_name`` — replace the auto-derived Python identifier
       (e.g. ``swe_bench_swe_bench_verified`` → ``swe_bench_verified``).
-      Must be a valid identifier.
+      Must pass ``function_name_error``.
     * ``desc`` — replace Harbor's metadata description. Flows through to
       the @task docstring, the listing entry, and the per-dataset .qmd.
       Same field that ``inspect_ai/docs/evals/sync_harbor.py`` reads, so
       one override drives every consumer.
+
+    A dataset is *listed* when it has an entry in ``docs/overrides.yml``,
+    and *new* otherwise. A new dataset whose slug or derived name fails a
+    check, or whose name collides with another dataset's, is returned in
+    the skipped list so one bad upload doesn't stop the run. The same
+    problem on a listed dataset raises: skipping it would remove a
+    published function.
+
+    Returns:
+        The decorated datasets, and the new datasets that were skipped.
+
+    Raises:
+        RuntimeError: for an invalid override, or any problem with a listed
+            dataset.
     """
-    out: list[Dataset] = []
+    candidates: list[Dataset] = []
+    skipped: list[SkippedDataset] = []
     for d in fetched:
-        org, short = d["name"].split("/", 1)
+        slug = d["name"]
+        listed = slug in overrides
+        override = overrides.get(slug, {})
+
+        problem: str | None = None
+        func_name = ""
+        problem = slug_error(slug)
+        if problem is None:
+            custom = override.get("function_name")
+            if custom is not None:
+                error = function_name_error(custom)
+                if error is not None:
+                    raise RuntimeError(
+                        f"Invalid function_name override for {slug!r} in "
+                        f"docs/overrides.yml: function_name: {custom!r} {error}."
+                    )
+                func_name = custom
+            else:
+                func_name = dataset_name_to_function_name(slug)
+                error = function_name_error(func_name)
+                if error is not None:
+                    problem = f"derived function name {func_name!r} {error}"
+        if problem is not None:
+            if listed:
+                raise RuntimeError(
+                    f"Listed dataset {slug!r}: {problem}. Fix its entry in "
+                    "docs/overrides.yml or exclude it in docs/exclude.yml."
+                )
+            skipped.append(SkippedDataset(slug, problem))
+            continue
+
+        org, short = slug.split("/", 1)
         url = f"{REGISTRY_SITE_BASE}/datasets/{org}/{short}/latest"
 
-        override = overrides.get(d["name"], {})
-
-        custom = override.get("function_name")
-        if custom is not None:
-            if not isinstance(custom, str) or not custom.isidentifier():
-                raise RuntimeError(
-                    f"Invalid function_name override for {d['name']!r}: "
-                    f"{custom!r} is not a valid Python identifier."
-                )
-            func_name = custom
-        else:
-            func_name = dataset_name_to_function_name(d["name"])
-
-        description = d["description"]
+        description = _plain_text(d["description"])
         custom_desc = override.get("desc")
         if custom_desc is not None:
             if not isinstance(custom_desc, str):
                 raise RuntimeError(
-                    f"Invalid desc override for {d['name']!r}: must be a string."
+                    f"Invalid desc override for {slug!r}: must be a string."
                 )
             if custom_desc.strip():
-                description = custom_desc
+                description = _plain_text(custom_desc)
 
-        out.append(
+        candidates.append(
             Dataset(
-                name=d["name"],
+                name=slug,
                 description=description,
                 samples=d["samples"],
-                version=d["version"],
+                version=_plain_text(d["version"]),
                 func_name=func_name,
                 harbor_url=url,
                 clean_description=_clean_registry_description(description),
+                listed=listed,
             )
         )
-    return out
+
+    out, collisions = _drop_name_collisions(candidates)
+    skipped.extend(collisions)
+    _report_cleaned_names(out, overrides)
+    return out, skipped
 
 
-def generate_tasks_content(registry: list[Dataset]) -> str:
+def generate_tasks_content(
+    registry: list[Dataset],
+) -> tuple[str, list[SkippedDataset]]:
     """Generate the content of ``_tasks.py`` — one ``@task`` per dataset.
 
     Each function takes ``ref: str = "latest"`` and forwards
     ``package_name``/``package_ref`` to ``_harbor_base``. The resolved sha
-    for ``latest`` is surfaced in the docstring.
+    for ``latest`` is surfaced in the docstring. Descriptions are escaped so
+    they can't end the docstring.
+
+    Each function is compiled on its own before it is kept. One that doesn't
+    compile is skipped for a new dataset and raises for a listed one. The
+    whole module is then compiled again, so a broken ``_tasks.py`` is never
+    returned.
+
+    Returns:
+        The module source, and the new datasets that were skipped.
+
+    Raises:
+        RuntimeError: if two datasets share a function name, or a listed
+            dataset's function doesn't compile.
     """
     functions: list[str] = []
+    skipped: list[SkippedDataset] = []
     func_name_to_source: dict[str, str] = {}
 
     for d in registry:
@@ -372,18 +538,59 @@ def generate_tasks_content(registry: list[Dataset]) -> str:
                 f"to {func_name!r}. Add a ``function_name:`` override in "
                 f"docs/overrides.yml to disambiguate."
             )
-        func_name_to_source[func_name] = name
 
-        functions.append(
-            PACKAGE_TASK_TEMPLATE.format(
-                func_name=func_name,
-                description=d["description"] or _default_description(name),
-                package_name=name,
-                resolved_version=d["version"],
-            )
+        fn_src = PACKAGE_TASK_TEMPLATE.format(
+            func_name=func_name,
+            description=_docstring_safe(d["description"] or _default_description(name)),
+            package_name=name,
+            resolved_version=_docstring_safe(d["version"]),
         )
+        try:
+            compile(fn_src, f"<{name}>", "exec", dont_inherit=True)
+        except (SyntaxError, ValueError) as e:
+            reason = f"generated function does not compile: {_error_text(e)}"
+            if d["listed"]:
+                raise RuntimeError(f"Listed dataset {name!r}: {reason}") from e
+            skipped.append(SkippedDataset(name, reason))
+            continue
 
-    return TASKS_TEMPLATE.format(functions="\n".join(functions))
+        func_name_to_source[func_name] = name
+        functions.append(fn_src)
+
+    content = TASKS_TEMPLATE.format(functions="\n".join(functions))
+    compile(content, "<_tasks.py>", "exec", dont_inherit=True)
+    return content, skipped
+
+
+def report_skipped(skipped: list[SkippedDataset]) -> None:
+    """Print the skipped-datasets block; stop the run above ``MAX_SKIPPED``.
+
+    The nightly workflow copies the ``  - `` lines between the header (which
+    ends ``skipped:``) and the ``  Fix`` footer into its PR body.
+
+    Raises:
+        RuntimeError: if more than ``MAX_SKIPPED`` datasets were skipped.
+    """
+    if not skipped:
+        return
+    lines = [f"  - {_one_line(s.slug)}: {_one_line(s.reason)}" for s in sorted(skipped)]
+    print(
+        f"\n⚠ {len(skipped)} new dataset(s) failed a check and were skipped:",
+        file=sys.stderr,
+    )
+    for line in lines:
+        print(line, file=sys.stderr)
+    print(
+        "\n  Fix each by excluding it in docs/exclude.yml or, for a name "
+        "problem, adding a function_name: override in docs/overrides.yml.",
+        file=sys.stderr,
+    )
+    if len(skipped) > MAX_SKIPPED:
+        raise RuntimeError(
+            f"{len(skipped)} new datasets failed a check (more than "
+            f"{MAX_SKIPPED}); refusing to proceed. Nothing was written.\n"
+            + "\n".join(lines)
+        )
 
 
 def _clean_registry_description(description: str) -> str:
@@ -403,6 +610,102 @@ def _clean_registry_description(description: str) -> str:
     description = re.sub(r"\s{2,}", " ", description)
     result = description.strip().rstrip(" .")
     return (result + ".") if result else ""
+
+
+def _legacy_function_name(dataset_name: str) -> str:
+    """The original slug-to-name mapping, kept so published names never change."""
+    return dataset_name.lower().replace("-", "_").replace(".", "_").replace("/", "_")
+
+
+def _drop_name_collisions(
+    candidates: list[Dataset],
+) -> tuple[list[Dataset], list[SkippedDataset]]:
+    """Resolve datasets that share a function name.
+
+    A listed dataset keeps its name and the new ones sharing it are skipped.
+    New datasets that only collide with each other are all skipped. Two
+    listed datasets sharing a name raise.
+    """
+    by_name: dict[str, list[Dataset]] = {}
+    for d in candidates:
+        by_name.setdefault(d["func_name"], []).append(d)
+
+    skipped: list[SkippedDataset] = []
+    for func_name, group in by_name.items():
+        if len(group) < 2:
+            continue
+        slugs = [d["name"] for d in group]
+        listed = [d["name"] for d in group if d["listed"]]
+        if len(listed) > 1:
+            raise RuntimeError(
+                f"Function-name collision: {' and '.join(map(repr, listed))} "
+                f"map to {func_name!r}. Add a ``function_name:`` override "
+                "in docs/overrides.yml to disambiguate."
+            )
+        for d in group:
+            if d["listed"]:
+                continue
+            others = ", ".join(s for s in slugs if s != d["name"])
+            skipped.append(
+                SkippedDataset(
+                    d["name"], f"function name {func_name!r} is also used by {others}"
+                )
+            )
+
+    dropped = {s.slug for s in skipped}
+    return [d for d in candidates if d["name"] not in dropped], skipped
+
+
+def _report_cleaned_names(
+    registry: list[Dataset], overrides: dict[str, dict[str, Any]]
+) -> None:
+    """Print the datasets whose derived name differs from the original mapping."""
+    cleaned = [
+        (d["name"], d["func_name"])
+        for d in registry
+        if "function_name" not in overrides.get(d["name"], {})
+        and d["func_name"] != _legacy_function_name(d["name"])
+    ]
+    if not cleaned:
+        return
+    print(
+        f"\n⚠ {len(cleaned)} derived function name(s) were adjusted to be "
+        "valid Python identifiers:",
+        file=sys.stderr,
+    )
+    for slug, func_name in cleaned:
+        print(f"  - {slug} -> {func_name}", file=sys.stderr)
+    print(
+        "\n  Add a function_name: override in docs/overrides.yml for a "
+        "curated name before merging.",
+        file=sys.stderr,
+    )
+
+
+def _plain_text(text: str) -> str:
+    """Drop NUL characters and replace lone surrogates, which can't be written."""
+    return text.replace("\x00", "").encode("utf-8", "replace").decode("utf-8")
+
+
+def _docstring_safe(text: str) -> str:
+    """Escape triple quotes so ``text`` can't end the raw docstring it fills.
+
+    In a raw string a backslash keeps the next quote from closing it, so no
+    run of three unescaped quotes survives, whatever backslashes precede it.
+    """
+    return text.replace('"""', r"\"\"\"")
+
+
+def _one_line(text: str) -> str:
+    """Render ``text`` on one printable line for the PR body's code block."""
+    return text.encode("unicode_escape").decode("ascii").replace("`", "'")
+
+
+def _error_text(error: SyntaxError | ValueError) -> str:
+    """The message of a compile error, without the source location."""
+    if isinstance(error, SyntaxError) and error.msg:
+        return error.msg
+    return str(error)
 
 
 def load_overrides() -> dict[str, dict[str, Any]]:
@@ -485,7 +788,7 @@ def resolve_categories(
       ``categories: []`` stub. ``validate_overrides.py`` blocks merging
       until a human fills it in.
     * **Orphan** entries (override key, no longer-registered slug) are
-      dropped (e.g. dataset removed from the website, or newly added to
+      dropped (e.g. dataset removed from the hub, or newly added to
       ``docs/exclude.yml``).
 
     The file is rewritten only if anything changed.
@@ -674,20 +977,30 @@ def main():
     print("Harbor Registry Task Generator")
     print("=" * 50)
 
-    # Discover datasets via website scrape, then fetch metadata for each.
-    slugs = scrape_hub_slugs()
+    # Discover datasets via the catalog API, then fetch metadata for each.
+    slugs = list_hub_slugs()
     slugs = filter_excluded(slugs, load_exclude_patterns())
-    fetched = fetch_package_datasets(slugs)
 
-    # Load overrides — decoration honors ``function_name`` overrides.
+    # Load overrides — decoration honors ``function_name`` overrides, and
+    # the slug check needs them to tell new datasets from listed ones.
     print(f"\nLoading overrides from {OVERRIDES_FILE}...")
     overrides = load_overrides()
 
-    registry = decorate_datasets(fetched, overrides)
+    slugs, skipped = drop_invalid_slugs(slugs, overrides)
+    fetched = fetch_package_datasets(slugs)
+
+    registry, decorate_skipped = decorate_datasets(fetched, overrides)
+    skipped += decorate_skipped
+    # Built in --docs-only mode too, so the same datasets are skipped
+    # everywhere and nothing is written for a dataset that fails a check.
+    tasks_content, uncompiled = generate_tasks_content(registry)
+    skipped += uncompiled
+    report_skipped(skipped)
+    dropped = {s.slug for s in uncompiled}
+    registry = [d for d in registry if d["name"] not in dropped]
 
     if not args.docs_only:
         print("\nGenerating _tasks.py...")
-        tasks_content = generate_tasks_content(registry)
         changed = _write_if_changed(TASKS_FILE, tasks_content)
         print(f"{'✓ Wrote' if changed else '= Unchanged'}: {TASKS_FILE}")
         print(f"  Size: {len(tasks_content)} bytes")

@@ -9,10 +9,9 @@ on:
       - main
   workflow_dispatch:
 
-# Read-only for every job that runs code from the checkout: an agent may land
-# build and dependency configuration (pyproject.toml, uv.lock; the tier-2
-# opt-in, meridianlabs-ai/agents design/executed-paths-residual.md), and these
-# jobs run it. The coverage writes happen where nothing from the checkout
+# Read-only for every job that runs code from the checkout, which on a pull
+# request includes its build and dependency configuration (pyproject.toml,
+# uv.lock). The coverage writes happen where nothing from the checkout
 # runs: the PR comment from coverage-comment.yml (workflow_run), the data
 # branch from the `coverage` job below (git only).
 permissions:
@@ -219,8 +218,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # The build toolchain that publish.yaml and release.yaml use, pinned
-      # with hashes. To update the file, see publish.yaml.
+      # The build toolchain that release.yaml uses, pinned with hashes. To
+      # update the file, see release.yaml.
       - name: Install build toolchain
         uses: meridianlabs-ai/actions/install-python-dependencies@6fe6acfaeb946d22dd4fb673c744a3591eab0d91 # main
         with:

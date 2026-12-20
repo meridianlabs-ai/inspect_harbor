@@ -11,7 +11,8 @@ readme = "README.md"
 requires-python = ">=3.12"
 license = { text = "MIT License" }
 dependencies = [
-    "inspect-ai>=0.3.264",
+    "inspect-ai>=0.3.289",
+    "anyio",
     "httpx",
     "packaging",
     "pydantic>=2",
@@ -46,14 +47,10 @@ dev = [
     "types-PyYAML",
 ]
 
-[dependency-groups]
-# Keeps a plain `uv sync` or `uv run` (the Makefile and the agent provisioning
-# recipes) pulling the dev tools.
-dev = ["inspect_harbor[dev]"]
 # Not installed by default, so `uv sync` and `uv run` (locally, in CI and in
 # agent jobs) leave it out: quarto-cli ships no wheel and its sdist downloads
 # the Quarto binary from GitHub Releases at build time. Docs commands ask for
-# it with `--group doc`.
+# it with `--extra doc`.
 doc = [
     "quarto-cli>=1.9.36",
     "jupyter",
@@ -62,6 +59,11 @@ doc = [
     "griffe>=2",
     "pyyaml"
 ]
+
+[dependency-groups]
+# Keeps a plain `uv sync` or `uv run` (the Makefile and the agent provisioning
+# recipes) pulling the dev tools.
+dev = ["inspect_harbor[dev]"]
 
 [tool.hatch.version]
 source = "vcs"
@@ -86,10 +88,10 @@ required-version = ">=0.13.4"
 # Only resolve releases at least 7 days old (see CONTRIBUTING.md).
 exclude-newer = "7 days"
 
-# 6 hours only for direct dependencies that are a model provider SDK or an
-# Inspect package; see CONTRIBUTING.md.
+# 6 hours for direct dependencies that are a model provider SDK, and no
+# cooldown (false) for in-house Inspect and Petri packages; see CONTRIBUTING.md.
 [tool.uv.exclude-newer-package]
-inspect-ai = "6 hours"
+inspect-ai = false
 
 [tool.mypy]
 ignore_missing_imports = false

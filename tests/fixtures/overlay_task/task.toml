@@ -1,0 +1,15 @@
+[task]
+name = "harbor-test/overlay-task"
+description = "A two-service task whose compose file only adds to the main service"
+
+# The compose file leaves `main` without an image, build or command, and lists
+# it after the sidecar, so the converter has to complete it and flag it as the
+# agent's service.
+[environment]
+env = { GREETING = "from-task-toml", TASK_ONLY = "task-toml" }
+
+[verifier]
+timeout_sec = 60
+
+[agent]
+timeout_sec = 120

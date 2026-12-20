@@ -24,7 +24,7 @@ uv run --no-sync pre-commit install
 For this repository:
 
 - Inspect Harbor uses only released inspect_ai: `inspect-ai` comes from PyPI.
-- The 6-hour packages are in `[tool.uv.exclude-newer-package]` in `pyproject.toml`.
+- The cooldown exceptions are in `[tool.uv.exclude-newer-package]` in `pyproject.toml`: `"6 hours"` for a model provider SDK, and `false` (no uv cooldown) for an in-house Inspect or Petri package such as `inspect-ai`. Both kinds go in the Dependabot `cooldown.exclude` list and the `six-hour-cooldown` group in `.github/dependabot.yml`.
 
 ## Checks and tests
 
@@ -34,6 +34,15 @@ make test     # Run tests
 make cov      # Run tests with coverage report
 ```
 
+`make test` leaves out the opt-in suite in `tests/manual`. Run its tests when they cover your change:
+
+- `uv run pytest tests/manual/test_all_registry_tasks.py` builds every registry task against live Harbor. It needs network access.
+- `tests/manual/test_harbor_parity.py` compares our task loader with the `harbor` package; run it after changing `models.py` or `task_dir.py`. It needs a separate venv with `harbor` installed (its docstring has the recipe) and skips in the project venv.
+
+For scorer or converter changes, also run a task with `--solver inspect_harbor/oracle` on Docker and on at least one remote sandbox provider, and show a 1.0 score.
+
+Every PR must state that you ran the tests that cover your change, name them, and give their results. A PR without that statement is not ready for review.
+
 Clean up cache and build artifacts:
 
 ```bash
@@ -42,11 +51,11 @@ make clean
 
 ## Docs
 
-The docs tools (Quarto and its Python packages) are in the `doc` dependency group, which `uv sync` leaves out. Ask for it when you build the docs:
+The docs tools (Quarto and its Python packages) are in the `doc` extra, which `uv sync` leaves out. Ask for it when you build the docs:
 
 ```bash
 cd docs
-uv run --group doc quarto preview
+uv run --extra doc quarto preview
 ```
 
 ## Commit messages and releases
@@ -61,18 +70,19 @@ merged commit types, opens a release PR that updates the changelog and version, 
 merging that PR tags the release; the publish then runs once a maintainer approves
 the deployment.
 
-Choose the type deliberately — `feat:` and `fix:` drive the version bump and
-headline the release notes:
+Choose the type deliberately — `feat:`, `fix:` and `security:` headline the
+release notes:
 
 | Type | Effect |
 | --- | --- |
 | `feat:` | a user-facing feature — bumps the minor version |
 | `fix:` | a user-facing bug fix — bumps the patch version |
-| `perf:`, `revert:` | appear in the release notes (no bump on their own) |
+| `security:` | a user-facing fix to a vulnerability — listed under Security, ahead of Features; bumps the patch version |
+| `perf:`, `revert:` | appear in the release notes — bump the patch version |
 | `docs:`, `refactor:`, `chore:`, `build:`, `ci:`, `test:`, `style:` | hidden from the release notes |
 
-Anything that isn't a user-facing feature or fix should avoid `feat:`/`fix:` so it
-stays out of the headline sections.
+Anything that isn't a user-facing feature or fix should avoid `feat:`, `fix:` and
+`security:` so it stays out of the headline sections.
 
 ## Reporting issues
 

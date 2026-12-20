@@ -1,9 +1,13 @@
 """Converters for Harbor tasks to Inspect AI structures."""
 
+import functools
 import logging
+import math
 import os
 import re
-from pathlib import Path
+from collections.abc import Callable
+from decimal import Decimal
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 import yaml
@@ -20,9 +24,18 @@ from inspect_ai.util._sandbox.compose import (
     ComposeHealthcheck,
     ComposeResourceConfig,
     ComposeResourceReservations,
+    ComposeVolumeMount,
 )
 
+from inspect_harbor._harbor.compose_policy import (
+    Refusal,
+    allows_everything,
+    compose_refusals,
+    enforce_compose_policy,
+    image_tag_refusal,
+)
 from inspect_harbor._harbor.models import (
+    MAIN_SERVICE_NAME,
     EnvironmentConfig,
     HealthcheckConfig,
     NetworkMode,
@@ -33,9 +46,30 @@ from inspect_harbor._harbor.paths import (
     sanitize_docker_image_name,
 )
 from inspect_harbor._harbor.sandbox_utils import resolve_env_vars
+from inspect_harbor._harbor.setup import ENVIRONMENT_SERVICES_METADATA_KEY
 from inspect_harbor._harbor.task_dir import HarborTask
 
 logger = logging.getLogger(__name__)
+
+# Named compose volumes that stand in for Harbor's per-trial host log
+# directories. A task's docker-compose.yaml mounts them as
+# ``${HOST_VERIFIER_LOGS_PATH}:${ENV_VERIFIER_LOGS_PATH}`` and so on; Harbor
+# points ``HOST_*`` at directories in the trial's output folder on the Docker
+# host. We have no host side (the sandbox may not even be local Docker), so
+# ``HOST_*`` expands to a project-scoped named volume instead: still shared
+# between the services of one sample, never shared between samples, and torn
+# down with the project.
+_LOG_VOLUMES: dict[str, str] = {
+    "VERIFIER_LOGS": "harbor-verifier-logs",
+    "AGENT_LOGS": "harbor-agent-logs",
+    "ARTIFACTS": "harbor-artifacts",
+}
+
+# Short-form mount options that Compose reads as options of a bind: the
+# SELinux label and the propagation mode.
+_BIND_MOUNT_OPTIONS = frozenset(
+    {"z", "Z", "shared", "slave", "private", "rshared", "rslave", "rprivate"}
+)
 
 
 def harbor_to_compose_config(
@@ -43,6 +77,7 @@ def harbor_to_compose_config(
     override_cpus: int | None = None,
     override_memory_mb: int | None = None,
     override_gpus: int | None = None,
+    compose_allow: frozenset[str] = frozenset(),
 ) -> ComposeConfig:
     """Convert Harbor task environment to Inspect ComposeConfig.
 
@@ -51,13 +86,18 @@ def harbor_to_compose_config(
         override_cpus: Override the number of CPUs for the default service.
         override_memory_mb: Override the memory (in MB) for the default service.
         override_gpus: Override the number of GPUs for the default service.
+        compose_allow: Grants for what the task's compose file may ask of the
+            machine (see ``compose_policy``).
 
     Returns:
         ComposeConfig: The compose configuration for the task.
+
+    Raises:
+        ValueError: The task's compose file asks for access that
+            ``compose_allow`` does not grant.
     """
     env_dir = harbor_task.paths.environment_dir
     compose_yaml_path = env_dir / "docker-compose.yaml"
-    dockerfile_path = env_dir / "Dockerfile"
     env_config = harbor_task.config.environment
 
     if override_cpus is not None:
@@ -78,85 +118,176 @@ def harbor_to_compose_config(
     gpus = override_gpus if override_gpus is not None else env_config.gpus
     gpu_deploy = _create_gpu_deploy_config(gpus, env_config.gpu_types)
 
-    # Use existing docker-compose.yaml if present
+    # The image tag hashes every file in the environment directory, so derive
+    # it only when a service needs it, and then once. The task env touches the
+    # host environment; resolve it once too.
+    main_image = functools.cache(functools.partial(_image_name, harbor_task))
+    task_env = _resolve_task_env(harbor_task)
+
     if compose_yaml_path.exists():
         with open(compose_yaml_path, encoding="utf-8") as f:
             raw_yaml = f.read()
-
-        raw_yaml = _expand_compose_vars(raw_yaml, harbor_task, cpus, memory_mb)
-        compose_dict = yaml.safe_load(raw_yaml)
+        # Parse first and substitute inside each string value, as Compose
+        # does, so a substituted value stays the text it was: ``3.10`` stays
+        # ``"3.10"`` rather than becoming the number 3.1, and a value holding
+        # ``: `` or `` #`` cannot change the file's structure.
+        parsed = yaml.safe_load(raw_yaml)
+        # Kept as the file wrote it, for a refusal to quote.
+        written: dict[str, Any] = parsed if isinstance(parsed, dict) else {}
+        compose_dict = _expand_in_tree(
+            parsed,
+            lambda value: _expand_compose_vars(
+                value, harbor_task, cpus, memory_mb, main_image, task_env
+            ),
+        )
+        _stringify_environment_values(compose_dict, harbor_task.name)
+        refusals = compose_refusals(
+            compose_dict or {},
+            Path(env_dir),
+            _LOG_VOLUMES.values(),
+            written,
+            no_network=_is_no_network(env_config),
+        )
+        if any(refusal.grant is None for refusal in refusals):
+            # Inspect's compose model would stop on these keys next, with an
+            # error that does not name the task.
+            enforce_compose_policy(harbor_task.name, refusals, compose_allow)
         compose_config = ComposeConfig(**compose_dict)
-
-        if compose_config.services:
-            _, default_service = _find_default_service(compose_config)
-            if cpus is not None:
-                default_service.cpus = cpus
-            if memory_mb is not None:
-                default_service.mem_limit = f"{memory_mb}m"
-            if gpu_deploy:
-                default_service.deploy = gpu_deploy
-            if env_config.healthcheck is not None:
-                if default_service.healthcheck is None:
-                    default_service.healthcheck = _harbor_healthcheck_to_compose(
-                        env_config.healthcheck
-                    )
-                else:
-                    # A compose service can only carry one healthcheck, and the
-                    # one the task ships is the more specific declaration.
-                    logger.warning(
-                        "%r declares both `[environment].healthcheck` in task.toml "
-                        "and a healthcheck on the default service of its "
-                        "docker-compose.yaml; keeping the compose healthcheck and "
-                        "ignoring the task.toml one.",
-                        harbor_task.name,
-                    )
-
-            # Network isolation applies to all services.
-            if _is_no_network(env_config):
-                for service in compose_config.services.values():
-                    if service.networks:
-                        continue
-                    service.network_mode = "none"
-
-            # Pin a stable `image:` tag so builds are reused across runs.
-            for svc_name, svc in compose_config.services.items():
-                if svc.build is not None and not svc.image:
-                    svc.image = _image_name(harbor_task, svc_name)
-
-        return compose_config
     else:
-        # Build programmatically from Dockerfile or docker_image.
-        # Resolve ``${VAR}`` / ``${VAR:-default}`` references.
-        resolved_env: dict[str, str | None] | None = (
-            {k: v for k, v in resolve_env_vars(env_config.env).items()}
-            if env_config.env
-            else None
-        )
-        service = ComposeService(
-            # Use prebuilt image if specified, otherwise tag our build output
-            # with a deterministic name derived from the task.
-            image=env_config.docker_image or _image_name(harbor_task),
-            # Use Dockerfile if it exists and no prebuilt image specified
-            build=(
-                ComposeBuild(context=str(env_dir))
-                if dockerfile_path.exists() and not env_config.docker_image
-                else None
-            ),
-            cpus=cpus,
-            mem_limit=f"{memory_mb}m" if memory_mb is not None else None,
-            command="tail -f /dev/null",
-            init=True,
-            network_mode="none" if _is_no_network(env_config) else "bridge",
-            deploy=gpu_deploy,
-            environment=resolved_env,
-            healthcheck=(
-                _harbor_healthcheck_to_compose(env_config.healthcheck)
-                if env_config.healthcheck is not None
-                else None
-            ),
+        compose_dict = None
+        written = {}
+        refusals: list[Refusal] = []
+        # Dockerfile-only (or prebuilt-image) task: Harbor's base overlay is
+        # the whole compose project, so start from an empty ``main`` and let
+        # ``_complete_main_service`` fill it in like any other. With no
+        # sibling services to reach, a networked ``main`` joins Docker's
+        # default bridge; left unset, compose would create a network per
+        # sample, and Docker's address pools hold only a few dozen of those.
+        compose_config = ComposeConfig(
+            services={
+                MAIN_SERVICE_NAME: ComposeService(
+                    network_mode=None if _is_no_network(env_config) else "bridge"
+                )
+            }
         )
 
-        return ComposeConfig(services={"default": service})
+    default_name, default_service = _find_default_service(compose_config, harbor_task)
+    if default_name == MAIN_SERVICE_NAME:
+        # Only the agent's service stands on Harbor's base overlay. In a
+        # compose file written for Inspect, where ``default`` or an
+        # ``x-default`` service is the agent's, a service called ``main`` is
+        # an ordinary sidecar and stays as written.
+        _complete_main_service(default_service, harbor_task)
+    _anchor_build_contexts(compose_config, Path(env_dir))
+    if compose_dict:
+        # A service with a build and a name of its own stores the build under
+        # that name. ``main`` may have gained its build just above.
+        # With the grant every name is allowed, so the task's own name is
+        # not worked out here. With every grant it is, for the warning that
+        # says which grants the task used.
+        names_judged = "image-tags" not in compose_allow or allows_everything(
+            compose_allow
+        )
+        for svc_name, svc in compose_config.services.items():
+            if svc.build is not None and svc.image and names_judged:
+                refusal = image_tag_refusal(
+                    svc_name, svc.image, _own_image(main_image), compose_dict, written
+                )
+                if refusal:
+                    refusals.append(refusal)
+    # Two steps replace what the task wrote: a GPU count replaces the
+    # ``deploy`` of the agent's service, and a log volume shared with ``main``
+    # replaces a mount ``main`` had at the same path. The policy is enforced
+    # after these two, so that it judges what is handed on, and before the
+    # steps below: a task that is refused stops here.
+    judged = {
+        name: (svc.deploy, list(svc.volumes or []))
+        for name, svc in compose_config.services.items()
+    }
+    if gpu_deploy:
+        default_service.deploy = gpu_deploy
+    dropped = _resolve_log_volumes(
+        compose_config,
+        main=default_service if default_name == MAIN_SERVICE_NAME else None,
+    )
+    enforce_compose_policy(
+        harbor_task.name, _handed_on(refusals, judged, compose_config), compose_allow
+    )
+    if default_name != "default":
+        # Inspect's Docker provider only recognises a service named
+        # ``default`` or one flagged ``x-default``; Harbor's is ``main``.
+        default_service.x_default = True
+    # Harbor injects ``[environment].env`` into ``main`` because that is
+    # always its agent service; ours is whichever service the agent
+    # runs in, so the env follows the same rule.
+    if task_env:
+        default_service.environment = {
+            **_environment_dict(default_service.environment),
+            **task_env,
+        }
+    if cpus is not None:
+        default_service.cpus = cpus
+    if memory_mb is not None:
+        default_service.mem_limit = f"{memory_mb}m"
+    if env_config.healthcheck is not None:
+        if default_service.healthcheck is None:
+            default_service.healthcheck = _harbor_healthcheck_to_compose(
+                env_config.healthcheck
+            )
+        else:
+            # A compose service can only carry one healthcheck, and the
+            # one the task ships is the more specific declaration.
+            logger.warning(
+                "%r declares both `[environment].healthcheck` in task.toml "
+                "and a healthcheck on the default service of its "
+                "docker-compose.yaml; keeping the compose healthcheck and "
+                "ignoring the task.toml one.",
+                harbor_task.name,
+            )
+
+    # Network isolation applies to every service that does not declare
+    # its own networking. Harbor also leaves task-authored
+    # ``network_mode``/``networks`` alone, but it puts the remaining
+    # services into one shared egress-sidecar network namespace, where
+    # they still reach each other over localhost; ``network_mode:
+    # none`` isolates them from each other as well (documented in
+    # docs/datasets.qmd). An empty ``network_mode`` or ``networks`` is not
+    # networking of the service's own, and neither is a ``network_mode``
+    # the converter could not resolve: Compose connects such a service to
+    # the project's default network when the project has one.
+    if _is_no_network(env_config):
+        for service in compose_config.services.values():
+            if service.networks or _declares_network_mode(service.network_mode):
+                continue
+            service.network_mode = "none"
+
+    # Pin a stable `image:` tag so builds are reused across runs. When
+    # ``main`` is the agent's service it gets the name ``${MAIN_IMAGE_NAME}``
+    # expands to; any other service that builds adds ``__<service>``, and
+    # that includes a sidecar called ``main``.
+    for svc_name, svc in compose_config.services.items():
+        if svc.build is not None and not svc.image:
+            svc.image = (
+                main_image()
+                if svc is default_service and svc_name == MAIN_SERVICE_NAME
+                else sanitize_docker_image_name(f"{main_image()}__{svc_name}")
+            )
+
+    for service_name, source, volume in dropped:
+        logger.warning(
+            "%r: dropping mount %r on service %r; it mounts a subpath of a "
+            "Harbor host log directory, which inspect_harbor maps to the "
+            "named volume %r. Subpath mounts are not translated.",
+            harbor_task.name,
+            source,
+            service_name,
+            volume,
+        )
+    # After the log mounts are volumes: what is left with a relative source
+    # is a path in the task.
+    _anchor_bind_sources(compose_config, Path(env_dir))
+
+    return compose_config
 
 
 def harbor_task_to_sample(
@@ -165,6 +296,7 @@ def harbor_task_to_sample(
     override_cpus: int | None = None,
     override_memory_mb: int | None = None,
     override_gpus: int | None = None,
+    compose_allow: frozenset[str] = frozenset(),
     sample_id: str | None = None,
 ) -> Sample:
     """Convert a Harbor task to an Inspect AI Sample.
@@ -175,6 +307,8 @@ def harbor_task_to_sample(
         override_cpus: Override the number of CPUs for the environment.
         override_memory_mb: Override the memory (in MB) for the environment.
         override_gpus: Override the number of GPUs for the environment.
+        compose_allow: Grants for what the task's compose file may ask of the
+            machine (see ``compose_policy``).
         sample_id: Override the resulting ``Sample.id``. Defaults to
             ``harbor_task.name`` when ``None``. Used by the loader to
             disambiguate samples whose Harbor names collide.
@@ -187,6 +321,7 @@ def harbor_task_to_sample(
         override_cpus=override_cpus,
         override_memory_mb=override_memory_mb,
         override_gpus=override_gpus,
+        compose_allow=compose_allow,
     )
 
     metadata: dict[str, Any] = {
@@ -204,6 +339,17 @@ def harbor_task_to_sample(
         "harbor_config": harbor_task.config.model_dump(),
     }
 
+    # Recorded for the setup-time check that every service has a sandbox.
+    # Left out for a single service to keep the metadata small.
+    if len(compose_config.services) > 1:
+        # The agent's service first: the one flagged ``x-default``, or
+        # else the one called ``default``.
+        services = compose_config.services
+        agent = next((n for n, svc in services.items() if svc.x_default), "default")
+        metadata[ENVIRONMENT_SERVICES_METADATA_KEY] = sorted(
+            services, key=lambda name: name != agent
+        )
+
     if harbor_task.config.task is not None:
         package_info = harbor_task.config.task
         metadata["package_name"] = package_info.name
@@ -220,19 +366,88 @@ def harbor_task_to_sample(
 
 
 def _image_name(harbor_task: HarborTask, service: str | None = None) -> str:
-    """The ``hb__<environment hash>`` tag Harbor gives a task's built image.
+    """The ``hb__<environment hash>`` name for a task's built image.
 
-    Content-addressed like Harbor 0.23, so two revisions of a task with
-    different environments never collide on one tag. Extra compose services
-    that build their own image get a ``__<service>`` suffix.
+    It has the form of the name Harbor exports to compose files as
+    ``MAIN_IMAGE_NAME``. The hash is ``environment_content_hash`` of the
+    task's ``environment/`` directory. Extra compose services that build
+    their own image get a ``__<service>`` suffix.
     """
-    docker_image = harbor_task.config.environment.docker_image
     digest = environment_content_hash(
         Path(harbor_task.paths.environment_dir),
-        docker_image=docker_image if isinstance(docker_image, str) else None,
+        docker_image=harbor_task.config.environment.docker_image,
     )
     suffix = f"__{service}" if service else ""
     return sanitize_docker_image_name(f"hb__{digest}{suffix}")
+
+
+def _own_image(main_image: Callable[[], str]) -> str | None:
+    """The task's own image name, or ``None`` when it cannot be derived.
+
+    The name hashes every file in the environment directory. A file that
+    cannot be read stops that, and a compose file that got this far did not
+    use ``${MAIN_IMAGE_NAME}``, so none of its names is the task's own.
+    """
+    try:
+        return main_image()
+    except OSError:
+        return None
+
+
+def _handed_on(
+    refusals: list[Refusal],
+    judged: dict[str, tuple[ComposeDeploy | None, list[str | ComposeVolumeMount]]],
+    config: ComposeConfig,
+) -> list[Refusal]:
+    """The refusals whose value the converted config still holds.
+
+    The policy reads the file as the task wrote it, and two converter steps
+    replace part of that: a GPU count from ``task.toml`` or the runner
+    replaces the ``deploy`` of the agent's service, and a log volume shared
+    with ``main`` replaces a mount ``main`` had at the same path. A value
+    that was replaced is not handed to the sandbox and needs no grant.
+
+    Args:
+        refusals: What the policy found.
+        judged: Each service's ``deploy`` and mounts as the policy saw them.
+        config: The config after those two steps.
+
+    Returns:
+        The refusals that still stand.
+    """
+    kept: list[Refusal] = []
+    for refusal in refusals:
+        before = judged.get(refusal.service or "")
+        service = config.services.get(refusal.service or "")
+        if before is not None and service is not None:
+            deploy, mounts = before
+            if refusal.key == "deploy" and service.deploy is not deploy:
+                continue
+            if (
+                refusal.key == "volumes"
+                and refusal.index is not None
+                and mounts[refusal.index] not in (service.volumes or [])
+            ):
+                continue
+        kept.append(refusal)
+    return kept
+
+
+def _resolve_task_env(harbor_task: HarborTask) -> dict[str, str]:
+    """``[environment].env`` with its ``${VAR}`` templates resolved.
+
+    Harbor resolves these when the environment starts, so an unset host
+    variable fails that trial. We resolve at task construction, which fails the
+    dataset load instead; that is deliberate (a missing key is a setup error
+    better caught before an eval is launched), but the error has to say which
+    task and which variable.
+    """
+    try:
+        return resolve_env_vars(harbor_task.config.environment.env)
+    except ValueError as e:
+        raise ValueError(
+            f"{harbor_task.name!r}: cannot resolve `[environment].env`: {e}"
+        ) from e
 
 
 def _user_to_str(user: str | int | None) -> str | None:
@@ -240,19 +455,377 @@ def _user_to_str(user: str | int | None) -> str | None:
     return str(user) if user is not None else None
 
 
-def _find_default_service(config: ComposeConfig) -> tuple[str, ComposeService]:
-    """Find the default service in a compose config.
+def _complete_main_service(main: ComposeService, harbor_task: HarborTask) -> None:
+    """Fill in what Harbor's base compose overlay gives the ``main`` service.
 
-    Priority: ``x-default: true`` > service named "default" or "main" > first.
+    Harbor layers ``docker-compose-build.yaml`` (or ``-prebuilt.yaml`` when
+    ``[environment].docker_image`` is set) under every task's compose file, so
+    a task may declare ``main`` with only ``depends_on`` or ``environment``
+    and still get an image, a build context and a keep-alive command.
+    Compose merges mappings, so a task ``build:`` that omits ``context`` picks
+    up the environment directory too. The task's own values always win, and
+    that includes ``command: null``: written out, it clears the overlay's
+    keep-alive in the merge, so the image's own command runs.
+
+    The build overlay sets a build and no image, so a task ``image:`` on
+    ``main`` does not replace the build: it names the tag the build gets
+    (``image: ${MAIN_IMAGE_NAME}`` is the usual form). There are two
+    exceptions, and in both the image stays one to pull: a task with no
+    Dockerfile has nothing to build, and an image pinned by digest
+    (``name@sha256:...``) is not a name a build can be tagged with.
+
+    The overlay's ``pull_policy: build`` is not reproduced: Inspect's Docker
+    provider runs ``compose build`` itself before ``up``, unless the run
+    asks for prebuilt images (``--sandbox-prebuilt``).
+
+    A ``main`` that declares its own ``build:`` is built even when
+    ``[environment].docker_image`` is set. Harbor skips ``compose build`` in
+    that case, but the merged service still carries the ``build:``, so
+    ``compose up`` builds it anyway wherever the prebuilt image is not already
+    present locally; building is the deterministic reading of that.
+
+    When the keep-alive command is ours, the service also gets ``init: true``
+    unless the task wrote ``init`` itself (``init: null`` included). The overlay does not set it, but the
+    keep-alive runs as PID 1 and ignores SIGTERM there, so without an init
+    process every sample waits out Docker's stop timeout at teardown, and
+    nothing reaps the processes an agent leaves behind.
+    """
+    docker_image = harbor_task.config.environment.docker_image
+    environment_dir = Path(harbor_task.paths.environment_dir)
+    if main.build is None:
+        if docker_image:
+            if not main.image:
+                main.image = docker_image
+        elif not main.image or (
+            "@" not in main.image and (environment_dir / "Dockerfile").exists()
+        ):
+            main.build = ComposeBuild(context=str(environment_dir))
+    elif isinstance(main.build, ComposeBuild) and not main.build.context:
+        main.build.context = str(environment_dir)
+    if "command" not in main.model_fields_set:
+        main.command = ["sh", "-c", "sleep infinity"]
+        if "init" not in main.model_fields_set:
+            main.init = True
+
+
+def _anchor_build_contexts(config: ComposeConfig, environment_dir: Path) -> None:
+    """Resolve relative build contexts against the task's environment directory.
+
+    Harbor runs compose with the environment directory as the project
+    directory, so ``build: ./service`` or ``context: .`` in a task's compose
+    file names a path inside it, and a ``build:`` without ``context`` means
+    the environment directory itself. Inspect writes the generated compose
+    file elsewhere and resolves a relative context against the working
+    directory, so every service's context is made absolute here. A path is
+    also cleaned of ``..`` as text, and so is ``build.dockerfile``, so the
+    strings handed on are the ones the compose policy judged. URLs, ``git@``
+    remotes, paths that start with ``~`` and paths that still hold a
+    ``${VAR}`` are left as written.
+    """
+    for service in config.services.values():
+        if isinstance(service.build, str):
+            service.build = _anchor_build_context(service.build, environment_dir)
+        elif service.build is not None:
+            service.build.context = _anchor_build_context(
+                service.build.context or ".", environment_dir
+            )
+            dockerfile = service.build.dockerfile
+            if dockerfile and "$" not in dockerfile and not dockerfile.startswith("~"):
+                # Read against the context, so cleaned but not anchored.
+                service.build.dockerfile = os.path.normpath(dockerfile)
+
+
+def _anchor_bind_sources(config: ComposeConfig, environment_dir: Path) -> None:
+    """Resolve relative bind sources against the task's environment directory.
+
+    A task mounts its own files with a relative source (``./setup.json``),
+    which Compose reads against the directory of the compose file. Inspect
+    writes the generated file elsewhere and refuses a relative source, so the
+    source is made absolute here, as build contexts are. A path, absolute
+    ones included, is also cleaned of ``..`` as text: the compose policy
+    judged the cleaned path, and a path with a symlink before a ``..`` names
+    another file when it is opened uncleaned. A short-form source that is a
+    volume name, and any source that starts with ``~`` or still holds a
+    ``$``, is left as written.
+    """
+    for service in config.services.values():
+        if not service.volumes:
+            continue
+        anchored: list[str | ComposeVolumeMount] = []
+        for mount in service.volumes:
+            if isinstance(mount, str):
+                source, sep, rest = mount.partition(":")
+                if sep and source.startswith((".", "/")) and "$" not in source:
+                    mount = f"{os.path.normpath(environment_dir / source)}:{rest}"
+            elif (
+                mount.type == "bind"
+                and mount.source
+                and "$" not in mount.source
+                and not mount.source.startswith("~")
+            ):
+                mount.source = os.path.normpath(environment_dir / mount.source)
+            anchored.append(mount)
+        service.volumes = anchored
+
+
+def _anchor_build_context(context: str, environment_dir: Path) -> str:
+    """One build context, absolute and cleaned when it is a local path."""
+    if "$" in context or "://" in context or context.startswith(("git@", "~")):
+        return context
+    return os.path.normpath(environment_dir / context)
+
+
+def _without_bind_options(target_and_options: str) -> str:
+    """Drop the bind options from the ``:TARGET[:OPTIONS]`` tail of a short-form mount.
+
+    Compose reads the options in ``_BIND_MOUNT_OPTIONS`` into the mount's
+    ``bind`` block whether the source is a path or a volume name. The others
+    (``ro``, ``rw``, ``nocopy``) apply to a volume and are kept.
+    """
+    parts = target_and_options.split(":")
+    if len(parts) != 3:
+        return target_and_options
+    options = [o for o in parts[2].split(",") if o not in _BIND_MOUNT_OPTIONS]
+    return ":".join(parts[:2] + ([",".join(options)] if options else []))
+
+
+def _environment_dict(
+    environment: list[str] | dict[str, str | None] | None,
+) -> dict[str, str | None]:
+    """A compose ``environment`` block as a mapping, whichever form it used."""
+    if environment is None:
+        return {}
+    if isinstance(environment, dict):
+        return dict(environment)
+    result: dict[str, str | None] = {}
+    for entry in environment:
+        key, sep, value = entry.partition("=")
+        result[key] = value if sep else None
+    return result
+
+
+def _stringify_environment_values(compose_dict: Any, task_name: str) -> None:
+    """Turn number and boolean ``environment`` values written in the file into strings.
+
+    Compose accepts ``RETRIES: 3`` and passes the variable as a string, while
+    ``ComposeConfig`` accepts only strings. Substituted values are strings
+    already (see ``_expand_in_tree``); this covers values written literally.
+    Each string is spelled as Compose spells the parsed value: ``true`` and
+    ``false`` in lower case, integers in decimal, and floats in Go's shortest
+    form (see ``_go_float_string``). Compose reads YAML 1.2 and this parser
+    YAML 1.1, so some values parse differently and come out differently. For
+    example ``yes``/``no``/``on``/``off`` become ``"true"``/``"false"`` and
+    ``5:30`` becomes ``"330"`` where Compose keeps the text, and ``1e3`` and
+    ``0o17`` stay as written where Compose gives ``"1000"`` and ``"15"``.
+    Quote such a value to keep it as written. List entries are left alone:
+    Compose rejects a number there too.
+
+    Raises:
+        ValueError: When an integer is outside the 64-bit range: its spelling
+            is lost once parsed, and Compose keeps some such values as
+            written (``0x`` followed by 40 hex digits) and turns others into
+            floats, so any string made here could differ from what Compose
+            passes.
+    """
+    if not isinstance(compose_dict, dict):
+        return
+    services = compose_dict.get("services")
+    if not isinstance(services, dict):
+        return
+    for service_name, service in services.items():
+        environment = service.get("environment") if isinstance(service, dict) else None
+        if not isinstance(environment, dict):
+            continue
+        for key, value in environment.items():
+            if isinstance(value, bool):
+                environment[key] = "true" if value else "false"
+            elif isinstance(value, int):
+                if not -(2**63) <= value < 2**64:
+                    raise ValueError(
+                        f"{task_name!r}: docker-compose.yaml sets {key} in "
+                        f"service {service_name!r} to an integer outside the "
+                        "64-bit range. Quote the value to pass it as written."
+                    )
+                environment[key] = str(value)
+            elif isinstance(value, float):
+                environment[key] = _go_float_string(value)
+
+
+def _go_float_string(value: float) -> str:
+    """Spell a float as Go's ``strconv.FormatFloat(value, 'g', -1, 64)`` does.
+
+    This is how Compose turns a float ``environment`` value into a string:
+    the shortest digits that read back as the same float, in exponent form
+    when the decimal exponent is below -4 or at least 6 (``1e+06``,
+    ``1.5e-05``), plain otherwise (``1``, ``1.5``, ``0.0001``).
+    """
+    if math.isnan(value):
+        return "NaN"
+    if math.isinf(value):
+        return "+Inf" if value > 0 else "-Inf"
+    sign = "-" if math.copysign(1.0, value) < 0 else ""
+    if value == 0:
+        return f"{sign}0"
+    # ``repr`` gives the shortest digits that round-trip, as Go does.
+    _, digit_tuple, exponent = Decimal(repr(abs(value))).normalize().as_tuple()
+    digits = "".join(map(str, digit_tuple))
+    point = len(digits) + int(exponent)  # digits before the decimal point
+    exp10 = point - 1
+    if exp10 < -4 or exp10 >= 6:
+        mantissa = digits[0] + (f".{digits[1:]}" if len(digits) > 1 else "")
+        return f"{sign}{mantissa}e{'-' if exp10 < 0 else '+'}{abs(exp10):02d}"
+    if point <= 0:
+        return f"{sign}0.{'0' * -point}{digits}"
+    if point >= len(digits):
+        return f"{sign}{digits}{'0' * (point - len(digits))}"
+    return f"{sign}{digits[:point]}.{digits[point:]}"
+
+
+def _resolve_log_volumes(
+    config: ComposeConfig, main: ComposeService | None = None
+) -> list[tuple[str, str, str]]:
+    """Turn the expanded ``HOST_*`` mounts into declared named volumes.
+
+    After ``_expand_compose_vars`` a ``HOST_*`` mount source is one of the
+    names in ``_LOG_VOLUMES``. Short-form and long-form mounts of the whole
+    directory are declared at the top level (a long-form ``type: bind`` becomes
+    ``type: volume``), without the options that describe a bind: the SELinux
+    label and the propagation mode in either form, and ``create_host_path``.
+    ``${HOST_ARTIFACTS_PATH}/`` and ``${HOST_ARTIFACTS_PATH}/.``
+    are the whole directory too, and are mounted under the bare volume name.
+    A mount of a *subpath* of the directory
+    (``${HOST_ARTIFACTS_PATH}/out``) is valid under Harbor's host binds. It is
+    not translated: it is dropped rather than left to fail at ``compose up``.
+
+    ``main``, when it is the agent's service, also gets each log volume that
+    another service mounts (see ``_share_log_volumes_with_main``).
+
+    Returns:
+        The subpath mounts that were dropped, each as the service, the mount
+        source and the volume it is a subpath of. The caller warns about
+        them once the policy has let the task through.
+    """
+    dropped: list[tuple[str, str, str]] = []
+    volume_names = set(_LOG_VOLUMES.values())
+    referenced: set[str] = set()
+    shared: set[str] = set()
+    for service_name, service in config.services.items():
+        kept: list[str | ComposeVolumeMount] = []
+        for mount in service.volumes or []:
+            if isinstance(mount, str):
+                source = mount.split(":", 1)[0]
+            else:
+                source = mount.source or ""
+            root, _, subpath = source.partition("/")
+            if root not in volume_names:
+                kept.append(mount)
+            elif any(part not in ("", ".") for part in subpath.split("/")):
+                dropped.append((service_name, source, root))
+            else:
+                referenced.add(root)
+                if service is not main:
+                    shared.add(root)
+                if isinstance(mount, str):
+                    mount = root + _without_bind_options(mount[len(source) :])
+                else:
+                    mount.source = root
+                    if mount.type in (None, "bind"):
+                        mount.type = "volume"
+                    # ``create_host_path`` and ``propagation`` describe a
+                    # bind, whatever type the mount was written with.
+                    mount.bind = None
+                kept.append(mount)
+        if service.volumes is not None:
+            service.volumes = kept
+    if main is not None:
+        _share_log_volumes_with_main(main, sorted(shared))
+    if referenced:
+        config.volumes = config.volumes or {}
+        for name in sorted(referenced):
+            config.volumes.setdefault(name, {})
+    return dropped
+
+
+def _share_log_volumes_with_main(main: ComposeService, volumes: list[str]) -> None:
+    """Mount in ``main`` each log volume that another service mounts.
+
+    Harbor mounts the trial's log directories into ``main`` for every task, in
+    an override applied after the task's compose file. A sidecar that mounts
+    ``${HOST_AGENT_LOGS_PATH}`` therefore shares the directory with the agent
+    and the verifier whether or not ``main`` declares the mount, and a mount
+    the task gave ``main`` at the same path is replaced in that merge. Only the
+    volumes another service mounts are added here.
+    """
+    paths = EnvironmentPaths()
+    targets = {
+        _LOG_VOLUMES["VERIFIER_LOGS"]: paths.verifier_dir,
+        _LOG_VOLUMES["AGENT_LOGS"]: paths.agent_dir,
+        _LOG_VOLUMES["ARTIFACTS"]: paths.artifacts_dir,
+    }
+    for volume in volumes:
+        target = targets[volume]
+        there = [m for m in main.volumes or [] if _mount_target(m) == target]
+        if any(_mount_source(m) == volume for m in there):
+            continue
+        kept = [m for m in main.volumes or [] if _mount_target(m) != target]
+        main.volumes = [*kept, f"{volume}:{target}"]
+
+
+def _mount_source(mount: str | ComposeVolumeMount) -> str | None:
+    """The source of a mount; ``None`` for a single-field short-form mount."""
+    if isinstance(mount, str):
+        parts = mount.split(":")
+        return parts[0] if len(parts) > 1 else None
+    return mount.source
+
+
+def _mount_target(mount: str | ComposeVolumeMount) -> PurePosixPath | None:
+    """The container path of a mount, in either form."""
+    if isinstance(mount, str):
+        parts = mount.split(":")
+        target = parts[1] if len(parts) > 1 else parts[0]
+    else:
+        target = mount.target
+    return PurePosixPath(target) if target else None
+
+
+def _find_default_service(
+    config: ComposeConfig, harbor_task: HarborTask
+) -> tuple[str, ComposeService]:
+    """Find the service the agent runs in, adding ``main`` when there is none.
+
+    Priority: ``x-default: true`` > service named "default" or "main".
+    Harbor always runs the agent in ``main``; the other rules keep compose
+    files written for Inspect working.
+
+    Harbor's base overlay defines ``main`` under every task's compose file,
+    so a file that declares only sidecars still runs the agent in a ``main``
+    built from the task's Dockerfile or pulled from
+    ``[environment].docker_image``. Such a file gets an empty ``main`` here
+    for ``_complete_main_service`` to fill in.
+
+    Raises:
+        ValueError: The file declares no agent service and the task has
+            neither a Dockerfile nor ``[environment].docker_image``.
     """
     for name, svc in config.services.items():
         if svc.x_default:
             return name, svc
-    for candidate in ("default", "main"):
+    for candidate in ("default", MAIN_SERVICE_NAME):
         if candidate in config.services:
             return candidate, config.services[candidate]
-    name = next(iter(config.services))
-    return name, config.services[name]
+    environment_dir = Path(harbor_task.paths.environment_dir)
+    if (
+        not harbor_task.config.environment.docker_image
+        and not (environment_dir / "Dockerfile").exists()
+    ):
+        raise ValueError(
+            f"{harbor_task.name!r}: docker-compose.yaml declares no `main` "
+            "service, and the task has neither a Dockerfile nor "
+            "`[environment].docker_image` to run one from."
+        )
+    main = config.services[MAIN_SERVICE_NAME] = ComposeService()
+    return MAIN_SERVICE_NAME, main
 
 
 def _harbor_healthcheck_to_compose(
@@ -334,30 +907,43 @@ def _create_gpu_deploy_config(
 
 
 def _expand_compose_vars(
-    raw_yaml: str,
+    text: str,
     harbor_task: HarborTask,
     cpus: float | None,
     memory_mb: int | None,
+    main_image: Callable[[], str] | None = None,
+    task_env: dict[str, str] | None = None,
 ) -> str:
-    """Expand ``${VAR}`` and ``${VAR:-default}`` references in a Harbor docker-compose.yaml.
+    """Expand ``${VAR}`` and ``${VAR:-default}`` references in a compose file value.
 
-    Limitation: ``HOST_*`` paths (the host side of volume mounts) are set to
-    the same container-side ``EnvironmentPaths`` values as ``ENV_*``. In
-    Harbor's DinD setup these differ, but we cannot resolve host-side paths
-    here because they depend on the sandbox provider.
+    ``harbor_to_compose_config`` calls this on each string value of the parsed
+    file (see ``_expand_in_tree``), so a substituted value is never parsed as
+    YAML. ``$$`` is Compose's escape for a literal ``$``. It is left as
+    written, so the converted file keeps it, and a sandbox provider that runs
+    the file through Compose passes ``$${VAR}`` to the container as the
+    literal text ``${VAR}``.
+
+    ``ENV_*_PATH`` are the container-side log directories. ``HOST_*_PATH``,
+    the host side of the same mounts in Harbor, expand to the named volumes
+    in ``_LOG_VOLUMES`` (see there for why).
+
+    ``main_image`` returns the name ``${MAIN_IMAGE_NAME}`` expands to and is
+    called only when the file references it, because deriving the name hashes
+    the environment directory. It and ``task_env`` are derived here when not
+    given; callers that already have them pass them in so neither is worked
+    out a second time.
     """
-    if "${" not in raw_yaml:
-        return raw_yaml
+    if "${" not in text:
+        return text
 
     env_dir = str(harbor_task.paths.environment_dir)
     paths = EnvironmentPaths()
 
     var_map: dict[str, str] = {
         "CONTEXT_DIR": env_dir,
-        "MAIN_IMAGE_NAME": _image_name(harbor_task),
-        "HOST_VERIFIER_LOGS_PATH": str(paths.verifier_dir),
-        "HOST_AGENT_LOGS_PATH": str(paths.agent_dir),
-        "HOST_ARTIFACTS_PATH": str(paths.artifacts_dir),
+        "HOST_VERIFIER_LOGS_PATH": _LOG_VOLUMES["VERIFIER_LOGS"],
+        "HOST_AGENT_LOGS_PATH": _LOG_VOLUMES["AGENT_LOGS"],
+        "HOST_ARTIFACTS_PATH": _LOG_VOLUMES["ARTIFACTS"],
         "ENV_VERIFIER_LOGS_PATH": str(paths.verifier_dir),
         "ENV_AGENT_LOGS_PATH": str(paths.agent_dir),
         "ENV_ARTIFACTS_PATH": str(paths.artifacts_dir),
@@ -373,15 +959,23 @@ def _expand_compose_vars(
     else:
         var_map["TEST_DIR"] = str(paths.tests_dir)
 
-    for key, value in resolve_env_vars(harbor_task.config.environment.env).items():
+    if task_env is None:
+        task_env = _resolve_task_env(harbor_task)
+    for key, value in task_env.items():
         var_map.setdefault(key, value)
+    if main_image is None:
+        main_image = functools.cache(functools.partial(_image_name, harbor_task))
 
     def _replace(match: re.Match[str]) -> str:
         body = match.group(1)
+        if body is None:  # the ``$$`` escape
+            return match.group(0)
         if ":-" in body:
             var_name, default = body.split(":-", 1)
         else:
             var_name, default = body, None
+        if var_name == "MAIN_IMAGE_NAME":
+            return main_image()
         if var_name in var_map:
             return var_map[var_name]
         if var_name in os.environ:
@@ -390,7 +984,48 @@ def _expand_compose_vars(
             return default
         return match.group(0)
 
-    return re.sub(r"\$\{([^}]+)}", _replace, raw_yaml)
+    return re.sub(r"\$\$|\$\{([^}]+)}", _replace, text)
+
+
+def _expand_in_tree(node: Any, expand: Callable[[str], str]) -> Any:
+    """Apply ``expand`` to every string value of a parsed compose file.
+
+    Mapping keys are left as written, as in Compose. A node the file reuses
+    through a YAML alias is expanded once and stays shared, so the walk is as
+    long as the file rather than as long as the aliases spell out.
+    """
+    done: dict[int, Any] = {}
+
+    def walk(item: Any) -> Any:
+        if isinstance(item, str):
+            return expand(item)
+        if not isinstance(item, dict | list):
+            return item
+        if id(item) in done:
+            return done[id(item)]
+        if isinstance(item, dict):
+            result: Any = {}
+            done[id(item)] = result
+            for key, value in item.items():
+                result[key] = walk(value)
+        else:
+            result = []
+            done[id(item)] = result
+            result.extend(walk(value) for value in item)
+        return result
+
+    return walk(node)
+
+
+def _declares_network_mode(network_mode: str | None) -> bool:
+    """Whether a service's ``network_mode`` is networking of its own.
+
+    An empty value is not. Neither is one that still holds a ``$`` after
+    ``_expand_compose_vars``: the variable is not set, or the reference is in
+    a form only Compose expands (``$VAR``, ``${VAR-default}``), so the mode
+    the service would get is not known here.
+    """
+    return bool(network_mode) and "$" not in network_mode
 
 
 def _is_no_network(env_config: EnvironmentConfig) -> bool:

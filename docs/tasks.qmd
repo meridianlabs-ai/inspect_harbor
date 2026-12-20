@@ -48,7 +48,7 @@ Inspect Harbor bridges Harbor tasks to the Inspect AI evaluation framework using
 | **task.toml[task]** | [`Sample.metadata`](https://inspect.aisi.org.uk/datasets.html#dataset-samples) | Task name, description, authors, keywords |
 | **task.toml[metadata]** | [`Sample.metadata`](https://inspect.aisi.org.uk/datasets.html#dataset-samples) | Arbitrary custom fields (difficulty, category, tags) |
 | **task.toml[verifier]** | Scorer timeout/env vars | Timeout, env vars, and user for verifier execution |
-| **task.toml[agent]** | Agent solver env vars/user | Environment variables and user for agent execution. Agent `timeout_sec` is ignored. |
+| **task.toml[agent]** | Default agent and Oracle solver user | `user` is the user the default agent's tools and the Oracle solver's solution script run as (see [Agents and Solvers](agents.qmd#default-agent)). Agent `timeout_sec` is ignored. |
 | **task.toml[solution]** | Oracle solver env vars | Environment variables to set when running the solution script |
 | **task.toml[environment]** | [`SandboxEnvironmentSpec.config`](https://inspect.aisi.org.uk/sandboxing.html#sandbox-environments) | Docker image, target OS (`linux`/`windows`), resource specs (CPU, memory, storage, GPU, internet), MCP servers, healthchecks. Overwrites resource limits in `environment/docker-compose.yaml`. |
 
@@ -84,6 +84,21 @@ Harbor. Two differences are worth knowing about:
   defaults, a `start_period_sec` above 105s. Harbor itself runs `up --wait`
   untimed and only then polls the healthcheck, so it has no such ceiling.
 
+### Environment variables
+
+`[environment].env` is set on the service the agent runs in, and wins over a
+value the task's `docker-compose.yaml` gives the same variable. A value written
+as `${VAR}` or `${VAR:-default}` is resolved from the host environment when the
+task is loaded; loading fails if `VAR` is unset and has no default. Two things
+are worth knowing about:
+
+- The resolved values are part of the sample's sandbox configuration, which
+  Inspect records in the eval log.
+- On the Docker sandbox, Compose substitutes the `$` references that remain in
+  a value, and does not read `[environment].env` for them: `-j${THREADS:-4}`
+  becomes `-j4` when `THREADS` is unset on the host, even if the task also sets
+  `THREADS`.
+
 ## LLM Judges in Verification
 
 Some Harbor tasks use LLM judges for verification (e.g. evaluating open-ended responses or code quality). These tasks specify the model in their `task.toml`:
@@ -95,6 +110,19 @@ ANTHROPIC_API_KEY = "${ANTHROPIC_API_KEY}"
 ```
 
 The verifier script (`tests/test.sh` or `test.bat`) uses these environment variables to call the LLM. Make sure to set the appropriate API key (e.g. `ANTHROPIC_API_KEY`) when running tasks with LLM judges.
+
+A `[verifier.env]` value taken from the host environment with `${VAR}` is kept out of what the scorer writes to the eval log. This applies to `[verifier.env]` only, not to `[environment.env]` or `[solution.env]`. The transcript records the names of the script's `[verifier.env]` variables, not their values. Where the script's output, a reward file error or a `reward.json` metric name contains such a value, it is replaced with `[redacted: NAME]` in the transcript, the score explanation and the score metadata. This covers only the values the scorer knows, as it knows them: a value shorter than 8 characters is not replaced, and neither is one the script prints in another form (encoded, split across lines, or sent elsewhere). Write keys as `${VAR}` references, not literal values: the task's own configuration, literal values included, is stored in the sample metadata.
+
+How such a value reaches the verifier script depends on the sandbox provider the sample runs on:
+
+| Sandbox | Delivery |
+|---|---|
+| Inspect's Docker sandbox, Modal | The script's standard input, read by its shell before the script starts. The value is on no command line and not in the exec environment. Its variable name must be a valid shell variable name. |
+| Daytona and E2B, single sandbox | The exec environment. These are providers where exec input is staged as a file in the sandbox. |
+| Daytona and E2B, multi-service (docker-in-docker) | Not delivered: the verifier script is not run and the sample fails with a `VerifierExecError`, because here inspect_harbor can pass the value only on a command line or in a file inside the sandbox's host machine. Set `INSPECT_HARBOR_ALLOW_EXPOSED_VERIFIER_ENV=1` to pass it through the exec environment anyway; one warning is logged per run. |
+| Any other provider | Standard input, with one warning per run naming the provider. |
+
+The multi-service check happens at scoring time, after the agent has run, because the provider is read from the running sandbox. A task whose `[verifier.env]` has no `${VAR}` value set on the host is not affected by any of this.
 
 ## Verifier Errors
 

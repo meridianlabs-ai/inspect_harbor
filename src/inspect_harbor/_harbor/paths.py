@@ -93,6 +93,7 @@ class EnvironmentPaths:
 
 
 _CONTENT_HASH_IGNORE_NAMES = frozenset({".DS_Store", ".git", "__pycache__"})
+_PATH_COMPONENT_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
 
 def environment_content_hash(
@@ -137,3 +138,26 @@ def sanitize_docker_image_name(name: str) -> str:
     if not re.match(r"^[a-z0-9]", name):
         name = "0" + name
     return re.sub(r"[^a-z0-9._-]", "-", name)
+
+
+def safe_path_component(value: object) -> str:
+    """Return ``value`` when it can be used as a single path component.
+
+    The whole string must be a letter or digit, then letters, digits, ``.``,
+    ``_`` or ``-``, with no ``..`` anywhere. Such a value has no separator
+    and is never ``.`` or ``..``, so joining it to a directory stays inside
+    that directory.
+
+    Raises:
+        ValueError: When ``value`` is not a string of that form.
+    """
+    if (
+        not isinstance(value, str)
+        or not _PATH_COMPONENT_PATTERN.fullmatch(value)
+        or ".." in value
+    ):
+        raise ValueError(
+            f"{value!r} is not a valid path component; expected a letter or "
+            "digit followed by letters, digits, '.', '_' or '-', without '..'"
+        )
+    return value
