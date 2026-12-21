@@ -1386,7 +1386,8 @@ class _FakeSandbox(SandboxEnvironment):
         # class's constructor out of it.
         SandboxEnvironment.__init__(self)
         self.script_path = tmp_path / "grader.sh"
-        self.script_path.write_text(script, encoding="utf-8")
+        # ``newline``: the shell reads the script, and not with ``\r\n`` lines.
+        self.script_path.write_text(script, encoding="utf-8", newline="\n")
         self.rewards = {REWARD_TXT: "1.0"} if rewards is None else rewards
         self.test_error = test_error
         self.hang = hang
@@ -1427,7 +1428,11 @@ class _FakeSandbox(SandboxEnvironment):
             raise self.test_error
         assert input is None or isinstance(input, str)
         done = subprocess.run(
-            ["sh", "-c", cmd[2].replace("/tests/test.sh", str(self.script_path))],
+            [
+                "sh",
+                "-c",
+                cmd[2].replace("/tests/test.sh", self.script_path.as_posix()),
+            ],
             input="" if self.drop_input else (input or ""),
             env={"PATH": os.environ["PATH"], **(env or {})},
             capture_output=True,

@@ -172,7 +172,8 @@ jobs:
           path: ${{ runner.temp }}/coverage-data
           if-no-files-found: error
 
-  # Trial: the unit tests on a Windows host, without the coverage steps.
+  # The same tests on a Windows host. One interpreter, and no coverage: the
+  # coverage data comes from `py-test`.
   py-test-windows:
     runs-on: windows-latest
     timeout-minutes: 30
@@ -189,7 +190,10 @@ jobs:
           python-version: "3.12"
           extras: dev
       - name: Run tests
-        run: uv run --no-sync pytest -q --tb=short -ra --continue-on-collection-errors
+        run: uv run --no-sync pytest -ra --tb=short
+      - name: Minimize uv cache
+        if: ${{ !cancelled() }}
+        run: uv cache prune --ci
 
   # Pushes the coverage data commit py-test made to the action's data branch.
   # Nothing from the branch is checked out or run: git only reads the bundle

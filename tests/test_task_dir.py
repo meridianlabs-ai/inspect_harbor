@@ -166,7 +166,7 @@ def test_steps_task(tmp_path: Path) -> None:
 def test_parse_errors_name_the_file(tmp_path: Path) -> None:
     """A broken ``task.toml`` is reported with its path."""
     bad_syntax = make_task(tmp_path, "[environment\n", dirname="syntax")
-    with pytest.raises(ValueError, match=r"Invalid TOML in .*syntax/task\.toml"):
+    with pytest.raises(ValueError, match=r"Invalid TOML in .*syntax[/\\]task\.toml"):
         HarborTask(bad_syntax)
     bad_value = make_task(tmp_path, '[environment]\ncpus = "two"\n', dirname="value")
     with pytest.raises(ValueError) as info:
