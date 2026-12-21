@@ -1,5 +1,7 @@
 """Tests for Harbor to Inspect AI converters."""
 
+import os
+import sys
 from pathlib import Path
 from typing import Any
 from unittest.mock import Mock, mock_open, patch
@@ -124,7 +126,7 @@ def test_harbor_to_compose_config_with_dockerfile():
         service = result.services["main"]
         assert service.build is not None
         assert isinstance(service.build, ComposeBuild)
-        assert service.build.context == "/task/environment"
+        assert service.build.context == str(Path("/task/environment"))
         # Built image is given a stable, task-derived tag so subsequent
         # runs can reuse it instead of rebuilding.
         assert service.image == _hb(mock_task)
@@ -808,11 +810,11 @@ def test_harbor_task_to_sample_metadata_preserved():
 
         assert result.metadata is not None
         assert result.metadata["task_name"] == "test-task"
-        assert result.metadata["task_dir"] == "/tasks/test-task"
-        assert result.metadata["test_path"] == "/tasks/test-task/tests/test.py"
-        assert result.metadata["tests_dir"] == "/tasks/test-task/tests"
-        assert result.metadata["solution_dir"] == "/tasks/test-task/solution"
-        assert result.metadata["solve_path"] == "/tasks/test-task/solution/solve.py"
+        assert result.metadata["task_dir"] == str(mock_task.task_dir)
+        assert result.metadata["test_path"] == str(mock_paths.test_path)
+        assert result.metadata["tests_dir"] == str(mock_paths.tests_dir)
+        assert result.metadata["solution_dir"] == str(mock_paths.solution_dir)
+        assert result.metadata["solve_path"] == str(mock_paths.solve_path)
         assert result.metadata["verifier_timeout_sec"] == 300
         assert result.metadata["harbor_config"] == {"test": "config"}
 
@@ -1534,7 +1536,7 @@ services:
     result = _expand_compose_vars(raw, mock_task, cpus=4.0, memory_mb=8192)
 
     assert "${" not in result
-    assert "/cache/tasks/abc/my-task/environment" in result
+    assert str(mock_task.paths.environment_dir) in result
     assert _hb(mock_task) in result
     assert "cpus: 4" in result
     assert "memory: 8192M" in result
@@ -3079,7 +3081,15 @@ services:
             "{env}/sub",
         ),
         ("    build:\n      dockerfile: Dockerfile.db\n", "{env}"),
-        ("    build:\n      context: /srv/db\n", "/srv/db"),
+        pytest.param(
+            "    build:\n      context: /srv/db\n",
+            "/srv/db",
+            marks=pytest.mark.xfail(
+                sys.platform == "win32",
+                reason="a path with no drive letter gains one on a Windows host",
+                strict=True,
+            ),
+        ),
         ("    build:\n      context: ${DB_CONTEXT_UNSET}\n", "${DB_CONTEXT_UNSET}"),
         ("    build: https://example.com/db.git\n", "https://example.com/db.git"),
         ("    build: git@example.com:db/db.git\n", "git@example.com:db/db.git"),
@@ -3119,7 +3129,11 @@ def test_compose_yaml_relative_build_context_resolves_in_environment_dir(
     )
 
     context = build if isinstance(build, str) else build.context if build else None
-    assert context == expected.replace("{env}", str(tmp_path / "environment"))
+    if expected.startswith("{env}"):
+        expected = os.path.normpath(
+            expected.replace("{env}", str(tmp_path / "environment"))
+        )
+    assert context == expected
 
 
 _KEEP_ALIVE = ["sh", "-c", "sleep infinity"]
