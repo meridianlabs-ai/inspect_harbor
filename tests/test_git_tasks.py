@@ -203,3 +203,19 @@ def test_clone_args_skip_blob_filter_for_hugging_face(tmp_path: Path) -> None:
 def test_is_resolved_commit(commit: str | None, expected: bool) -> None:
     """Only full 40 or 64 hex-digit shas count as pinned."""
     assert is_resolved_commit(commit) is expected
+
+
+@pytest.mark.parametrize(
+    "content,expected",
+    [
+        (b"*.bin filter=lfs diff=lfs merge=lfs -text\n", True),
+        (b"# donn\xe9es\n*.bin filter=lfs\n", True),
+        (b"# donn\xe9es\n*.bin binary\n", False),
+    ],
+)
+def test_lfs_is_found_in_gitattributes_of_any_encoding(
+    tmp_path: Path, content: bytes, expected: bool
+) -> None:
+    """The LFS filter is looked for in the file's bytes, so no encoding can fail it."""
+    (tmp_path / ".gitattributes").write_bytes(content)
+    assert git_tasks._repo_uses_lfs(tmp_path) is expected

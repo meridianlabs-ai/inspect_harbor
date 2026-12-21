@@ -174,6 +174,18 @@ def test_parse_errors_name_the_file(tmp_path: Path) -> None:
     assert any("value/task.toml" in note for note in info.value.__notes__)
 
 
+@pytest.mark.parametrize("name", ["task.toml", "instruction.md"])
+def test_file_that_is_not_utf8_is_reported_with_its_path(
+    tmp_path: Path, name: str
+) -> None:
+    """A task file saved in another encoding fails with an error that names it."""
+    task_dir = make_task(tmp_path)
+    (task_dir / name).write_bytes('description = "café"\n'.encode("cp1252"))
+    with pytest.raises(ValueError, match="is not valid UTF-8") as info:
+        HarborTask(task_dir)
+    assert str(task_dir / name) in str(info.value)
+
+
 def test_is_valid_dir(tmp_path: Path) -> None:
     """``is_valid_dir`` mirrors the constructor's checks without raising."""
     assert HarborTask.is_valid_dir(make_task(tmp_path, dirname="good")) is True
