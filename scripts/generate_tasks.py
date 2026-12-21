@@ -241,17 +241,30 @@ def filter_excluded(
     return kept
 
 
-def fetch_package_datasets(slugs: set[tuple[str, str]]) -> list[FetchedDataset]:
-    """Fetch metadata for every listed slug from the Harbor hub.
+def fetch_package_datasets(
+    slugs: set[tuple[str, str]], overrides: dict[str, dict[str, Any]]
+) -> list[FetchedDataset]:
+    """Fetch metadata for every catalog slug from the Harbor hub.
 
     Per-slug responses are cached under
     ``.cache/harbor-registry/pkg-<org>__<name>.json`` to keep Quarto
-    preview reloads cheap. Aborts if more than half of the fetches fail.
+    preview reloads cheap.
+
+    A new dataset whose fetch fails is left out of the run with a warning.
+    A failed fetch for a listed dataset (one with an entry in
+    ``docs/overrides.yml``) raises, as in ``decorate_datasets``: the catalog
+    still lists it, and leaving it out would remove its override.
+
+    Raises:
+        RuntimeError: if more than half of the fetches fail (checked first,
+            so that error does not name the datasets), or the fetch for a
+            listed dataset fails.
     """
     candidates = sorted(slugs)
     print(f"Fetching metadata for {len(candidates)} package candidate(s)...")
 
     sem = asyncio.Semaphore(PACKAGE_FETCH_CONCURRENCY)
+    failures: dict[str, str] = {}
 
     async def _fetch_one(org: str, name: str) -> FetchedDataset | None:
         slug = f"{org}/{name}"
@@ -264,10 +277,8 @@ def fetch_package_datasets(slugs: set[tuple[str, str]]) -> list[FetchedDataset]:
             try:
                 meta = await resolve_hub_dataset(slug, client=hub_client)
             except Exception as e:
-                print(
-                    f"  ⚠ {slug}: {type(e).__name__}: {str(e)[:120]}",
-                    file=sys.stderr,
-                )
+                failures[slug] = f"{type(e).__name__}: {str(e)[:120]}"
+                print(f"  ⚠ {slug}: {failures[slug]}", file=sys.stderr)
                 return None
         entry: FetchedDataset = FetchedDataset(
             name=slug,
@@ -298,6 +309,18 @@ def fetch_package_datasets(slugs: set[tuple[str, str]]) -> list[FetchedDataset]:
             f"More than half of package metadata fetches failed "
             f"({failed}/{len(raw)}); aborting (likely Supabase or network "
             "issue). See per-slug warnings above."
+        )
+    listed_failures = sorted(slug for slug in failures if slug in overrides)
+    if listed_failures:
+        raise RuntimeError(
+            f"Metadata fetch failed for {len(listed_failures)} listed dataset(s); "
+            "refusing to proceed (would remove each one's entry in "
+            "docs/overrides.yml). No generated file was written. Run again, or "
+            "exclude a dataset that keeps failing in docs/exclude.yml.\n"
+            + "\n".join(
+                f"  - {_one_line(slug)}: {_one_line(failures[slug])}"
+                for slug in listed_failures
+            )
         )
     print(f"  Fetched {len(packages)} package metadata entries")
     return packages
@@ -987,7 +1010,7 @@ def main():
     overrides = load_overrides()
 
     slugs, skipped = drop_invalid_slugs(slugs, overrides)
-    fetched = fetch_package_datasets(slugs)
+    fetched = fetch_package_datasets(slugs, overrides)
 
     registry, decorate_skipped = decorate_datasets(fetched, overrides)
     skipped += decorate_skipped

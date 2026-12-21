@@ -63,13 +63,14 @@ def _all_canonical_urls() -> list[tuple[str, str]]:
 
     URLs are deterministic from listed ``(org, name)`` slugs, so every
     one is canonical by construction. Uses the committed overrides and
-    the nightly's slug check, so the datasets kept are the ones the
-    nightly keeps; skipped new datasets have no task to test.
+    the nightly's slug check; skipped new datasets have no task to test.
     """
     overrides = load_overrides()
     slugs = filter_excluded(list_hub_slugs(), load_exclude_patterns())
     slugs, _ = drop_invalid_slugs(slugs, overrides)
-    fetched = fetch_package_datasets(slugs)
+    # No overrides for the fetch: here a listed dataset's failed fetch is
+    # handled like a new one's.
+    fetched = fetch_package_datasets(slugs, {})
     decorated, _ = decorate_datasets(fetched, overrides)
     return [(d["name"], d["harbor_url"]) for d in decorated]
 

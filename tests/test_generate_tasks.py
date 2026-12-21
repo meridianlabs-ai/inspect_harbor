@@ -8,8 +8,10 @@ from collections.abc import Callable
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+import httpx
 import pytest
 import yaml
+from inspect_harbor._harbor.hub import HubClient
 
 # Add scripts directory to path to allow importing generate_tasks
 scripts_dir = Path(__file__).parent.parent / "scripts"
@@ -867,17 +869,24 @@ fetch_requests: list[set[tuple[str, str]]] = []
 
 
 @pytest.fixture
-def run_generator(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> Callable[[list[FetchedDataset], str], None]:
-    """Run ``main()`` against fake hub data with every output under ``tmp_path``."""
-    overrides_file = tmp_path / "overrides.yml"
-    monkeypatch.setattr(generate_tasks, "OVERRIDES_FILE", overrides_file)
+def generator_outputs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Point every file ``main()`` reads or writes at ``tmp_path``; return it."""
+    monkeypatch.setattr(generate_tasks, "OVERRIDES_FILE", tmp_path / "overrides.yml")
     monkeypatch.setattr(generate_tasks, "TASKS_FILE", tmp_path / "_tasks.py")
     monkeypatch.setattr(generate_tasks, "REGISTRY_YML_FILE", tmp_path / "listing.yml")
     monkeypatch.setattr(generate_tasks, "REGISTRY_PAGES_DIR", tmp_path / "registry")
+    monkeypatch.setattr(generate_tasks, "CACHE_DIR", tmp_path / "cache")
     monkeypatch.setattr(generate_tasks, "load_exclude_patterns", lambda: [])
     monkeypatch.setattr(sys, "argv", ["generate_tasks.py"])
+    return tmp_path
+
+
+@pytest.fixture
+def run_generator(
+    generator_outputs: Path, monkeypatch: pytest.MonkeyPatch
+) -> Callable[[list[FetchedDataset], str], None]:
+    """Run ``main()`` against fake hub data with every output under ``tmp_path``."""
+    overrides_file = generator_outputs / "overrides.yml"
     fetch_requests.clear()
 
     def run(fetched: list[FetchedDataset], overrides_yml: str) -> None:
@@ -885,7 +894,10 @@ def run_generator(
         slugs = {tuple(d["name"].split("/", 1)) for d in fetched}
         monkeypatch.setattr(generate_tasks, "list_hub_slugs", lambda: slugs)
 
-        def fetch(requested: set[tuple[str, str]]) -> list[FetchedDataset]:
+        def fetch(
+            requested: set[tuple[str, str]],
+            overrides: dict[str, dict[str, object]],  # noqa: ARG001
+        ) -> list[FetchedDataset]:
             fetch_requests.append(requested)
             return [d for d in fetched if tuple(d["name"].split("/", 1)) in requested]
 
@@ -952,6 +964,80 @@ def test_skipped_dataset_not_stubbed_and_listed_not_orphaned(
     assert awk("auto-stubbed:") == ["acme/new"]
     # The workflow's check of both line lists accepts them.
     assert SKIPPED_LINE.fullmatch(skipped[0]) and STUBBED_LINE.fullmatch("acme/new")
+
+
+def _hub_failing_for(failing: set[str]) -> httpx.MockTransport:
+    """A hub that answers every dataset lookup, except ``failing`` with HTTP 500."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path, params = request.url.path, request.url.params
+        if path.endswith("/rest/v1/dataset_version_task"):
+            return httpx.Response(200, json=[])
+        assert path.endswith("/rest/v1/dataset_version_tag"), path
+        org = params["package.org.name"].removeprefix("eq.")
+        name = params["package.name"].removeprefix("eq.")
+        if f"{org}/{name}" in failing:
+            return httpx.Response(500)
+        version = {
+            "id": f"dv-{name}",
+            "revision": 1,
+            "content_hash": "d" * 64,
+            "description": "A benchmark",
+            "yanked_at": None,
+            "yanked_reason": None,
+        }
+        package = {"name": name, "type": "dataset", "org": {"name": org}}
+        return httpx.Response(
+            200, json=[{"dataset_version": version, "package": package}]
+        )
+
+    return httpx.MockTransport(handler)
+
+
+@pytest.mark.parametrize(
+    ("failing", "error"),
+    [
+        ({"acme/new"}, None),
+        ({"acme/two"}, r"listed dataset.*\n  - acme/two: HTTPStatusError"),
+        ({"acme/one", "acme/two"}, r"More than half .* \(2/3\)"),
+    ],
+    ids=["new", "listed", "most"],
+)
+def test_failed_metadata_lookup_skips_new_dataset_and_stops_for_listed(
+    failing: set[str],
+    error: str | None,
+    generator_outputs: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A failed lookup for a listed dataset removes nothing.
+
+    A new dataset is left out of the run. A listed one stops the run before
+    any generated file is written: carrying on would drop its function and
+    its entry in ``docs/overrides.yml`` (#304). When most lookups fail, the
+    older check stops the run first.
+    """
+    overrides_file = generator_outputs / "overrides.yml"
+    overrides_file.write_text(_LISTED_YML)
+    slugs = {("acme", "one"), ("acme", "two"), ("acme", "new")}
+    monkeypatch.setattr(generate_tasks, "list_hub_slugs", lambda: slugs)
+    transport = _hub_failing_for(failing)
+    monkeypatch.setattr(
+        generate_tasks, "HubClient", lambda: HubClient(transport=transport)
+    )
+    monkeypatch.setattr(HubClient, "retry_wait_seconds", 0.0)
+
+    if error is None:
+        generate_tasks.main()
+        functions = _functions((generator_outputs / "_tasks.py").read_text())
+        assert set(functions) == {"acme_one", "two_bench"}
+        assert "acme/new: HTTPStatusError" in capsys.readouterr().err
+    else:
+        with pytest.raises(RuntimeError, match=error):
+            generate_tasks.main()
+        for output in ("_tasks.py", "listing.yml", "registry"):
+            assert not (generator_outputs / output).exists()
+    assert overrides_file.read_text() == _LISTED_YML
 
 
 @pytest.mark.parametrize("extra", [0, 1], ids=["at-limit", "over-limit"])
