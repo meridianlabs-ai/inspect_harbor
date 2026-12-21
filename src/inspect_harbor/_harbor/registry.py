@@ -14,6 +14,7 @@ from packaging.version import InvalidVersion, Version
 from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
 
 from inspect_harbor._harbor.git_tasks import GitTaskSpec
+from inspect_harbor._harbor.paths import read_utf8
 
 DEFAULT_REGISTRY_URL = (
     "https://raw.githubusercontent.com/laude-institute/harbor/main/registry.json"
@@ -102,14 +103,14 @@ async def load_registry(
     Like Harbor, the URL is fetched on every load; nothing is cached on disk.
 
     Raises:
-        ValueError: When both ``url`` and ``path`` are given, or the body is
-            not a valid registry.
+        ValueError: When both ``url`` and ``path`` are given, the body is not
+            a valid registry, or the file at ``path`` is not UTF-8.
         httpx.HTTPStatusError: When the URL cannot be fetched.
     """
     if url is not None and path is not None:
         raise ValueError("Only one of registry url or path can be provided")
     if path is not None:
-        return parse_registry(path.read_text(encoding="utf-8"), str(path))
+        return parse_registry(read_utf8(path), str(path))
     url = url or DEFAULT_REGISTRY_URL
     return parse_registry(await _fetch_text(url, client), url)
 

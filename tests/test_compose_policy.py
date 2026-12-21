@@ -12,7 +12,9 @@ from inspect_ai.util import ComposeBuild
 from inspect_harbor._harbor import compose_policy, converters
 from inspect_harbor._harbor.compose_policy import (
     COMPOSE_GRANTS,
+    build_path_on_this_host,
     compose_refusals,
+    is_docker_host_path,
     is_drive_path,
     parse_compose_allow,
 )
@@ -280,7 +282,7 @@ def test_service_keys_that_reach_past_the_task_need_a_grant(
         # One field to Compose, so a container path alone.
         ("v:/data", set()),
         # With a third field Compose reads the first two as a drive path.
-        ("v:/data:ro", {"docker-socket", "host-binds"}),
+        ("v:/data:ro", {"host-binds"} if ON_WINDOWS else NOT_FOLLOWED),
         ("harbor-agent-logs:/logs/agent", set()),
         ("{type: bind, source: harbor-agent-logs/sub, target: /logs/sub}", set()),
         ("/scratch", set()),
@@ -655,7 +657,9 @@ def test_mount_is_judged_where_it_is_anchored_when_environment_is_a_link(
         # A directory of the task whose name only looks like a host.
         ("build: ./example.com/repo", set()),
         ("build: ..", {"host-binds"}),
-        ("build: /srv/app", {"host-binds"}),
+        # Not an absolute path on a Windows host: Compose reads it there
+        # under its project directory.
+        ("build: /srv/app", set() if ON_WINDOWS else {"host-binds"}),
         ("build: ./way-out", {"host-binds"}),
         ("build: {context: '${APP_DIR}'}", {"host-binds"}),
         ("build: {context: ., dockerfile: ../Dockerfile}", {"host-binds"}),
@@ -1413,6 +1417,94 @@ def test_drive_path_is_one_the_check_can_follow_on_a_windows_host_only(
 ):
     """A drive letter and a path from its root, and nowhere but on Windows."""
     assert is_drive_path(source) is (on_windows and ON_WINDOWS)
+
+
+@pytest.mark.parametrize(
+    "source,expected",
+    [
+        ("/var/run/docker.sock", {"docker-socket"}),
+        ("/run/docker.sock", {"docker-socket"}),
+        ("/srv/docker.sock", {"docker-socket"}),
+        ("/var/run", NOT_FOLLOWED),
+        ("/", NOT_FOLLOWED),
+        ("//var/run", NOT_FOLLOWED),
+        ("/tmp/../var/run/", NOT_FOLLOWED),
+        ("/var/run/../run/docker.sock", {"docker-socket"}),
+        ("/var/run/other", {"host-binds"}),
+        ("/tmp/data", {"host-binds"}),
+        ("/c/Users/someone/task/environment/data", {"host-binds"}),
+        # A backslash may be a separator or part of a name.
+        (r"/var\run", NOT_FOLLOWED),
+        (r"/tmp/data\..\..\var\run", NOT_FOLLOWED),
+    ],
+)
+def test_source_handed_to_docker_as_written_is_judged_by_its_text(
+    source: str, expected: set[str]
+):
+    """The Docker socket and what holds it, or else a path outside the task."""
+    assert set(compose_policy._docker_host_path_grants(source)) == expected
+
+
+@pytest.mark.parametrize(
+    "source,on_windows",
+    [
+        ("/data", True),
+        ("//./pipe/docker_engine", True),
+        ("C:/data", False),
+        (r"\data", False),
+        ("./data", False),
+        ("data", False),
+        ("", False),
+    ],
+)
+def test_source_that_starts_with_a_slash_is_dockers_on_a_windows_host_only(
+    source: str, on_windows: bool
+):
+    """On another host a source that starts with ``/`` is a path of the host's own."""
+    assert is_docker_host_path(source) is (on_windows and ON_WINDOWS)
+
+
+@pytest.mark.parametrize(
+    "path,on_windows",
+    [
+        ("/srv/db", "srv/db"),
+        (r"\srv\db", r"srv\db"),
+        ("/", ""),
+        ("C:/srv/db", "C:/srv/db"),
+        ("//server/share/db", "//server/share/db"),
+        ("./db", "./db"),
+        ("db", "db"),
+    ],
+)
+def test_build_path_with_a_root_and_no_drive_is_relative_on_a_windows_host(
+    path: str, on_windows: str
+):
+    """Compose joins such a path to its project directory there, and only there."""
+    assert build_path_on_this_host(path) == (on_windows if ON_WINDOWS else path)
+
+
+def test_source_that_starts_with_a_slash_is_handed_on_without_a_drive(task_dir: Path):
+    """Cleaned as text and otherwise as written, on a Windows host too."""
+    task = _write_compose(
+        task_dir,
+        "services:\n"
+        "  main:\n"
+        "    volumes:\n"
+        "      - /var/run/docker.sock:/var/run/docker.sock\n"
+        "      - /tmp/../srv/data:/data:ro\n"
+        "      - {type: bind, source: /srv//cache, target: /cache}\n",
+    )
+
+    config = harbor_to_compose_config(
+        task, compose_allow=frozenset({"docker-socket", "host-binds"})
+    )
+
+    mounts = config.services["main"].volumes or []
+    assert [m if isinstance(m, str) else m.source for m in mounts][:3] == [
+        "/var/run/docker.sock:/var/run/docker.sock",
+        "/srv/data:/data:ro",
+        "/srv/cache",
+    ]
 
 
 @pytest.mark.skipif(not ON_WINDOWS, reason="a drive path is followed on Windows")

@@ -13,7 +13,7 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from inspect_harbor._harbor.models import TaskConfig, TaskOS
-from inspect_harbor._harbor.paths import TaskPaths
+from inspect_harbor._harbor.paths import TaskPaths, read_utf8
 
 # Canary lines are data-provenance markers (HTML or hash comments containing
 # "canary") that must not be shown to the agent.
@@ -36,8 +36,9 @@ class HarborTask:
         """Load and, unless ``disable_verification``, validate a task directory.
 
         Raises:
-            ValueError: When ``task.toml`` cannot be parsed (the message names
-                the file), or when ``tests/``, ``solution/`` or a step directory
+            ValueError: When ``task.toml`` cannot be parsed or ``task.toml``
+                or ``instruction.md`` is not UTF-8 (the message names the
+                file), or when ``tests/``, ``solution/`` or a step directory
                 links to something outside the task.
             FileNotFoundError: When ``instruction.md`` or the test script the
                 verifier needs is missing.
@@ -56,9 +57,7 @@ class HarborTask:
         if self.has_steps:
             self.instruction = ""
         else:
-            self.instruction = strip_canary(
-                self.paths.instruction_path.read_text(encoding="utf-8")
-            )
+            self.instruction = strip_canary(read_utf8(self.paths.instruction_path))
 
     @property
     def has_steps(self) -> bool:
@@ -105,10 +104,11 @@ def load_task_config(config_path: Path) -> TaskConfig:
 
     Raises:
         ValueError: On TOML syntax or validation errors (``ValidationError``
-            is a ``ValueError``; ``TOMLDecodeError`` is wrapped).
+            is a ``ValueError``; ``TOMLDecodeError`` is wrapped), or when the
+            file is not UTF-8.
     """
     try:
-        return TaskConfig.from_toml(config_path.read_text(encoding="utf-8"))
+        return TaskConfig.from_toml(read_utf8(config_path))
     except tomllib.TOMLDecodeError as exc:
         raise ValueError(f"Invalid TOML in {config_path}: {exc}") from exc
     except ValidationError as exc:

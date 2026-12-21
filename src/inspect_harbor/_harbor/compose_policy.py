@@ -32,6 +32,12 @@ Design notes:
   (``C:\data``, ``C:/data``) is judged like any other path. Every other such
   source, and all of them on another host, is not one the check can follow,
   so it needs ``docker-socket`` and ``host-binds`` both.
+- On a Windows host Compose hands a mount source that starts with ``/`` to
+  Docker as written, so it names no file the check can look at. It is judged
+  by its text: the Docker socket and the directories above it as on any
+  host, anything else as a path outside the task. A build context that
+  starts with ``/`` is different: Compose reads it there as a path under
+  its project directory, so it is judged under the task's ``environment/``.
 - A mount source that still holds a ``$`` may turn out to be any path, the
   Docker socket included, so it needs ``docker-socket`` and ``host-binds``
   both, and its refusal says that the source is not known. So does a
@@ -93,10 +99,11 @@ Design notes:
 import json
 import logging
 import os
+import posixpath
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from pydantic import TypeAdapter, ValidationError
@@ -524,6 +531,36 @@ def is_drive_path(source: str) -> bool:
     )
 
 
+def is_docker_host_path(source: str) -> bool:
+    """Whether a mount source is one this host hands to Docker as written.
+
+    Compose leaves a source that starts with ``/`` as it is on every host. On
+    a Windows host that is no path of the host's own: Docker reads it where
+    its containers run.
+    """
+    return os.name == "nt" and source.startswith("/")
+
+
+def clean_docker_host_path(source: str) -> str:
+    """A source that starts with ``/``, cleaned of ``..`` and doubled slashes as text."""
+    return posixpath.normpath("/" + source.lstrip("/"))
+
+
+def build_path_on_this_host(path: str) -> str:
+    r"""A build context as Compose reads it on this host.
+
+    On a Windows host a path with a root and no drive (``/srv/db``,
+    ``\srv\db``) is not absolute to Compose, which joins it to its project
+    directory. The root is dropped here so that joining it to the task's
+    environment directory gives the same place.
+    """
+    if os.name == "nt":
+        drive, rest = os.path.splitdrive(path)
+        if not drive and rest[:1] in ("/", "\\"):
+            return rest.lstrip("/\\")
+    return path
+
+
 def _unreadable_refusals(compose: Any) -> list[Refusal]:
     """Refusals for each key or value that is not plain YAML.
 
@@ -694,7 +731,10 @@ def _build_reads_outside_task(build: Any, paths: _TaskPaths) -> bool:
     else:
         context, dockerfile = build, None
     context_text = _text(context) if context else "."
-    if _is_url_context(context_text) or not paths.inside(context_text):
+    if _is_url_context(context_text):
+        return True
+    context_text = build_path_on_this_host(context_text)
+    if not paths.inside(context_text):
         return True
     context_dir = paths.clean(context_text)
     return bool(dockerfile) and not paths.inside(_text(dockerfile), context_dir)
@@ -756,6 +796,8 @@ def _mount_grants(
         return [], ""
     if "$" in source:
         return unknown, _NOT_KNOWN
+    if is_docker_host_path(source):
+        return _docker_host_path_grants(source), ""
     judged = _home_path(source) if source.startswith("~") else source
     if judged is None:
         return unknown, ""  # see ``_home_path``
@@ -827,6 +869,22 @@ def _external_network_key(network: Any) -> str | None:
     if network.get("ipam"):
         return "ipam"
     return None
+
+
+def _docker_host_path_grants(source: str) -> list[str]:
+    """The grants for a source that is handed to Docker as written.
+
+    Judged by its text alone. A backslash in it may be read as a separator or
+    as part of a name, so such a source is not known.
+    """
+    if "\\" in source:
+        return ["docker-socket", "host-binds"]
+    cleaned = PurePosixPath(clean_docker_host_path(source))
+    if cleaned.name == "docker.sock":
+        return ["docker-socket"]
+    if any(PurePosixPath(socket).is_relative_to(cleaned) for socket in _DOCKER_SOCKETS):
+        return ["docker-socket", "host-binds"]
+    return ["host-binds"]
 
 
 def _is_short_form_path(source: str) -> bool:
