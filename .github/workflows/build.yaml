@@ -172,6 +172,29 @@ jobs:
           path: ${{ runner.temp }}/coverage-data
           if-no-files-found: error
 
+  # The same tests on a Windows host. One interpreter, and no coverage: the
+  # coverage data comes from `py-test`.
+  py-test-windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    # Pins uv to this interpreter rather than whichever one it finds first.
+    env:
+      UV_PYTHON: "3.12"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: meridianlabs-ai/actions/install-python-dependencies@6fe6acfaeb946d22dd4fb673c744a3591eab0d91 # main
+        with:
+          versions: locked
+          python-version: "3.12"
+          extras: dev
+      - name: Run tests
+        run: uv run --no-sync pytest
+      - name: Minimize uv cache
+        if: ${{ !cancelled() }}
+        run: uv cache prune --ci
+
   # Pushes the coverage data commit py-test made to the action's data branch.
   # Nothing from the branch is checked out or run: git only reads the bundle
   # into a bare repository and pushes it, fast-forward only.

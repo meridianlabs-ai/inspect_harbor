@@ -1165,11 +1165,15 @@ def _fail_hashing(
     """
     if failure == "bad-name":
         try:
-            (task.task_dir / directory / os.fsdecode(b"bad\xff.bin")).write_bytes(b"x")
+            # The name of the byte ``\xff`` on a POSIX host; a lone surrogate
+            # on a Windows host, where names are UTF-16.
+            (task.task_dir / directory / "bad\udcff.bin").write_bytes(b"x")
         except OSError:
             pytest.skip("the filesystem refuses a file name that is not UTF-8")
         return
     if failure == "unreadable":
+        if not hasattr(os, "geteuid"):
+            pytest.skip("a file's mode does not stop its owner reading it on Windows")
         if os.geteuid() == 0:
             pytest.skip("root reads files whatever their mode")
         blocked = task.task_dir / directory / "blocked.bin"

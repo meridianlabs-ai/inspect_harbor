@@ -162,7 +162,7 @@ async def test_registry_file_that_is_not_utf8_is_reported_with_its_path(
 
 @pytest.mark.parametrize(
     "name_version,expected",
-    [("aime@1.0", AIME_1_0), ("aime", [Path("/abs/local/only")])],
+    [("aime@1.0", AIME_1_0), ("aime", [Path("/abs/local/only").resolve()])],
 )
 async def test_resolve_registry_dataset(
     registry_file: Path, name_version: str, expected: list[GitTaskSpec | Path]
