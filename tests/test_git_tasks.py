@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import shutil
 import subprocess
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -565,11 +566,22 @@ class _FakeGitProcess:
         (True, "", ""),
     ],
 )
+@pytest.mark.parametrize(
+    "commit,commands",
+    [
+        ("a" * 40, ("clone", "sparse-checkout", "fetch", "rev-parse", "checkout")),
+        ("main", ("clone", "sparse-checkout", "fetch", "show-ref", "checkout")),
+        (None, ("clone", "sparse-checkout", "checkout")),
+    ],
+    ids=["sha", "branch", "no-commit"],
+)
 async def test_every_git_call_for_a_remote_only_spec_is_confined(
     monkeypatch: pytest.MonkeyPatch,
     remote_only: bool,
     inherited: str | None,
     allow_protocol: str | None,
+    commit: str | None,
+    commands: tuple[str, ...],
 ) -> None:
     """Each git call, not only the clone, carries the transport limits."""
     if inherited is None:
@@ -579,23 +591,31 @@ async def test_every_git_call_for_a_remote_only_spec_is_confined(
     spec = GitTaskSpec(
         git_url="https://example.invalid/org/repo",
         path=PurePosixPath("tasks/t1"),
-        git_commit_id="a" * 40,
+        git_commit_id=commit,
         remote_only=remote_only,
     )
     seen: list[tuple[tuple[str, ...], dict[str, str] | None]] = []
 
     async def fake_exec(*args: str, **kwargs: Any) -> _FakeGitProcess:
         seen.append((args, kwargs["env"]))
+        if "clone" in args:
+            # The cloned repository tracks files with LFS, so each sequence
+            # ends with ``git lfs pull``.
+            repo_dir = Path(args[-1])
+            repo_dir.mkdir()
+            (repo_dir / ".gitattributes").write_text(
+                "*.bin filter=lfs\n", encoding="utf-8"
+            )
         return _FakeGitProcess()
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+    monkeypatch.setattr(shutil, "which", lambda _: "git-lfs")
     with pytest.raises(FileNotFoundError, match="Task directory not found"):
         await download_git_tasks([spec])
     limits = ("-c", "protocol.file.allow=never", "-c", "protocol.ext.allow=never")
     prefix = ("git", *limits) if remote_only else ("git",)
-    commands = ("clone", "sparse-checkout", "fetch", "rev-parse", "checkout")
     assert [args[: len(prefix) + 1] for args, _ in seen] == [
-        (*prefix, command) for command in commands
+        (*prefix, command) for command in (*commands, "lfs")
     ]
     for _, env in seen:
         if remote_only:
