@@ -109,7 +109,7 @@ async def load_registry(
     if url is not None and path is not None:
         raise ValueError("Only one of registry url or path can be provided")
     if path is not None:
-        return parse_registry(path.read_text(), str(path))
+        return parse_registry(path.read_text(encoding="utf-8"), str(path))
     url = url or DEFAULT_REGISTRY_URL
     return parse_registry(await _fetch_text(url, client), url)
 

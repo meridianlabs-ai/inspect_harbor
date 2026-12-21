@@ -201,7 +201,7 @@ def _run(
     """Run one task on the recording sandbox, unscored, and return its sample."""
     task_dir = make_task(tmp_path, toml=toml)
     (task_dir / "solution").mkdir()
-    (task_dir / "solution" / "solve.sh").write_text("#!/bin/bash\n")
+    (task_dir / "solution" / "solve.sh").write_text("#!/bin/bash\n", encoding="utf-8")
     outputs = []
     if tool is not None:
         outputs.append(ModelOutput.for_tool_call(MODEL, tool, arguments or {}))

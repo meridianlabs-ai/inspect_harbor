@@ -986,7 +986,8 @@ services:
   default:
     image: "test:latest
     cpus: 1
-    """
+    """,
+        encoding="utf-8",
     )
 
     mock_task = Mock()
@@ -1734,17 +1735,20 @@ def test_expand_compose_vars_in_harbor_to_compose_config(tmp_path: Path):
     env_dir.mkdir()
 
     compose_yaml = env_dir / "docker-compose.yaml"
-    compose_yaml.write_text("""\
+    compose_yaml.write_text(
+        """\
 services:
   default:
     build:
       context: ${CONTEXT_DIR}
       dockerfile: Dockerfile
     image: ${MAIN_IMAGE_NAME}
-""")
+""",
+        encoding="utf-8",
+    )
 
     # Create a Dockerfile so the build context is valid
-    (env_dir / "Dockerfile").write_text("FROM python:3.12\n")
+    (env_dir / "Dockerfile").write_text("FROM python:3.12\n", encoding="utf-8")
 
     mock_task = Mock()
     mock_task.name = "test-task"
@@ -2082,7 +2086,8 @@ def test_harbor_to_compose_config_compose_yaml_build_without_image_gets_stable_t
     # Two services that both build, neither sets image: — the case that
     # vanilla docker-compose tutorials produce.
     compose_yaml = env_dir / "docker-compose.yaml"
-    compose_yaml.write_text("""\
+    compose_yaml.write_text(
+        """\
 services:
   default:
     build:
@@ -2091,8 +2096,10 @@ services:
   worker:
     build:
       context: ${CONTEXT_DIR}
-""")
-    (env_dir / "Dockerfile").write_text("FROM python:3.12\n")
+""",
+        encoding="utf-8",
+    )
+    (env_dir / "Dockerfile").write_text("FROM python:3.12\n", encoding="utf-8")
 
     mock_task = Mock()
     mock_task.name = "Compose/Multi-Service"  # exercise sanitization too
@@ -2133,7 +2140,8 @@ def test_harbor_to_compose_config_compose_yaml_preserves_explicit_image(
     env_dir.mkdir()
 
     compose_yaml = env_dir / "docker-compose.yaml"
-    compose_yaml.write_text("""\
+    compose_yaml.write_text(
+        """\
 services:
   default:
     build:
@@ -2141,8 +2149,10 @@ services:
     image: my-registry/my-image:v1.2.3
   helper:
     image: redis:7
-""")
-    (env_dir / "Dockerfile").write_text("FROM python:3.12\n")
+""",
+        encoding="utf-8",
+    )
+    (env_dir / "Dockerfile").write_text("FROM python:3.12\n", encoding="utf-8")
 
     mock_task = Mock()
     mock_task.name = "explicit-image-task"
@@ -2377,8 +2387,8 @@ def _write_compose_task(
     """A task whose environment dir holds ``compose_yaml`` and a Dockerfile."""
     env_dir = tmp_path / "environment"
     env_dir.mkdir()
-    (env_dir / "docker-compose.yaml").write_text(compose_yaml)
-    (env_dir / "Dockerfile").write_text("FROM python:3.12\n")
+    (env_dir / "docker-compose.yaml").write_text(compose_yaml, encoding="utf-8")
+    (env_dir / "Dockerfile").write_text("FROM python:3.12\n", encoding="utf-8")
     mock_task = Mock()
     mock_task.name = "compose-task"
     mock_task.paths = Mock()

@@ -209,7 +209,7 @@ def test_build_harbor_tasks_blocks_task_shipping_trajectory(tmp_path: Path) -> N
     the react agent, and running without the context the instruction assumes
     would produce misleading scores.
     """
-    (tmp_path / "trajectory.json").write_text("{}")
+    (tmp_path / "trajectory.json").write_text("{}", encoding="utf-8")
     with (
         patch("inspect_harbor._harbor.task._load_local_path") as mock_load_local,
         patch("inspect_harbor._harbor.task.HarborTask") as mock_harbor_task,
@@ -291,7 +291,9 @@ def test_multi_service_environment_is_refused_on_modal(
     """
     refused = services is None
     task_dir = make_task(tmp_path, dirname="compose-task")
-    (task_dir / "environment" / "docker-compose.yaml").write_text(compose)
+    (task_dir / "environment" / "docker-compose.yaml").write_text(
+        compose, encoding="utf-8"
+    )
 
     if refused:
         with pytest.raises(
@@ -335,12 +337,12 @@ def test_modal_refusal_keeps_the_unsupported_feature_error_first(
         dirname="compose-task",
         toml='[environment.env]\nAPP_KEY = "${REVIEW_MISSING_KEY}"\n',
     )
-    (task_dir / "trajectory.json").write_text("{}")
+    (task_dir / "trajectory.json").write_text("{}", encoding="utf-8")
     compose_path = task_dir / "environment" / "docker-compose.yaml"
     if compose is None:
         compose_path.mkdir()
     else:
-        compose_path.write_text(compose)
+        compose_path.write_text(compose, encoding="utf-8")
 
     with pytest.raises(NotImplementedError, match=r"trajectory\.json"):
         harbor(path=task_dir, sandbox_env_name="modal")
@@ -364,7 +366,9 @@ def test_modal_refusal_does_not_replace_a_compose_error(
 ) -> None:
     """A compose file the conversion rejects fails with that error on Modal too."""
     task_dir = make_task(tmp_path, dirname="compose-task")
-    (task_dir / "environment" / "docker-compose.yaml").write_text(compose)
+    (task_dir / "environment" / "docker-compose.yaml").write_text(
+        compose, encoding="utf-8"
+    )
     if not dockerfile:
         (task_dir / "environment" / "Dockerfile").unlink()
 
@@ -397,7 +401,9 @@ def test_modal_service_count_does_not_need_resource_overrides(
     """
     monkeypatch.delenv("CPUS", raising=False)
     task_dir = make_task(tmp_path, dirname="compose-task")
-    (task_dir / "environment" / "docker-compose.yaml").write_text(compose)
+    (task_dir / "environment" / "docker-compose.yaml").write_text(
+        compose, encoding="utf-8"
+    )
 
     def load() -> Any:
         return harbor(path=task_dir, sandbox_env_name="modal", override_cpus=2)
@@ -915,7 +921,7 @@ def test_broken_single_task_dir_raises_instead_of_empty_dataset(
     """A directory with a bad task.toml is a broken task, not an empty dataset."""
     task_dir = tmp_path / "task"
     (task_dir / "environment").mkdir(parents=True)
-    (task_dir / "task.toml").write_text("[environment\n")
+    (task_dir / "task.toml").write_text("[environment\n", encoding="utf-8")
     with pytest.raises(ValueError, match="Invalid TOML"):
         load_harbor_tasks(path=task_dir)
 
