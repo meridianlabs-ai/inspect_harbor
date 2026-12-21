@@ -33,7 +33,7 @@ def repo(tmp_path: Path) -> tuple[str, str]:
     _git("config", "uploadpack.allowAnySHA1InWant", "true", cwd=repo_dir)
     make_task(repo_dir / "tasks", dirname="t1", instruction="first")
     make_task(repo_dir / "tasks", dirname="t2", instruction="second")
-    (repo_dir / "README.md").write_text("not a task\n")
+    (repo_dir / "README.md").write_text("not a task\n", encoding="utf-8")
     _git("add", ".", cwd=repo_dir)
     _git("commit", "-q", "-m", "init", cwd=repo_dir)
     return f"file://{repo_dir}", _git("rev-parse", "HEAD", cwd=repo_dir)
@@ -54,7 +54,7 @@ async def test_download_head(repo: tuple[str, str], isolated_cache: Path) -> Non
     [path] = await download_git_tasks([spec])
     assert path.is_relative_to(isolated_cache / "git")
     assert spec.name == path.name == "t1"
-    assert (path / "instruction.md").read_text() == "first"
+    assert (path / "instruction.md").read_text(encoding="utf-8") == "first"
     assert (path / "tests" / "test.sh").exists()
     assert not (path.parent / "README.md").exists()
 
@@ -74,10 +74,10 @@ async def test_refetch_policy(
         git_commit_id=sha if pinned else None,
     )
     [path] = await download_git_tasks([spec])
-    (path / "instruction.md").write_text("tampered")
+    (path / "instruction.md").write_text("tampered", encoding="utf-8")
     [again] = await download_git_tasks([spec], overwrite=overwrite)
     assert again == path
-    assert (path / "instruction.md").read_text() == (
+    assert (path / "instruction.md").read_text(encoding="utf-8") == (
         "first" if refetched else "tampered"
     )
 
@@ -121,12 +121,14 @@ async def test_unpinned_spec_after_pinned_gets_head_content(
     """A HEAD spec is not handed the files of a pinned sha from the same repo."""
     url, sha = repo
     repo_dir = Path(url.removeprefix("file://"))
-    (repo_dir / "tasks" / "t2" / "instruction.md").write_text("second v2")
+    (repo_dir / "tasks" / "t2" / "instruction.md").write_text(
+        "second v2", encoding="utf-8"
+    )
     _git("commit", "-q", "-am", "v2", cwd=repo_dir)
     pinned = GitTaskSpec(git_url=url, path=PurePosixPath("tasks/t1"), git_commit_id=sha)
     head = GitTaskSpec(git_url=url, path=PurePosixPath("tasks/t2"))
     _, t2 = await download_git_tasks([pinned, head])
-    assert (t2 / "instruction.md").read_text() == "second v2"
+    assert (t2 / "instruction.md").read_text(encoding="utf-8") == "second v2"
 
 
 @pytest.mark.parametrize(
@@ -156,7 +158,7 @@ def test_symlinks_are_contained(
     else:
         [path] = asyncio.run(download_git_tasks([spec]))
         assert not (path / "link").is_symlink()
-        assert (path / "link").read_text() == "first"
+        assert (path / "link").read_text(encoding="utf-8") == "first"
 
 
 @pytest.mark.parametrize("path", ["../escape", "/abs/path", ""])
@@ -201,3 +203,19 @@ def test_clone_args_skip_blob_filter_for_hugging_face(tmp_path: Path) -> None:
 def test_is_resolved_commit(commit: str | None, expected: bool) -> None:
     """Only full 40 or 64 hex-digit shas count as pinned."""
     assert is_resolved_commit(commit) is expected
+
+
+@pytest.mark.parametrize(
+    "content,expected",
+    [
+        (b"*.bin filter=lfs diff=lfs merge=lfs -text\n", True),
+        (b"# donn\xe9es\n*.bin filter=lfs\n", True),
+        (b"# donn\xe9es\n*.bin binary\n", False),
+    ],
+)
+def test_lfs_is_found_in_gitattributes_of_any_encoding(
+    tmp_path: Path, content: bytes, expected: bool
+) -> None:
+    """The LFS filter is looked for in the file's bytes, so no encoding can fail it."""
+    (tmp_path / ".gitattributes").write_bytes(content)
+    assert git_tasks._repo_uses_lfs(tmp_path) is expected

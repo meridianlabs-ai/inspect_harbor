@@ -122,11 +122,13 @@ def _written(compose: str | None, toml: str = "") -> Callable[[Path], Path]:
     def write(root: Path) -> Path:
         environment_dir = root / "environment"
         environment_dir.mkdir(parents=True)
-        (environment_dir / "Dockerfile").write_text("FROM scratch\n")
-        (root / "task.toml").write_text(toml)
-        (root / "instruction.md").write_text("Do the thing.")
+        (environment_dir / "Dockerfile").write_text("FROM scratch\n", encoding="utf-8")
+        (root / "task.toml").write_text(toml, encoding="utf-8")
+        (root / "instruction.md").write_text("Do the thing.", encoding="utf-8")
         if compose is not None:
-            (environment_dir / "docker-compose.yaml").write_text(compose)
+            (environment_dir / "docker-compose.yaml").write_text(
+                compose, encoding="utf-8"
+            )
         return root
 
     return write
@@ -251,7 +253,8 @@ def _converted_project(task_dir: Path, work: Path) -> dict[str, Any]:
         yaml.safe_dump(
             config.model_dump(mode="json", by_alias=True, exclude_none=True),
             sort_keys=False,
-        )
+        ),
+        encoding="utf-8",
     )
     return _render([path], dict(os.environ), project_directory=work)
 

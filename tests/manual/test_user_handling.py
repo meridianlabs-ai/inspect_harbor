@@ -145,11 +145,11 @@ def _write_task(
     task_dir = root / "user-task"
     for sub in ("environment", "solution", "tests"):
         (task_dir / sub).mkdir(parents=True)
-    (task_dir / "environment" / "Dockerfile").write_text(dockerfile)
-    (task_dir / "task.toml").write_text(textwrap.dedent(toml))
-    (task_dir / "instruction.md").write_text("Do the thing.\n")
-    (task_dir / "solution" / "solve.sh").write_text(solve)
-    (task_dir / "tests" / "test.sh").write_text(test)
+    (task_dir / "environment" / "Dockerfile").write_text(dockerfile, encoding="utf-8")
+    (task_dir / "task.toml").write_text(textwrap.dedent(toml), encoding="utf-8")
+    (task_dir / "instruction.md").write_text("Do the thing.\n", encoding="utf-8")
+    (task_dir / "solution" / "solve.sh").write_text(solve, encoding="utf-8")
+    (task_dir / "tests" / "test.sh").write_text(test, encoding="utf-8")
     return task_dir
 
 

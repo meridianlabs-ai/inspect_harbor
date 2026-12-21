@@ -245,9 +245,9 @@ async def test_copy_directory_to_sandbox():
     with tempfile.TemporaryDirectory() as tmpdir:
         tmp_path = Path(tmpdir)
 
-        (tmp_path / "file1.txt").write_text("content1")
+        (tmp_path / "file1.txt").write_text("content1", encoding="utf-8")
         (tmp_path / "subdir").mkdir()
-        (tmp_path / "subdir" / "file2.txt").write_text("content2")
+        (tmp_path / "subdir" / "file2.txt").write_text("content2", encoding="utf-8")
 
         mock_sandbox = Mock()
         mock_sandbox.write_file = AsyncMock()

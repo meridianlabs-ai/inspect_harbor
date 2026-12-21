@@ -60,7 +60,7 @@ AIME_1_0 = [
 def registry_file(tmp_path: Path) -> Path:
     """The sample registry written to disk."""
     p = tmp_path / "registry.json"
-    p.write_text(json.dumps(REGISTRY))
+    p.write_text(json.dumps(REGISTRY), encoding="utf-8")
     return p
 
 
@@ -141,6 +141,19 @@ async def test_load_registry_errors() -> None:
         await load_registry(url="https://example.test/missing.json", client=client)
     with pytest.raises(ValueError, match="Only one"):
         await load_registry(url="https://x", path=Path("y"))
+
+
+async def test_registry_file_that_is_not_utf8_is_reported_with_its_path(
+    tmp_path: Path,
+) -> None:
+    """A local registry saved in another encoding fails with an error that names it."""
+    registry = tmp_path / "registry.json"
+    registry.write_bytes(json.dumps(REGISTRY, ensure_ascii=False).encode("utf-8"))
+    assert await load_registry(path=registry)
+    registry.write_bytes('[{"description": "café"}]'.encode("cp1252"))
+    with pytest.raises(ValueError, match="is not valid UTF-8") as info:
+        await load_registry(path=registry)
+    assert str(registry) in str(info.value)
 
 
 @pytest.mark.parametrize(

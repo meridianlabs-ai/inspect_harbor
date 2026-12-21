@@ -146,7 +146,8 @@ def _repo_uses_lfs(repo_dir: Path) -> bool:
     if gitattributes.is_symlink() or not gitattributes.is_file():
         return False
     try:
-        return "filter=lfs" in gitattributes.read_text()
+        # The bytes, since the name is ASCII and the file may be in any encoding.
+        return b"filter=lfs" in gitattributes.read_bytes()
     except OSError as exc:
         logger.warning("Could not read %s (%s); skipping LFS pull", gitattributes, exc)
         return False

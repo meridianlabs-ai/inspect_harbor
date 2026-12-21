@@ -712,5 +712,5 @@ async def _download_one(
             "revision": resolved.revision,
             "downloaded_at": datetime.now(UTC).isoformat(),
         }
-        _sidecar_path(target).write_text(json.dumps(sidecar))
+        _sidecar_path(target).write_text(json.dumps(sidecar), encoding="utf-8")
         await client.record_task_download(resolved.id)

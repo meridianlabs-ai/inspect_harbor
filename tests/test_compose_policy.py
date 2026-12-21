@@ -30,7 +30,7 @@ def task_dir(tmp_path: Path) -> Path:
     shutil.copytree(OVERLAY_TASK, task)
     environment = task / "environment"
     (environment / "data").mkdir()
-    (environment / "setup.json").write_text("{}")
+    (environment / "setup.json").write_text("{}", encoding="utf-8")
     (tmp_path / "outside").mkdir()
     (environment / "way-out").symlink_to(tmp_path / "outside")
     (environment / "socket-dir").symlink_to("/var/run")
@@ -40,7 +40,9 @@ def task_dir(tmp_path: Path) -> Path:
 
 
 def _write_compose(task_dir: Path, compose_yaml: str) -> HarborTask:
-    (task_dir / "environment" / "docker-compose.yaml").write_text(compose_yaml)
+    (task_dir / "environment" / "docker-compose.yaml").write_text(
+        compose_yaml, encoding="utf-8"
+    )
     return HarborTask(task_dir)
 
 
@@ -594,9 +596,9 @@ def test_mount_is_judged_where_it_is_anchored_when_environment_is_a_link(
     task directory when the path is cleaned as text and to the parent of the
     real directory when the link is followed first. Docker does the former.
     """
-    (tmp_path / "outside-note").write_text("not the task's")
+    (tmp_path / "outside-note").write_text("not the task's", encoding="utf-8")
     shutil.copytree(OVERLAY_TASK / "environment", tmp_path / "shared")
-    (tmp_path / "shared" / "note").write_text("the task's")
+    (tmp_path / "shared" / "note").write_text("the task's", encoding="utf-8")
     task_dir = tmp_path / "task"
     shutil.copytree(
         OVERLAY_TASK, task_dir, ignore=shutil.ignore_patterns("environment")
@@ -1079,7 +1081,7 @@ def test_unreadable_environment_file_does_not_hide_a_refusal(
 ):
     """Neither file uses ``${MAIN_IMAGE_NAME}``, so the check needs no hash to finish."""
     unreadable = task_dir / "environment" / "unreadable"
-    unreadable.write_text("x")
+    unreadable.write_text("x", encoding="utf-8")
     unreadable.chmod(0)
     task = _write_compose(task_dir, f"services:\n  main:\n    {service_yaml}\n")
 
@@ -1101,7 +1103,7 @@ def test_build_with_a_name_of_its_own_loads_when_the_environment_cannot_be_hashe
 
     monkeypatch.setattr(converters, "environment_content_hash", hashed)
     unreadable = task_dir / "environment" / "unreadable"
-    unreadable.write_text("x")
+    unreadable.write_text("x", encoding="utf-8")
     unreadable.chmod(0)
     task = _write_compose(
         task_dir, "services:\n  main:\n    build: .\n    image: example:1\n"
@@ -1213,9 +1215,10 @@ def test_unresolved_network_mode_is_judged_as_the_converter_hands_it_on(
     monkeypatch.delenv("UNSET_NETWORK_MODE", raising=False)
     task_toml = task_dir / "task.toml"
     task_toml.write_text(
-        task_toml.read_text().replace(
+        task_toml.read_text(encoding="utf-8").replace(
             "[environment]", f'[environment]\nnetwork_mode = "{task_network_mode}"'
-        )
+        ),
+        encoding="utf-8",
     )
     task = _write_compose(task_dir, f"services:\n  main:\n{service_yaml}")
 
