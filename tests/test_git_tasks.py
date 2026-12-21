@@ -2,6 +2,7 @@
 
 import asyncio
 import subprocess
+import sys
 from pathlib import Path, PurePosixPath
 
 import pytest
@@ -134,7 +135,12 @@ async def test_unpinned_spec_after_pinned_gets_head_content(
 @pytest.mark.parametrize(
     "link_target,expected",
     [
-        ("/etc/hostname", "relative"),
+        # On Windows a path with no drive letter is not absolute, and the link
+        # is refused as one that does not resolve.
+        (
+            "/etc/hostname",
+            "Invalid git task link" if sys.platform == "win32" else "relative",
+        ),
         ("..", "within the task"),
         ("missing-file", "Invalid git task link"),
         ("instruction.md", None),
