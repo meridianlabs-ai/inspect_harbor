@@ -3081,14 +3081,11 @@ services:
             "{env}/sub",
         ),
         ("    build:\n      dockerfile: Dockerfile.db\n", "{env}"),
-        pytest.param(
+        # With no drive letter this is not an absolute path on a Windows
+        # host, and Compose reads it there under its project directory.
+        (
             "    build:\n      context: /srv/db\n",
-            "/srv/db",
-            marks=pytest.mark.xfail(
-                sys.platform == "win32",
-                reason="a path with no drive letter gains one on a Windows host",
-                strict=True,
-            ),
+            "{env}/srv/db" if sys.platform == "win32" else "/srv/db",
         ),
         ("    build:\n      context: ${DB_CONTEXT_UNSET}\n", "${DB_CONTEXT_UNSET}"),
         ("    build: https://example.com/db.git\n", "https://example.com/db.git"),
