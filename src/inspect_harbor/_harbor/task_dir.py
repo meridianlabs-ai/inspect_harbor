@@ -13,7 +13,7 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from inspect_harbor._harbor.models import TaskConfig, TaskOS
-from inspect_harbor._harbor.paths import TaskPaths
+from inspect_harbor._harbor.paths import TaskPaths, read_utf8
 
 # Canary lines are data-provenance markers (HTML or hash comments containing
 # "canary") that must not be shown to the agent.
@@ -57,7 +57,7 @@ class HarborTask:
         if self.has_steps:
             self.instruction = ""
         else:
-            self.instruction = strip_canary(_read_utf8(self.paths.instruction_path))
+            self.instruction = strip_canary(read_utf8(self.paths.instruction_path))
 
     @property
     def has_steps(self) -> bool:
@@ -108,7 +108,7 @@ def load_task_config(config_path: Path) -> TaskConfig:
             file is not UTF-8.
     """
     try:
-        return TaskConfig.from_toml(_read_utf8(config_path))
+        return TaskConfig.from_toml(read_utf8(config_path))
     except tomllib.TOMLDecodeError as exc:
         raise ValueError(f"Invalid TOML in {config_path}: {exc}") from exc
     except ValidationError as exc:
@@ -155,14 +155,6 @@ def validate_input_tree(path: Path, root: Path) -> None:
         checked.add(resolved)
 
     visit(path, frozenset())
-
-
-def _read_utf8(path: Path) -> str:
-    """Read a task's text file, naming it when its bytes are not UTF-8."""
-    try:
-        return path.read_text(encoding="utf-8")
-    except UnicodeDecodeError as exc:
-        raise ValueError(f"{path} is not valid UTF-8: {exc}") from exc
 
 
 def _validate_input_paths(config: TaskConfig, paths: TaskPaths) -> None:
