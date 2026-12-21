@@ -34,6 +34,7 @@ from _templates import PACKAGE_TASK_TEMPLATE  # noqa: E402
 WORKFLOWS = REPO_ROOT / ".github" / "workflows"
 BUILD = WORKFLOWS / "build.yaml"
 REGISTRY = WORKFLOWS / "update-registry.yml"
+RUNS_A_LINUX_STEP = "runs a step of a Linux job with bash, git and cp"
 
 # The `main` ruleset's required status checks.
 REQUIRED_CHECKS = {
@@ -239,6 +240,7 @@ def _act_like_the_coverage_action(workspace: Path, change: str) -> None:
     _git(workspace, "switch", "-q", "main")
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason=RUNS_A_LINUX_STEP)
 @pytest.mark.parametrize("change", ["changed", "unchanged", "new branch"])
 def test_coverage_data_handoff_pushes_only_py_tests_commit(
     tmp_path: Path, change: str
@@ -295,6 +297,7 @@ def test_coverage_data_handoff_pushes_only_py_tests_commit(
     assert not list(tmp_path.rglob("PLUGIN-RAN"))
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason=RUNS_A_LINUX_STEP)
 def test_coverage_data_push_is_fast_forward_only(tmp_path: Path) -> None:
     """A bundle that does not build on the data branch's tip is refused."""
     origin = _origin(tmp_path, with_data_branch=True)
@@ -487,6 +490,7 @@ def _step_outputs(path: Path) -> dict[str, str]:
     return outputs
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason=RUNS_A_LINUX_STEP)
 @pytest.mark.parametrize("artifact", ["changed", "unchanged", "extra file", "symlink"])
 def test_registry_handoff_uses_only_checked_files(
     tmp_path: Path, artifact: str
