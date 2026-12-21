@@ -5,6 +5,7 @@ artifact from the `generate` job before it uses any file in it. The files
 here stand in for what a `generate` job that ran unexpected code could upload.
 """
 
+import os
 import shutil
 import subprocess
 import sys
@@ -28,6 +29,13 @@ from generate_tasks import (  # noqa: E402
 
 REPO_ROOT = Path(__file__).parent.parent
 SCRIPT = REPO_ROOT / "scripts" / "check_registry_update.py"
+
+# The script runs in the nightly workflow, on Linux. It opens each file of the
+# artifact with ``os.O_NOFOLLOW``, which a Windows host does not have.
+READS_AN_ARTIFACT = pytest.mark.skipif(
+    not hasattr(os, "O_NOFOLLOW"),
+    reason="the script opens files with os.O_NOFOLLOW, which this host lacks",
+)
 REAL_FILES = {
     "_tasks.py": REPO_ROOT / "src" / "inspect_harbor" / "_tasks.py",
     "registry-listing.yml": REPO_ROOT / "docs" / "registry-listing.yml",
@@ -72,6 +80,7 @@ def _run(artifact: Path, output: Path) -> subprocess.CompletedProcess[str]:
     )
 
 
+@READS_AN_ARTIFACT
 def test_real_generated_files_pass(artifact: Path, tmp_path: Path) -> None:
     """The repository's files pass, and the outputs get random delimiters."""
     real_tasks = REAL_FILES["_tasks.py"].read_bytes()
@@ -218,6 +227,7 @@ def _symlink_outside(directory: Path) -> None:
     (directory / "overrides.yml").symlink_to(REAL_FILES["overrides.yml"])
 
 
+@READS_AN_ARTIFACT
 @pytest.mark.parametrize(
     "change",
     [
@@ -251,6 +261,7 @@ def test_artifact_of_another_layout_is_rejected(
         check.read_artifact(artifact)
 
 
+@READS_AN_ARTIFACT
 @pytest.mark.parametrize(
     ("name", "content"),
     [

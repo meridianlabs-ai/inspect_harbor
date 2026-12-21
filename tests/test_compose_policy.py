@@ -21,6 +21,13 @@ from inspect_harbor._harbor.task_dir import HarborTask
 
 OVERLAY_TASK = Path(__file__).parent / "fixtures" / "overlay_task"
 UNSUPPORTED = "unsupported"
+# On a Windows host a mount source written with a drive letter is not yet read
+# as a path. Strict, so the change that reads it has to take these marks out.
+DRIVE_LETTER_SOURCE = pytest.mark.xfail(
+    sys.platform == "win32",
+    reason="a mount source with a drive letter is refused on a Windows host",
+    strict=True,
+)
 
 
 @pytest.fixture
@@ -157,7 +164,7 @@ def test_service_keys_that_reach_past_the_task_need_a_grant(
         # The task's own files, read-only.
         ("./setup.json:/setup.json:ro", set()),
         ("./data:/data:ro", set()),
-        ("{environment}/data:/data:ro", set()),
+        pytest.param("{environment}/data:/data:ro", set(), marks=DRIVE_LETTER_SOURCE),
         ("{type: bind, source: ./data, target: /data, read_only: true}", set()),
         ("{type: bind, source: ./data, target: /data, read_only: 'yes'}", set()),
         (
@@ -337,7 +344,7 @@ def test_mount_source_under_the_home_directory_is_judged_as_compose_reads_it(
     """``~`` or ``~/`` is the home directory, the rest a path under it, ``..`` included."""
     environment = task_dir / "environment"
     if home is None:
-        monkeypatch.delenv("HOME")
+        monkeypatch.delenv("HOME", raising=False)
     else:
         monkeypatch.setenv("HOME", home.replace("{environment}", str(environment)))
     entry = mount if mount.startswith("{") else f"'{mount}'"
@@ -357,6 +364,9 @@ def test_mount_source_under_the_home_directory_is_judged_as_compose_reads_it(
         ("{root}/private/var/run/docker.sock:/s", {"docker-socket"}),
         ("{root}/private/var/log:/host-log:ro", {"host-binds"}),
     ],
+)
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="builds the directory layout of a POSIX host"
 )
 def test_directory_that_holds_the_docker_socket_is_found_through_links(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mount: str, expected: set[str]
@@ -624,8 +634,8 @@ def test_mount_is_judged_where_it_is_anchored_when_environment_is_a_link(
     config = harbor_to_compose_config(task, compose_allow=frozenset({"host-binds"}))
     mounts = config.services["main"].volumes or []
     assert mounts[:2] == [
-        f"{task_dir}/environment/note:/own-note:ro",
-        f"{task_dir}/shared/note:/note:ro",
+        f"{task_dir / 'environment' / 'note'}:/own-note:ro",
+        f"{task_dir / 'shared' / 'note'}:/note:ro",
     ]
 
 
@@ -1327,13 +1337,14 @@ def test_relative_mounts_of_task_files_resolve_in_environment_dir(task_dir: Path
     mounts = config.services["main"].volumes or []
     sources = [m if isinstance(m, str) else m.source for m in mounts]
     assert sources[:4] == [
-        f"{environment}/setup.json:/setup.json:ro",
-        f"{environment}/data",
+        f"{environment / 'setup.json'}:/setup.json:ro",
+        str(environment / "data"),
         "cache:/cache",
-        f"{task_dir.parent}/outside:/outside:ro",
+        f"{task_dir.parent / 'outside'}:/outside:ro",
     ]
 
 
+@DRIVE_LETTER_SOURCE
 def test_absolute_paths_are_handed_on_as_they_were_judged(task_dir: Path):
     """An absolute path is cleaned of ``..`` too, so a link before one cannot move it.
 
