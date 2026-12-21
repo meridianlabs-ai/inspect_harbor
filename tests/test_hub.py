@@ -2,9 +2,11 @@
 
 import io
 import json
+import ntpath
 import os
 import sys
 import tarfile
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -815,3 +817,48 @@ def test_env_overrides_for_url_and_key(monkeypatch: pytest.MonkeyPatch) -> None:
     assert (client.base_url, client.api_key) == ("https://example.test", "k")
     monkeypatch.delenv("HARBOR_SUPABASE_URL")
     assert HubClient().base_url == hub.DEFAULT_HUB_URL
+
+
+@pytest.mark.parametrize(
+    "path,expected",
+    [
+        (r"\\?\C:\cache\hub\acme", r"C:\cache\hub\acme"),
+        (r"\\?\UNC\server\share\cache", r"\\server\share\cache"),
+        (r"C:\cache\hub\acme", r"C:\cache\hub\acme"),
+        (r"\\server\share\cache", r"\\server\share\cache"),
+        # Neither a drive nor a network path: left as it is.
+        (r"\\?\Volume{1b3b1146}\cache", r"\\?\Volume{1b3b1146}\cache"),
+        (r"\\.\pipe\docker_engine", r"\\.\pipe\docker_engine"),
+        ("/home/user/.cache/hub", "/home/user/.cache/hub"),
+    ],
+)
+def test_resolved_path_loses_the_extended_prefix(path: str, expected: str) -> None:
+    r"""``\\?\C:\dir`` and ``C:\dir`` are one place, so the short spelling is compared."""
+    assert hub._without_extended_prefix(path) == expected
+
+
+@pytest.mark.skipif(
+    sys.platform != "win32", reason="a Windows host looks a path up twice"
+)
+def test_directory_made_during_the_check_does_not_refuse_the_task(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Another writer making the task's directory mid-check is not a refusal."""
+    target = hub_task_dir(REF_A)
+    # Looked up by name: the function is there on a Windows host only.
+    look_up: Callable[[str], str] = vars(ntpath)["_getfinalpathname"]
+    answers: list[int | None] = []
+
+    def look_up_while_another_writer_works(path: str) -> str:
+        try:
+            return look_up(path)
+        except OSError as exc:
+            if path.endswith(".json"):
+                answers.append(getattr(exc, "winerror", None))
+                target.parent.mkdir(parents=True, exist_ok=True)
+            raise
+
+    monkeypatch.setattr(ntpath, "_getfinalpathname", look_up_while_another_writer_works)
+    hub._require_in_hub_cache(target)
+    # The two lookups of the sidecar did disagree, or this test proves nothing.
+    assert len(set(answers)) > 1, answers

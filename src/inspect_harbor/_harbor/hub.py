@@ -56,6 +56,8 @@ _DATASET_VERSION_FIELDS = "id,revision,content_hash,description,yanked_at,yanked
 _PACKAGE_EMBED = "package:package_id!inner(name,type,org:org_id!inner(name))"
 _TASK_ROWS_SELECT = "task_version:task_version_id(content_hash,package:package_id(name,org:org_id(name)))"
 _DIGEST_PATTERN = re.compile(r"[0-9a-f]{64}")
+# ``\\?\C:\dir`` and ``\\?\UNC\server\share\dir``, as a Windows host can spell a path.
+_EXTENDED_PATH = re.compile(r"\\\\\?\\(?:([A-Za-z]:\\.*)|UNC\\(.*))", re.DOTALL)
 
 
 class RefType(str, Enum):
@@ -578,12 +580,28 @@ def _sidecar_path(target: Path) -> Path:
 
 def _resolve_cache_path(path: Path) -> Path:
     try:
-        return path.resolve()
+        resolved = path.resolve()
     except (OSError, RuntimeError) as exc:  # 3.12 raises on a symlink loop
         raise ValueError(
             f"Refusing to use {path} for a hub task: it cannot be resolved "
             f"({exc}). If a symbolic link on this path forms a loop, remove it."
         ) from None
+    return Path(_without_extended_prefix(str(resolved)))
+
+
+def _without_extended_prefix(path: str) -> str:
+    r"""Spell ``\\?\C:\dir`` as ``C:\dir``, and the same for a network path.
+
+    On a Windows host ``Path.resolve`` looks a path up twice and leaves the
+    prefix on when the two answers differ, which they do when another writer
+    makes or replaces a directory on the path in between. Both spellings name
+    the same place, and only the short one compares with the cache root.
+    """
+    match = _EXTENDED_PATH.fullmatch(path)
+    if match is None:
+        return path
+    drive_path, network_path = match.groups()
+    return drive_path if drive_path is not None else f"\\\\{network_path}"
 
 
 def _is_link(path: Path) -> bool:
