@@ -13,13 +13,16 @@ Design notes:
 
 - The check reads the mapping after the converter's variable substitution, so
   it judges what Docker would receive: ``network_mode: ${NETWORK_MODE:-bridge}``
-  is ``bridge`` unless the host sets the variable. A value that still holds a
-  ``$`` afterwards (a form only Compose expands) is not known here and never
-  passes as the harmless one. A variable set in the host environment is not
-  a grant. Such a value is judged as ``none`` where it is never handed on:
+  is ``bridge`` unless the variable is in ``host_env_allow`` and the host
+  sets it. A value that still holds a ``$`` afterwards (a form only Compose
+  expands) is not known here and never passes as the harmless one. A
+  variable set in the host environment is not a grant. Such a value is
+  judged as ``none`` where it is never handed on:
   in a task with ``network_mode = "no-network"`` the converter replaces a
   ``network_mode`` it could not resolve with ``none``, on a service without
-  ``networks``.
+  ``networks``. A reference that is still there is to a variable in
+  ``host_env_allow``: the converter stops a task that leaves one to any
+  other variable.
 - A mount is inside the task when its resolved source is under the task's
   ``environment/`` directory. Read-only mounts of the task's own files need
   no grant; writable ones do, and so does anything outside the task. A

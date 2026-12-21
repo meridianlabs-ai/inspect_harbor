@@ -104,7 +104,7 @@ async def test_oracle_with_environment_variables():
 
 @pytest.mark.asyncio
 async def test_oracle_resolves_env_var_templates(monkeypatch: pytest.MonkeyPatch):
-    """Test that oracle resolves environment variable templates like ${VAR}."""
+    """Test that oracle resolves an allowed environment variable template (${VAR})."""
     # Set up test environment variable
     monkeypatch.setenv("TEST_SOLVER_API_KEY", "sk-test-oracle-456")
 
@@ -122,6 +122,7 @@ async def test_oracle_resolves_env_var_templates(monkeypatch: pytest.MonkeyPatch
                 "MODEL_NAME": "gpt-4o",
                 "DEBUG": "true",
             },
+            "host_env_allow": ["TEST_SOLVER_API_KEY"],
         },
     )
 

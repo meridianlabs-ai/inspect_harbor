@@ -3,7 +3,9 @@
 import logging
 import os
 import re
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
+from typing import Any
 
 from inspect_ai.util import (
     ExecResult,
@@ -19,6 +21,16 @@ logger = logging.getLogger(__name__)
 # Mirror harbor's ``resolve_env_vars`` template syntax (harbor/utils/env.py):
 # ``${VAR}`` or ``${VAR:-default}``. The body up to ``:-`` is the var name.
 _ENV_TEMPLATE_PATTERN = re.compile(r"\$\{([^}:]+)(?::-(.*))?\}")
+
+# A name ``host_env_allow`` takes: letters, digits and underscores, not
+# starting with a digit. Only such a name is written out as a value to pass.
+# Any other is shown quoted, so a name a task made up adds nothing of its own
+# to an error or to a command.
+_VARIABLE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+# The sample metadata key that holds the ``host_env_allow`` names, for the
+# scorer and the oracle solver, which resolve their tables while a sample runs.
+HOST_ENV_ALLOW_METADATA_KEY = "host_env_allow"
 
 # What is run to try the switch: as the task's user and, when that fails, once
 # more without a user. It is Bash because the default agent's tools and the
@@ -38,6 +50,52 @@ _LET_THROUGH = (LimitExceededError, SandboxUnavailableError)
 
 class SandboxUserError(Exception):
     """Raised when the sandbox cannot run commands as the user a task names."""
+
+
+class HostEnvNotAllowedError(ValueError):
+    """Raised when a task reads host environment variables that were not allowed.
+
+    The message holds variable names and never a value.
+
+    Attributes:
+        needed: The variable names, sorted, by where the task reads them.
+        allow: The names the person running the eval allowed.
+    """
+
+    def __init__(
+        self,
+        task_name: str | None,
+        needed: Mapping[str, Iterable[str]],
+        allow: frozenset[str],
+    ) -> None:
+        self.needed = {where: sorted(set(names)) for where, names in needed.items()}
+        self.allow = allow
+        lines = [
+            (f"{task_name!r}: reads" if task_name else "The task reads")
+            + " host environment variables that host_env_allow does not name:"
+        ]
+        lines += [
+            f"  - {where}: {host_env_names(names)}"
+            for where, names in self.needed.items()
+        ]
+        names = {name for found in self.needed.values() for name in found}
+        takes = {name for name in names if _VARIABLE_NAME.fullmatch(name)}
+        if takes:
+            value = ",".join(
+                sorted(name for name in allow | takes if _VARIABLE_NAME.fullmatch(name))
+            )
+            lines.append(
+                f"Read the task first. To let it read "
+                f"{'them' if takes == names else 'the others'}, pass "
+                f"host_env_allow={value} (-T host_env_allow={value})."
+            )
+        if takes != names:
+            lines.append(
+                "A name in quotes cannot be allowed: host_env_allow takes "
+                "names made of letters, digits and underscores that do not "
+                "start with a digit."
+            )
+        super().__init__("\n".join(lines))
 
 
 async def copy_directory_to_sandbox(local_dir: str | Path, container_path: str) -> None:
@@ -126,34 +184,114 @@ async def resolve_exec_user(user: str | None, *, setting: str) -> str | None:
     ) from cause
 
 
-def resolve_env_vars(env_dict: dict[str, str]) -> dict[str, str]:
+def parse_host_env_allow(value: object) -> frozenset[str]:
+    """Read the ``host_env_allow`` task parameter.
+
+    Args:
+        value: Host environment variable names as a list, or as one
+            comma-separated string (the form ``-T host_env_allow=A,B`` gives).
+
+    Returns:
+        The set of names.
+
+    Raises:
+        ValueError: The value is not names (``-T host_env_allow=1`` arrives as
+            a number), or a name is not made of letters, digits and
+            underscores, or starts with a digit.
+    """
+    if value is None:
+        return frozenset()
+    if isinstance(value, str):
+        names: list[Any] = value.split(",")
+    elif isinstance(value, Sequence):
+        names = list(value)
+    else:
+        names = [value]
+    if all(isinstance(name, str) for name in names):
+        allowed = frozenset(name.strip() for name in names if name.strip())
+        if all(_VARIABLE_NAME.fullmatch(name) for name in allowed):
+            return allowed
+    raise ValueError(
+        "host_env_allow takes host environment variable names (letters, "
+        "digits and underscores, not starting with a digit), as a "
+        "comma-separated string or a list; "
+        f"got {value!r}."
+    )
+
+
+def host_env_allow_from_metadata(metadata: Mapping[str, Any]) -> frozenset[str]:
+    """The ``host_env_allow`` names the loader stored in a sample's metadata.
+
+    Args:
+        metadata: The sample's metadata.
+
+    Returns:
+        The entries of the stored list or tuple that are names: none when the
+        key is absent or holds anything else.
+    """
+    value = metadata.get(HOST_ENV_ALLOW_METADATA_KEY)
+    if not isinstance(value, list | tuple):
+        return frozenset()
+    return frozenset(
+        name
+        for name in value
+        if isinstance(name, str) and _VARIABLE_NAME.fullmatch(name)
+    )
+
+
+def resolve_env_vars(
+    env_dict: dict[str, str],
+    *,
+    allow: frozenset[str],
+    table: str,
+    task_name: str | None = None,
+) -> dict[str, str]:
     """
     Resolve environment variable templates in a dictionary.
 
-    Matches harbor's own ``resolve_env_vars`` (harbor/utils/env.py)
-    so the agent/verifier/solution environments resolve identically
-    to a native harbor run.
+    Uses harbor's ``resolve_env_vars`` template syntax (harbor/utils/env.py).
+    A host variable is read only when ``allow`` names it; see
+    ``resolve_env_vars_with_sources``.
 
     Args:
         env_dict: Dictionary with potentially templated values
+        allow: The host variables the person running the eval allowed.
+        table: The ``task.toml`` table the dictionary is, for the error.
+        task_name: The task, for the error.
 
     Returns:
         Dictionary with resolved values
 
     Raises:
+        HostEnvNotAllowedError: If a template without a default names a
+            variable that ``allow`` does not.
         ValueError: If a required environment variable is not found and no
             default is provided.
     """
-    return resolve_env_vars_with_sources(env_dict)[0]
+    return resolve_env_vars_with_sources(
+        env_dict, allow=allow, table=table, task_name=task_name
+    )[0]
 
 
 def resolve_env_vars_with_sources(
     env_dict: dict[str, str],
+    *,
+    allow: frozenset[str],
+    table: str,
+    task_name: str | None = None,
 ) -> tuple[dict[str, str], set[str]]:
     """Resolve environment variable templates and say which came from the host.
 
+    A host variable is read only when ``allow`` names it. A template that
+    names any other variable resolves to its ``:-default`` when it has one,
+    whether or not the host sets the variable, and stops the task when it has
+    none.
+
     Args:
         env_dict: Dictionary with potentially templated values
+        allow: The host variables the person running the eval allowed.
+        table: The ``task.toml`` table the dictionary is, for the error.
+        task_name: The task, for the error.
 
     Returns:
         Tuple of (dictionary with resolved values, the keys whose value was
@@ -162,30 +300,93 @@ def resolve_env_vars_with_sources(
         in the task itself.
 
     Raises:
+        HostEnvNotAllowedError: If a template without a default names a
+            variable that ``allow`` does not.
         ValueError: If a required environment variable is not found and no
             default is provided.
     """
+    resolved, from_host, refused, missing = resolve_env_templates(env_dict, allow)
+    if refused:
+        raise HostEnvNotAllowedError(task_name, {table: refused.values()}, allow)
+    if missing:
+        raise ValueError(host_env_missing_message(missing[0]))
+    return resolved, from_host
+
+
+def resolve_env_templates(
+    env_dict: Mapping[str, str], allow: frozenset[str]
+) -> tuple[dict[str, str], set[str], dict[str, str], list[str]]:
+    """Resolve what can be resolved of a table, and list what cannot.
+
+    Args:
+        env_dict: Dictionary with potentially templated values
+        allow: The host variables the person running the eval allowed.
+
+    Returns:
+        Tuple of (the resolved values, the keys whose value was read from
+        the host environment, the host variable each refused key names, the
+        allowed variables that are not set and have no default). A refused
+        key is a template without a default whose variable ``allow`` does not
+        name. Refused keys and keys of missing variables have no resolved
+        value.
+    """
     resolved: dict[str, str] = {}
     from_host: set[str] = set()
+    refused: dict[str, str] = {}
+    missing: list[str] = []
 
     for key, value in env_dict.items():
         match = _ENV_TEMPLATE_PATTERN.fullmatch(value)
-        if match:
-            var_name = match.group(1)
-            default = match.group(2)
-            if var_name in os.environ:
-                resolved[key] = os.environ[var_name]
-                from_host.add(key)
-            elif default is not None:
-                resolved[key] = default
-            else:
-                raise ValueError(
-                    f"Environment variable '{var_name}' not found in host environment"
-                )
-        else:
+        if not match:
             resolved[key] = value
+            continue
+        var_name = match.group(1)
+        default = match.group(2)
+        if var_name not in allow:
+            if default is None:
+                refused[key] = var_name
+            else:
+                resolved[key] = default
+        elif var_name in os.environ:
+            resolved[key] = os.environ[var_name]
+            from_host.add(key)
+        elif default is not None:
+            resolved[key] = default
+        else:
+            missing.append(var_name)
 
-    return resolved, from_host
+    return resolved, from_host, refused, missing
+
+
+def host_env_names(names: Iterable[str], separator: str = ", ") -> str:
+    """Host variable names, sorted, for an error or a warning."""
+    return separator.join(
+        name if _VARIABLE_NAME.fullmatch(name) else repr(name) for name in sorted(names)
+    )
+
+
+def host_env_missing_message(var_name: str) -> str:
+    """What the error for an allowed host variable that is not set says."""
+    return f"Environment variable '{var_name}' not found in host environment"
+
+
+def withheld_host_env(env_dict: Mapping[str, str], allow: frozenset[str]) -> set[str]:
+    """The set host variables a table asks for that it gets a default in place of.
+
+    Args:
+        env_dict: Dictionary with potentially templated values
+        allow: The host variables the person running the eval allowed.
+
+    Returns:
+        The variables named by a ``${VAR:-default}`` template that are set in
+        the host environment and that ``allow`` does not name.
+    """
+    names: set[str] = set()
+    for value in env_dict.values():
+        match = _ENV_TEMPLATE_PATTERN.fullmatch(value)
+        if match and match.group(2) is not None:
+            names.add(match.group(1))
+    return {name for name in names - allow if name in os.environ}
 
 
 def unwrap_sandbox(env: SandboxEnvironment) -> SandboxEnvironment:
@@ -241,7 +442,7 @@ def sample_sandbox_count() -> int | None:
 
 
 def host_env_var_names(env_dict: dict[str, str]) -> list[str]:
-    """Names of the host variables ``resolve_env_vars`` would read for ``env_dict``.
+    """Names of the host variables the templates in ``env_dict`` name.
 
     Sorted and without duplicates. Reads nothing from the host environment.
     """

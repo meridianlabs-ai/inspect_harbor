@@ -188,7 +188,7 @@ def test_harbor_to_compose_config_dockerfile_image_tag_is_deterministic():
 def test_harbor_to_compose_config_dockerfile_path_injects_task_env(
     monkeypatch: pytest.MonkeyPatch,
 ):
-    """No-compose-yaml branch resolves ``[environment].env`` host refs.
+    """No-compose-yaml branch resolves allowed ``[environment].env`` host refs.
 
     Mirrors harbor's ``_maybe_resolve_task_env``: ``${VAR}`` is baked in from
     the host now (so it reaches remote DinD providers), ``${VAR:-default}``
@@ -220,7 +220,9 @@ def test_harbor_to_compose_config_dockerfile_path_injects_task_env(
         return str(self).endswith("Dockerfile")
 
     with patch("pathlib.Path.exists", exists_side_effect):
-        result = harbor_to_compose_config(mock_task)
+        result = harbor_to_compose_config(
+            mock_task, host_env_allow=frozenset({"OPENAI_API_KEY", "UNSET_MODEL"})
+        )
 
     service = result.services["main"]
     assert service.environment == {
@@ -233,7 +235,7 @@ def test_harbor_to_compose_config_dockerfile_path_injects_task_env(
 def test_harbor_to_compose_config_dockerfile_path_missing_env_var_raises(
     monkeypatch: pytest.MonkeyPatch,
 ):
-    """A required host var with no default fails fast (matches harbor)."""
+    """A required, allowed host var with no default fails fast (matches harbor)."""
     monkeypatch.delenv("MISSING_SECRET", raising=False)
     mock_task = Mock()
     mock_task.name = "env-injection-task"
@@ -256,7 +258,9 @@ def test_harbor_to_compose_config_dockerfile_path_missing_env_var_raises(
 
     with patch("pathlib.Path.exists", exists_side_effect):
         with pytest.raises(ValueError, match="MISSING_SECRET"):
-            harbor_to_compose_config(mock_task)
+            harbor_to_compose_config(
+                mock_task, host_env_allow=frozenset({"MISSING_SECRET"})
+            )
 
 
 def test_harbor_to_compose_config_with_prebuilt_image():
@@ -746,7 +750,9 @@ def test_compose_yaml_no_network_isolates_service_with_unresolved_network_mode(
     mock_task.config.environment.network_mode = "no-network"
 
     result = harbor_to_compose_config(
-        mock_task, compose_allow=frozenset({"host-namespaces"})
+        mock_task,
+        compose_allow=frozenset({"host-namespaces"}),
+        host_env_allow=frozenset({"UNSET_NETWORK_MODE", "SET_NETWORK_MODE"}),
     )
 
     assert result.services["main"].network_mode == expected
@@ -764,7 +770,9 @@ def test_compose_yaml_public_leaves_unresolved_network_mode_as_written(
     mock_task = _write_compose_task(tmp_path, compose_yaml)
 
     result = harbor_to_compose_config(
-        mock_task, compose_allow=frozenset({"host-namespaces"})
+        mock_task,
+        compose_allow=frozenset({"host-namespaces"}),
+        host_env_allow=frozenset({"UNSET_NETWORK_MODE"}),
     )
 
     assert result.services["main"].network_mode == "${UNSET_NETWORK_MODE}"
@@ -799,6 +807,7 @@ def test_harbor_task_to_sample_metadata_preserved():
 
     mock_verifier_config = Mock()
     mock_verifier_config.timeout_sec = 300
+    mock_verifier_config.env = {}
     mock_task.config.verifier = mock_verifier_config
     mock_task.config.task = None
     mock_task.config.model_dump = Mock(return_value={"test": "config"})
@@ -850,6 +859,7 @@ def test_harbor_task_to_sample_sandbox_spec():
 
     mock_verifier_config = Mock()
     mock_verifier_config.timeout_sec = 60
+    mock_verifier_config.env = {}
     mock_task.config.verifier = mock_verifier_config
     mock_task.config.task = None
     mock_task.config.model_dump = Mock(return_value={})
@@ -1050,7 +1060,9 @@ def test_harbor_task_to_sample_with_verifier_env():
     mock_task.config.model_dump = Mock(return_value={"test": "config"})
 
     with patch("pathlib.Path.exists", return_value=False):
-        result = harbor_task_to_sample(mock_task)
+        result = harbor_task_to_sample(
+            mock_task, host_env_allow=frozenset({"OPENAI_API_KEY"})
+        )
 
         assert isinstance(result, Sample)
         assert result.metadata is not None
@@ -1681,7 +1693,7 @@ def _make_expand_task(task_env: dict[str, str]) -> Mock:
 def test_expand_compose_vars_resolves_host_ref_in_yaml(
     monkeypatch: pytest.MonkeyPatch,
 ):
-    """A ``${HOST_VAR}`` in the compose text is baked in from ``os.environ``.
+    """An allowed ``${HOST_VAR}`` in the compose text is baked in from ``os.environ``.
 
     Resolving orchestrator-side is what lets the secret reach a remote DinD
     provider whose ``docker compose`` can't see the host environment.
@@ -1689,18 +1701,22 @@ def test_expand_compose_vars_resolves_host_ref_in_yaml(
     monkeypatch.setenv("MY_SECRET", "sk-resolved")
     mock_task = _make_expand_task({})
 
-    result = _expand_compose_vars("env: ${MY_SECRET}", mock_task, 1.0, 2048)
+    result = _expand_compose_vars(
+        "env: ${MY_SECRET}", mock_task, 1.0, 2048, allow=frozenset({"MY_SECRET"})
+    )
     assert result == "env: sk-resolved"
 
 
 def test_expand_compose_vars_resolves_host_ref_via_task_env(
     monkeypatch: pytest.MonkeyPatch,
 ):
-    """A task-env value referencing a host var resolves to the host value."""
+    """A task-env value referencing an allowed host var resolves to the host value."""
     monkeypatch.setenv("MY_SECRET", "sk-resolved")
     mock_task = _make_expand_task({"API_KEY": "${MY_SECRET}"})
 
-    result = _expand_compose_vars("env: ${API_KEY}", mock_task, 1.0, 2048)
+    result = _expand_compose_vars(
+        "env: ${API_KEY}", mock_task, 1.0, 2048, allow=frozenset({"MY_SECRET"})
+    )
     assert result == "env: sk-resolved"
 
 
@@ -1722,7 +1738,7 @@ def test_expand_compose_vars_unknown_host_ref_left_literal(
 def test_expand_compose_vars_missing_host_ref_in_task_env_raises(
     monkeypatch: pytest.MonkeyPatch,
 ):
-    """A task-env value with an unset host var (no default) fails fast.
+    """A task-env value with an unset, allowed host var (no default) fails fast.
 
     Mirrors harbor's ``resolve_env_vars`` building ``_compose_task_env``.
     """
@@ -1730,7 +1746,9 @@ def test_expand_compose_vars_missing_host_ref_in_task_env_raises(
     mock_task = _make_expand_task({"API_KEY": "${MISSING_VAR}"})
 
     with pytest.raises(ValueError, match="MISSING_VAR"):
-        _expand_compose_vars("env: ${API_KEY}", mock_task, 1.0, 2048)
+        _expand_compose_vars(
+            "env: ${API_KEY}", mock_task, 1.0, 2048, allow=frozenset({"MISSING_VAR"})
+        )
 
 
 def test_expand_compose_vars_in_harbor_to_compose_config(tmp_path: Path):
@@ -1829,7 +1847,9 @@ services:
 """,
     )
 
-    result = harbor_to_compose_config(mock_task)
+    result = harbor_to_compose_config(
+        mock_task, host_env_allow=frozenset({"UNSET", "PASSED_THROUGH"})
+    )
 
     assert result.services["sim"].environment == {"VALUE": expected, "UNSET": None}
     assert result.services["listed"].environment == ["LISTED=3", "PASSED_THROUGH"]
@@ -1919,7 +1939,9 @@ services:
 """,
     )
 
-    result = harbor_to_compose_config(mock_task)
+    result = harbor_to_compose_config(
+        mock_task, host_env_allow=frozenset({"SUBST_VALUE"})
+    )
 
     assert result.services["plain"].environment == {"VALUE": expected, "AFTER": "kept"}
     assert result.services["quoted"].environment == {"VALUE": expected}
@@ -2022,7 +2044,7 @@ services:
 """,
     )
 
-    result = harbor_to_compose_config(mock_task)
+    result = harbor_to_compose_config(mock_task, host_env_allow=frozenset({"KEY_NAME"}))
 
     assert result.services["main"].environment == {"${KEY_NAME}": "RENAMED"}
 
@@ -2553,7 +2575,9 @@ def test_compose_yaml_main_receives_task_env(tmp_path: Path, environment_yaml: s
         tmp_path, compose_yaml, task_env={"FOO": "from-toml", "API_KEY": "k"}
     )
 
-    main = harbor_to_compose_config(mock_task).services["main"]
+    main = harbor_to_compose_config(
+        mock_task, host_env_allow=frozenset({"BARE"})
+    ).services["main"]
 
     expected: dict[str, str | None] = {"FOO": "from-toml", "API_KEY": "k"}
     if environment_yaml:
@@ -3024,7 +3048,7 @@ def test_environment_dir_hashed_only_when_a_tag_is_needed(
 def test_unresolvable_task_env_names_task_and_variable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, with_compose: bool
 ):
-    """An unset ``${VAR}`` in ``[environment].env`` fails with the task named.
+    """An unset, allowed ``${VAR}`` in ``[environment].env`` fails with the task named.
 
     Both branches resolve the env at construction time, and neither compose
     files without ``${`` references nor Dockerfile-only tasks used to say
@@ -3040,7 +3064,9 @@ def test_unresolvable_task_env_names_task_and_variable(
         (tmp_path / "environment" / "docker-compose.yaml").unlink()
 
     with pytest.raises(ValueError, match=r"'compose-task'.*REVIEW_MISSING_KEY"):
-        harbor_to_compose_config(mock_task)
+        harbor_to_compose_config(
+            mock_task, host_env_allow=frozenset({"REVIEW_MISSING_KEY"})
+        )
 
 
 def test_compose_yaml_hashes_environment_once(tmp_path: Path):
@@ -3122,7 +3148,11 @@ def test_compose_yaml_relative_build_context_resolves_in_environment_dir(
     mock_task = _write_compose_task(tmp_path, compose_yaml)
 
     build = (
-        harbor_to_compose_config(mock_task, compose_allow=frozenset({"host-binds"}))
+        harbor_to_compose_config(
+            mock_task,
+            compose_allow=frozenset({"host-binds"}),
+            host_env_allow=frozenset({"DB_CONTEXT_UNSET"}),
+        )
         .services["db"]
         .build
     )

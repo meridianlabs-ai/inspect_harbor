@@ -1037,7 +1037,9 @@ def test_plan_round_trips_through_sample_metadata(
     )
     task = _task(tmp_path, toml, files={"tests/Dockerfile": "FROM scratch\n"})
 
-    metadata = harbor_task_to_sample(task, override_cpus=3).metadata
+    metadata = harbor_task_to_sample(
+        task, override_cpus=3, host_env_allow=frozenset({"VERIFIER_PLAN_TEST_KEY"})
+    ).metadata
     assert metadata is not None
     stored = json.dumps(metadata[VERIFIER_PLAN_METADATA_KEY])
     plan = VerifierPlan.model_validate(json.loads(stored))
