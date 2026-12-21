@@ -29,6 +29,7 @@ from inspect_harbor._harbor.paths import EnvironmentPaths
 from inspect_harbor._harbor.sandbox_utils import (
     cleanup_sandbox_directories,
     copy_directory_to_sandbox,
+    host_env_allow_from_metadata,
     live_provider_name,
     resolve_env_vars_with_sources,
     sample_sandbox_count,
@@ -217,8 +218,12 @@ async def _run_verifier(
     if harbor_config:
         await _run_verifier_collect(harbor_config)
 
+    # Only the host variables the person running the eval allowed are read.
     resolved_user_env, host_names = resolve_env_vars_with_sources(
-        state.metadata.get("verifier_env") or {}
+        state.metadata.get("verifier_env") or {},
+        allow=host_env_allow_from_metadata(state.metadata),
+        table="`[verifier].env`",
+        task_name=state.metadata.get("task_name"),
     )
     verifier_env = {**_DEFAULT_VERIFIER_ENV, **resolved_user_env}
     host_env = {name: verifier_env[name] for name in sorted(host_names)}

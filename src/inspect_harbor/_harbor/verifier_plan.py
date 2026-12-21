@@ -48,8 +48,8 @@ Design notes, where inspect_harbor decides for itself:
   ``allowlist`` both map to the compose project's own network, so the
   verifier does not share a network with the agent; an allowlist is not
   enforced (``allowlist_degraded``), except one that names no host, which
-  allows no egress and so runs with no network. When a verifier with an
-  unenforced allowlist would also be given values of host variables, their
+  allows no egress and so runs with no network. When the ``env`` tables of a
+  verifier with an unenforced allowlist reference host variables, their
   names are recorded in ``unenforced_allowlist_host_vars``. Nothing here
   refuses that combination: ``REFUSAL_UNENFORCED_ALLOWLIST`` and
   ``ALLOW_UNENFORCED_ALLOWLIST_ENV_VAR`` name the refusal and the opt-in
@@ -309,6 +309,7 @@ def resolve_verifier_plan(
     override_memory_mb: int | None = None,
     override_gpus: int | None = None,
     environment_image_tag: Callable[[], str] | None = None,
+    escape_task_values: bool = True,
 ) -> VerifierPlan | None:
     """Resolve the plan for a task's separate verifier.
 
@@ -321,6 +322,8 @@ def resolve_verifier_plan(
             built from ``environment/``, for a caller that already has it.
             Called only when the verifier builds that image (case C).
             Defaults to hashing the directory here.
+        escape_task_values: As for ``harbor_to_compose_config``, for the
+            verifier's ``docker_image`` and ``gpu_types``.
 
     Returns:
         The plan, or ``None`` when the verifier shares the agent's
@@ -397,6 +400,7 @@ def resolve_verifier_plan(
         override_gpus=override_gpus,
         network=network,
         resolve_env=False,
+        escape_task_values=escape_task_values,
     )
     service = compose.services["default"]
     if not service.image:
