@@ -13,6 +13,7 @@ from inspect_harbor._harbor import compose_policy, converters
 from inspect_harbor._harbor.compose_policy import (
     COMPOSE_GRANTS,
     compose_refusals,
+    is_drive_path,
     parse_compose_allow,
 )
 from inspect_harbor._harbor.converters import harbor_to_compose_config
@@ -21,13 +22,10 @@ from inspect_harbor._harbor.task_dir import HarborTask
 
 OVERLAY_TASK = Path(__file__).parent / "fixtures" / "overlay_task"
 UNSUPPORTED = "unsupported"
-# On a Windows host a mount source written with a drive letter is not yet read
-# as a path. Strict, so the change that reads it has to take these marks out.
-DRIVE_LETTER_SOURCE = pytest.mark.xfail(
-    sys.platform == "win32",
-    reason="a mount source with a drive letter is refused on a Windows host",
-    strict=True,
-)
+# A source that names a drive and a path from its root is a path the check can
+# follow on a Windows host. Anywhere else it is not, and needs both grants.
+ON_WINDOWS = sys.platform == "win32"
+NOT_FOLLOWED = {"docker-socket", "host-binds"}
 
 
 @pytest.fixture
@@ -164,7 +162,7 @@ def test_service_keys_that_reach_past_the_task_need_a_grant(
         # The task's own files, read-only.
         ("./setup.json:/setup.json:ro", set()),
         ("./data:/data:ro", set()),
-        pytest.param("{environment}/data:/data:ro", set(), marks=DRIVE_LETTER_SOURCE),
+        ("{environment}/data:/data:ro", set()),
         ("{type: bind, source: ./data, target: /data, read_only: true}", set()),
         ("{type: bind, source: ./data, target: /data, read_only: 'yes'}", set()),
         (
@@ -271,7 +269,11 @@ def test_service_keys_that_reach_past_the_task_need_a_grant(
         # Compose reads a drive letter or two backslashes as a path, and
         # joins a drive path without a slash to its project directory.
         ("c:data/../../../../etc:/host-etc:ro", {"docker-socket", "host-binds"}),
-        ("C:/Users/Public:/public:ro", {"docker-socket", "host-binds"}),
+        ("C:/Users/Public:/public:ro", {"host-binds"} if ON_WINDOWS else NOT_FOLLOWED),
+        (r"C:\Users\Public:/public:ro", {"host-binds"} if ON_WINDOWS else NOT_FOLLOWED),
+        ("C:/run/docker.sock:/s", {"docker-socket"} if ON_WINDOWS else NOT_FOLLOWED),
+        # No drive has a letter outside A to Z.
+        ("\u00e9:/data:/data:ro", NOT_FOLLOWED),
         (r"\\server\share:/share:ro", {"docker-socket", "host-binds"}),
         # Not a path on the machine.
         ("data:/data", set()),
@@ -1344,7 +1346,6 @@ def test_relative_mounts_of_task_files_resolve_in_environment_dir(task_dir: Path
     ]
 
 
-@DRIVE_LETTER_SOURCE
 def test_absolute_paths_are_handed_on_as_they_were_judged(task_dir: Path):
     """An absolute path is cleaned of ``..`` too, so a link before one cannot move it.
 
@@ -1377,14 +1378,64 @@ def test_absolute_paths_are_handed_on_as_they_were_judged(task_dir: Path):
     mounts = config.services["main"].volumes or []
     sources = [m if isinstance(m, str) else m.source for m in mounts]
     assert sources[:2] == [
-        f"{environment}/setup.json:/setup.json:ro",
-        f"{environment}/data",
+        f"{environment / 'setup.json'}:/setup.json:ro",
+        str(environment / "data"),
     ]
+    sidecar = environment / "sidecar"
     build = config.services["db"].build
-    assert isinstance(build, ComposeBuild) and build.context == f"{environment}/sidecar"
-    assert build.dockerfile == f"{environment}/sidecar/Dockerfile"
+    assert isinstance(build, ComposeBuild) and build.context == str(sidecar)
+    assert build.dockerfile == str(sidecar / "Dockerfile")
     helper = config.services["helper"].build
-    assert isinstance(helper, ComposeBuild) and helper.dockerfile == "../Dockerfile"
+    assert isinstance(helper, ComposeBuild)
+    assert helper.dockerfile == os.path.normpath("../Dockerfile")
+
+
+@pytest.mark.parametrize(
+    "source,on_windows",
+    [
+        (r"C:\data", True),
+        ("C:/data", True),
+        ("c:/", True),
+        # Compose joins these to its own project directory.
+        ("C:data", False),
+        ("C:", False),
+        (r"\\server\share", False),
+        ("//./pipe/docker_engine", False),
+        ("\u00e9:/data", False),
+        ("/data", False),
+        ("./data", False),
+        ("data", False),
+        ("", False),
+    ],
+)
+def test_drive_path_is_one_the_check_can_follow_on_a_windows_host_only(
+    source: str, on_windows: bool
+):
+    """A drive letter and a path from its root, and nowhere but on Windows."""
+    assert is_drive_path(source) is (on_windows and ON_WINDOWS)
+
+
+@pytest.mark.skipif(not ON_WINDOWS, reason="a drive path is followed on Windows")
+def test_drive_path_is_cleaned_before_it_is_handed_on(task_dir: Path):
+    """A short-form source with a drive letter is handed on as it was judged."""
+    environment = task_dir / "environment"
+    task = _write_compose(
+        task_dir,
+        "services:\n"
+        "  main:\n"
+        "    volumes:\n"
+        "      - ${CONTEXT_DIR}/way-out/../data:/data:ro\n"
+        "      - ${CONTEXT_DIR}/way-out:/outside:ro\n",
+    )
+
+    with pytest.raises(ValueError, match="host-binds"):
+        harbor_to_compose_config(task)
+    config = harbor_to_compose_config(task, compose_allow=frozenset({"host-binds"}))
+
+    assert (config.services["main"].volumes or [])[:2] == [
+        f"{environment / 'data'}:/data:ro",
+        f"{environment / 'way-out'}:/outside:ro",
+    ]
 
 
 def test_paths_only_compose_can_finish_are_handed_on_as_written(task_dir: Path):

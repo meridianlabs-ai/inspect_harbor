@@ -33,6 +33,8 @@ from inspect_harbor._harbor.compose_policy import (
     compose_refusals,
     enforce_compose_policy,
     image_tag_refusal,
+    is_drive_path,
+    short_form_fields,
 )
 from inspect_harbor._harbor.models import (
     MAIN_SERVICE_NAME,
@@ -544,9 +546,11 @@ def _anchor_bind_sources(config: ComposeConfig, environment_dir: Path) -> None:
     source is made absolute here, as build contexts are. A path, absolute
     ones included, is also cleaned of ``..`` as text: the compose policy
     judged the cleaned path, and a path with a symlink before a ``..`` names
-    another file when it is opened uncleaned. A short-form source that is a
-    volume name, and any source that starts with ``~`` or still holds a
-    ``$``, is left as written.
+    another file when it is opened uncleaned. A short-form mount is split as
+    the policy split it, so a source with a drive letter is cleaned too where
+    the policy judged it as a path. A short-form source that is a volume
+    name, and any source that starts with ``~`` or still holds a ``$``, is
+    left as written.
     """
     for service in config.services.values():
         if not service.volumes:
@@ -554,9 +558,11 @@ def _anchor_bind_sources(config: ComposeConfig, environment_dir: Path) -> None:
         anchored: list[str | ComposeVolumeMount] = []
         for mount in service.volumes:
             if isinstance(mount, str):
-                source, sep, rest = mount.partition(":")
-                if sep and source.startswith((".", "/")) and "$" not in source:
-                    mount = f"{os.path.normpath(environment_dir / source)}:{rest}"
+                source, *rest = short_form_fields(mount)
+                is_path = source.startswith((".", "/")) or is_drive_path(source)
+                if rest and is_path and "$" not in source:
+                    source = os.path.normpath(environment_dir / source)
+                    mount = ":".join([source, *rest])
             elif (
                 mount.type == "bind"
                 and mount.source

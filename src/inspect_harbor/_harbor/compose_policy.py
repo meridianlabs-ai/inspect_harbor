@@ -1,4 +1,4 @@
-"""What a task's compose file may ask of the machine it runs on.
+r"""What a task's compose file may ask of the machine it runs on.
 
 A Harbor task ships its own ``environment/docker-compose.yaml``. Most of what
 such a file says stays inside the task's own containers, and the converter
@@ -27,9 +27,11 @@ Design notes:
   files, and its refusal says that it was not found.
 - A short-form mount is split the way Compose splits it, which keeps a
   single letter and the ``:`` after it together as a Windows drive. Compose
-  reads such a source, or one that starts with two backslashes, as a path. It
-  is not one the check can follow, so it needs ``docker-socket`` and
-  ``host-binds`` both.
+  reads such a source, or one that starts with two backslashes, as a path. On
+  a Windows host a source that names a drive and a path from its root
+  (``C:\data``, ``C:/data``) is judged like any other path. Every other such
+  source, and all of them on another host, is not one the check can follow,
+  so it needs ``docker-socket`` and ``host-binds`` both.
 - A mount source that still holds a ``$`` may turn out to be any path, the
   Docker socket included, so it needs ``docker-socket`` and ``host-binds``
   both, and its refusal says that the source is not known. So does a
@@ -488,6 +490,40 @@ def enforce_compose_policy(
     raise ValueError("\n".join(lines))
 
 
+def short_form_fields(mount: str) -> list[str]:
+    """A short-form mount split at ``:`` the way Compose splits it.
+
+    Compose keeps a single letter and the ``:`` after it together, as the
+    start of a Windows drive path.
+    """
+    fields: list[str] = []
+    current = ""
+    for char in mount:
+        if char == ":" and not (len(current) == 1 and current.isalpha()):
+            fields.append(current)
+            current = ""
+        else:
+            current += char
+    return [*fields, current]
+
+
+def is_drive_path(source: str) -> bool:
+    r"""Whether a mount source is a drive path this host can follow.
+
+    True on a Windows host for a drive letter, ``:`` and a path from the
+    drive's root (``C:\data``, ``C:/data``). On any other host such a source
+    names nothing that can be looked at, and neither does ``C:data`` anywhere:
+    Compose joins it to its own project directory.
+    """
+    return (
+        os.name == "nt"
+        and source[:1].isascii()
+        and source[:1].isalpha()
+        and source[1:2] == ":"
+        and source[2:3] in ("\\", "/")
+    )
+
+
 def _unreadable_refusals(compose: Any) -> list[Refusal]:
     """Refusals for each key or value that is not plain YAML.
 
@@ -691,7 +727,7 @@ def _mount_grants(
         if mount_type != "bind" or not isinstance(source, str):
             return ["host-binds"], ""
     elif isinstance(mount, str):
-        fields = _short_form_fields(mount)
+        fields = short_form_fields(mount)
         if len(fields) < 2:
             # A container path alone is an anonymous volume. With a ``$``
             # left in it, Compose may make any mount of it.
@@ -707,9 +743,10 @@ def _mount_grants(
         writable_submounts = bool(_SHORT_PROPAGATION.intersection(options))
         if not _is_short_form_path(source):
             return [], ""  # a named volume
-        if _is_windows_path(source):
-            # Compose joins a drive path without a slash to its project
-            # directory, which is not the task's.
+        if _is_windows_path(source) and not is_drive_path(source):
+            # Not a path this host can follow. Compose joins a drive path
+            # without a slash to its project directory, which is not the
+            # task's.
             return unknown, ""
     else:
         return ["host-binds"], ""
@@ -790,23 +827,6 @@ def _external_network_key(network: Any) -> str | None:
     if network.get("ipam"):
         return "ipam"
     return None
-
-
-def _short_form_fields(mount: str) -> list[str]:
-    """A short-form mount split at ``:`` the way Compose splits it.
-
-    Compose keeps a single letter and the ``:`` after it together, as the
-    start of a Windows drive path.
-    """
-    fields: list[str] = []
-    current = ""
-    for char in mount:
-        if char == ":" and not (len(current) == 1 and current.isalpha()):
-            fields.append(current)
-            current = ""
-        else:
-            current += char
-    return [*fields, current]
 
 
 def _is_short_form_path(source: str) -> bool:
