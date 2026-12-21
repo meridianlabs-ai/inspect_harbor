@@ -56,7 +56,9 @@ class HarborTask:
         if self.has_steps:
             self.instruction = ""
         else:
-            self.instruction = strip_canary(self.paths.instruction_path.read_text())
+            self.instruction = strip_canary(
+                self.paths.instruction_path.read_text(encoding="utf-8")
+            )
 
     @property
     def has_steps(self) -> bool:
@@ -106,7 +108,7 @@ def load_task_config(config_path: Path) -> TaskConfig:
             is a ``ValueError``; ``TOMLDecodeError`` is wrapped).
     """
     try:
-        return TaskConfig.from_toml(config_path.read_text())
+        return TaskConfig.from_toml(config_path.read_text(encoding="utf-8"))
     except tomllib.TOMLDecodeError as exc:
         raise ValueError(f"Invalid TOML in {config_path}: {exc}") from exc
     except ValidationError as exc:

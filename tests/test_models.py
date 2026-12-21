@@ -17,7 +17,7 @@ from pydantic import ValidationError
 
 FIXTURE_TOML = (
     Path(__file__).parent / "fixtures" / "simple_task" / "task.toml"
-).read_text()
+).read_text(encoding="utf-8")
 
 KNOWN_FIELDS_TOML = "\n".join(
     [

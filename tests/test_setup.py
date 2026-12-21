@@ -233,7 +233,9 @@ def _compose_task(tmp_path: Path, compose: str, calls: list[str]) -> Task:
     sandbox cannot run a verifier.
     """
     task_dir = make_task(tmp_path, dirname="compose-task")
-    (task_dir / "environment" / "docker-compose.yaml").write_text(compose)
+    (task_dir / "environment" / "docker-compose.yaml").write_text(
+        compose, encoding="utf-8"
+    )
 
     @scorer(metrics=[accuracy()])
     def recording_scorer() -> Scorer:

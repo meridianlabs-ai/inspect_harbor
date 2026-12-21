@@ -60,7 +60,7 @@ AIME_1_0 = [
 def registry_file(tmp_path: Path) -> Path:
     """The sample registry written to disk."""
     p = tmp_path / "registry.json"
-    p.write_text(json.dumps(REGISTRY))
+    p.write_text(json.dumps(REGISTRY), encoding="utf-8")
     return p
 
 

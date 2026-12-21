@@ -42,9 +42,9 @@ UNLOCKED_JOBS = ["harbor-parity.yml:parity"]
 
 def uv_config() -> dict[str, Any]:
     """The [tool.uv] table of pyproject.toml."""
-    config: dict[str, Any] = tomllib.loads((REPO / "pyproject.toml").read_text())[
-        "tool"
-    ]["uv"]
+    config: dict[str, Any] = tomllib.loads(
+        (REPO / "pyproject.toml").read_text(encoding="utf-8")
+    )["tool"]["uv"]
     return config
 
 
@@ -60,7 +60,9 @@ def in_house(package: str) -> bool:
 
 def direct_dependencies() -> set[str]:
     """Packages in the pyproject.toml `dependencies` or the `dev` extra."""
-    project = tomllib.loads((REPO / "pyproject.toml").read_text())["project"]
+    project = tomllib.loads((REPO / "pyproject.toml").read_text(encoding="utf-8"))[
+        "project"
+    ]
     requirements = project["dependencies"] + project["optional-dependencies"]["dev"]
     return {
         normalize(re.split(r"[^A-Za-z0-9._-]", requirement, maxsplit=1)[0])
@@ -79,7 +81,9 @@ def exempt_packages(config: dict[str, Any]) -> list[str]:
 
 def dependabot_uv() -> dict[str, Any]:
     """The Dependabot uv entry for uv.lock."""
-    updates = yaml.safe_load((GITHUB / "dependabot.yml").read_text())["updates"]
+    updates = yaml.safe_load((GITHUB / "dependabot.yml").read_text(encoding="utf-8"))[
+        "updates"
+    ]
     root = [
         u for u in updates if u["package-ecosystem"] == "uv" and u["directory"] == "/"
     ]
@@ -97,7 +101,7 @@ def jobs() -> list[tuple[str, dict[str, Any], Any]]:
             job.get("permissions", workflow.get("permissions")),
         )
         for path in sorted([*WORKFLOWS.glob("*.yml"), *WORKFLOWS.glob("*.yaml")])
-        for workflow in [yaml.safe_load(path.read_text())]
+        for workflow in [yaml.safe_load(path.read_text(encoding="utf-8"))]
         for name, job in workflow["jobs"].items()
     ]
 
@@ -109,7 +113,9 @@ def steps() -> list[tuple[str, dict[str, Any]]]:
         *[
             (f"actions/{path.parent.name}", step)
             for path in sorted((GITHUB / "actions").glob("*/action.y*ml"))
-            for step in yaml.safe_load(path.read_text())["runs"].get("steps", [])
+            for step in yaml.safe_load(path.read_text(encoding="utf-8"))["runs"].get(
+                "steps", []
+            )
         ],
     ]
 
@@ -347,7 +353,9 @@ def test_publish_jobs_only_upload_the_shared_build() -> None:
         or job["steps"][0].get("with") != DOWNLOAD_INPUTS
     ]
     assert unlinked == [], f"download only the shared build artifact in {unlinked}"
-    release = yaml.safe_load((WORKFLOWS / "release.yaml").read_text())["jobs"]
+    release = yaml.safe_load((WORKFLOWS / "release.yaml").read_text(encoding="utf-8"))[
+        "jobs"
+    ]
     build = release["build"]
     assert build["uses"].startswith(SHARED_BUILD), build["uses"]
     ref = build["uses"].split("@")[1].split()[0]
@@ -362,7 +370,9 @@ def test_docs_job_runs_only_the_shared_docs_workflow() -> None:
 
     The run's ref is main, so the shared workflow is passed the tag to render.
     """
-    jobs = yaml.safe_load((WORKFLOWS / "release.yaml").read_text())["jobs"]
+    jobs = yaml.safe_load((WORKFLOWS / "release.yaml").read_text(encoding="utf-8"))[
+        "jobs"
+    ]
     docs = jobs["docs"]
     assert docs["permissions"] == {
         "contents": "read",

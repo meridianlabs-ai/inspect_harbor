@@ -1,6 +1,10 @@
 """Tests for loading a Harbor task directory."""
 
+import json
+import os
 import shutil
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +28,36 @@ def test_loads_paths_config_name_and_instruction(tmp_path: Path) -> None:
     assert task.name == "my-task"  # directory name when [task] is absent
     assert task.instruction == "Real."  # canary stripped by the loader
     assert task.has_steps is False
+
+
+def test_task_files_are_read_as_utf8_whatever_the_host_default(tmp_path: Path) -> None:
+    """``task.toml`` and ``instruction.md`` are UTF-8 on every host.
+
+    The child's default encoding is not UTF-8: ASCII where the ``C`` locale
+    gives it one, the code page on Windows.
+    """
+    description, instruction = "naïve café", "Résumé — 日本語"
+    task_dir = make_task(
+        tmp_path,
+        f'[task]\nname = "org/name"\ndescription = "{description}"\n',
+        instruction=instruction,
+    )
+    child = (
+        "import json, sys\n"
+        "from inspect_harbor._harbor.task_dir import HarborTask\n"
+        "task = HarborTask(sys.argv[1])\n"
+        "print(json.dumps([task.config.task.description, task.instruction]))\n"
+    )
+    env = {**os.environ, "LC_ALL": "C", "PYTHONCOERCECLOCALE": "0"}
+    env.pop("PYTHONUTF8", None)
+    done = subprocess.run(
+        [sys.executable, "-X", "utf8=0", "-c", child, str(task_dir)],
+        env=env,
+        capture_output=True,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr.decode("ascii", "replace")
+    assert json.loads(done.stdout) == [description, instruction]
 
 
 def test_fixture_loads() -> None:
@@ -120,7 +154,9 @@ def test_steps_task(tmp_path: Path) -> None:
     (task_dir / "steps" / "one").mkdir(parents=True)
     with pytest.raises(FileNotFoundError, match="Step instruction"):
         HarborTask(task_dir)
-    (task_dir / "steps" / "one" / "instruction.md").write_text("step one")
+    (task_dir / "steps" / "one" / "instruction.md").write_text(
+        "step one", encoding="utf-8"
+    )
     task = HarborTask(task_dir)
     assert task.has_steps is True
     assert task.instruction == ""
@@ -170,7 +206,7 @@ def test_inputs_must_stay_within_task(
     tmp_path: Path, link_target: str, ok: bool
 ) -> None:
     """``tests/`` and ``solution/`` may not link outside the task, even unverified."""
-    (tmp_path / "outside").write_text("host file")
+    (tmp_path / "outside").write_text("host file", encoding="utf-8")
     task_dir = make_task(tmp_path)
     (task_dir / "tests" / "link").symlink_to(link_target)
     if ok:
