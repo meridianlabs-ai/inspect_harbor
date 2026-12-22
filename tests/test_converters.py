@@ -98,7 +98,9 @@ def test_harbor_to_compose_config_with_dockerfile():
     mock_task = Mock()
     mock_task.name = "my-task"
     mock_paths = Mock()
-    mock_paths.environment_dir = Path("/task/environment")
+    # Resolved, as a loaded task's directory is: on a Windows host that
+    # gives it a drive letter.
+    mock_paths.environment_dir = Path("/task/environment").resolve()
     mock_task.paths = mock_paths
 
     mock_env_config = Mock()
@@ -126,7 +128,7 @@ def test_harbor_to_compose_config_with_dockerfile():
         service = result.services["main"]
         assert service.build is not None
         assert isinstance(service.build, ComposeBuild)
-        assert service.build.context == str(Path("/task/environment"))
+        assert service.build.context == str(mock_paths.environment_dir)
         # Built image is given a stable, task-derived tag so subsequent
         # runs can reuse it instead of rebuilding.
         assert service.image == _hb(mock_task)
@@ -3081,14 +3083,11 @@ services:
             "{env}/sub",
         ),
         ("    build:\n      dockerfile: Dockerfile.db\n", "{env}"),
-        pytest.param(
+        # With no drive letter this is not an absolute path on a Windows
+        # host, and Compose reads it there under its project directory.
+        (
             "    build:\n      context: /srv/db\n",
-            "/srv/db",
-            marks=pytest.mark.xfail(
-                sys.platform == "win32",
-                reason="a path with no drive letter gains one on a Windows host",
-                strict=True,
-            ),
+            "{env}/srv/db" if sys.platform == "win32" else "/srv/db",
         ),
         ("    build:\n      context: ${DB_CONTEXT_UNSET}\n", "${DB_CONTEXT_UNSET}"),
         ("    build: https://example.com/db.git\n", "https://example.com/db.git"),
