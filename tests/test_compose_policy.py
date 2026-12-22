@@ -1054,6 +1054,13 @@ def test_deploy_the_converter_replaces_needs_no_grant(
             "${HOST_AGENT_LOGS_PATH}:${ENV_AGENT_LOGS_PATH}",
             ["harbor-agent-logs:/logs/agent"],
         ),
+        # A source that has a drive letter on a Windows host, and would need a
+        # grant as a writable mount if it were handed on.
+        (
+            "${CONTEXT_DIR}/data:/logs/agent",
+            "${HOST_AGENT_LOGS_PATH}:${ENV_AGENT_LOGS_PATH}",
+            ["harbor-agent-logs:/logs/agent"],
+        ),
         # A mount at another path, or one nothing replaces, is handed on.
         ("/etc:/logs/other:ro", "${HOST_AGENT_LOGS_PATH}:/logs/agent", None),
         ("/etc:/logs/agent:ro", "${HOST_VERIFIER_LOGS_PATH}:/logs/verifier", None),
@@ -1505,6 +1512,58 @@ def test_source_that_starts_with_a_slash_is_handed_on_without_a_drive(task_dir: 
         "/srv/data:/data:ro",
         "/srv/cache",
     ]
+
+
+def test_source_with_a_slash_and_a_backslash_is_handed_on_as_it_was_judged(
+    task_dir: Path,
+):
+    """On a Windows host it is judged as written, so it is handed on as written."""
+    source = "/srv/../tmp\\x"
+    task = _write_compose(
+        task_dir,
+        "services:\n"
+        "  main:\n"
+        "    volumes:\n"
+        f"      - '{source}:/x'\n"
+        f"      - {{type: bind, source: '{source}', target: /y}}\n",
+    )
+
+    if ON_WINDOWS:
+        with pytest.raises(ValueError, match="docker-socket"):
+            harbor_to_compose_config(task, compose_allow=frozenset({"host-binds"}))
+    config = harbor_to_compose_config(
+        task, compose_allow=frozenset({"docker-socket", "host-binds"})
+    )
+
+    # Another host reads the backslash as part of a file name, and cleans the path.
+    handed_on = source if ON_WINDOWS else "/tmp\\x"
+    mounts = config.services["main"].volumes or []
+    assert [m if isinstance(m, str) else m.source for m in mounts][:2] == [
+        f"{handed_on}:/x",
+        handed_on,
+    ]
+
+
+@pytest.mark.parametrize(
+    "mount,source,target",
+    [
+        ("data:/logs/agent:ro", "data", "/logs/agent"),
+        ("/etc:/logs/agent", "/etc", "/logs/agent"),
+        (r"C:\task\data:/logs/agent", r"C:\task\data", "/logs/agent"),
+        ("C:/task/data:/logs/agent:ro", "C:/task/data", "/logs/agent"),
+        # One field is a container path, with a letter and ``:`` in it or not.
+        ("/logs/agent", None, "/logs/agent"),
+        ("v:/logs/agent", None, "v:/logs/agent"),
+        # Two letters are a volume name.
+        ("vv:/logs/agent", "vv", "/logs/agent"),
+    ],
+)
+def test_short_form_mount_is_split_as_compose_splits_it(
+    mount: str, source: str | None, target: str
+):
+    """A letter and the ``:`` after it stay together, on every host."""
+    assert converters._mount_source(mount) == source
+    assert str(converters._mount_target(mount)) == target
 
 
 @pytest.mark.skipif(not ON_WINDOWS, reason="a drive path is followed on Windows")
