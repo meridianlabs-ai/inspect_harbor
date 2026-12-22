@@ -712,7 +712,7 @@ def _anchor_bind_source(source: str, environment_dir: Path) -> str:
     if is_docker_host_path(source):
         # With a backslash the policy did not clean it, and asked for every
         # grant a path can need.
-        return source if "\\" in source else clean_docker_host_path(source)
+        return clean_docker_host_path(source)
     return os.path.normpath(environment_dir / source)
 
 
