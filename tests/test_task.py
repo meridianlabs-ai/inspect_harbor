@@ -9,6 +9,7 @@ import pytest
 from helpers import make_task
 from inspect_harbor._harbor.models import HealthcheckConfig
 from inspect_harbor._harbor.task import (
+    UnsupportedTaskFeatureError,
     _disambiguate_sample_ids,
     harbor,
     load_harbor_tasks,
@@ -413,6 +414,27 @@ def test_modal_service_count_does_not_need_resource_overrides(
             load()
     else:
         assert load().dataset[0].sandbox.config.services["default"].cpus == 2.0
+
+
+def test_unsupported_features_raise_a_named_error(tmp_path: Path) -> None:
+    """Refused features raise ``UnsupportedTaskFeatureError`` with one reason each."""
+    task_dir = make_task(
+        tmp_path,
+        '[environment]\nos = "windows"\n',
+        test_name="test.bat",
+        dirname="win-task",
+    )
+    (task_dir / "trajectory.json").write_text("{}", encoding="utf-8")
+
+    with pytest.raises(UnsupportedTaskFeatureError) as exc_info:
+        load_harbor_tasks(path=task_dir)
+
+    assert isinstance(exc_info.value, NotImplementedError)
+    reasons = exc_info.value.reasons
+    assert len(reasons) == 2
+    assert reasons[0].startswith("Windows containers") and "win-task" in reasons[0]
+    assert reasons[1].startswith("Prior-context tasks") and "win-task" in reasons[1]
+    assert all(reason in str(exc_info.value) for reason in reasons)
 
 
 def test_load_local_task_disable_verification_threaded_to_constructor():
