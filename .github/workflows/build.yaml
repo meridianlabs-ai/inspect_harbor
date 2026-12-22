@@ -189,8 +189,6 @@ jobs:
           versions: locked
           python-version: "3.12"
           extras: dev
-      - name: Probe file mode
-        run: uv run --no-sync python -c "import os, pathlib; p = pathlib.Path('probe.bin'); p.write_bytes(b'x'); p.chmod(0); print('read after chmod(0):', p.read_bytes()); print('has geteuid:', hasattr(os, 'geteuid'))"
       - name: Run tests
         run: uv run --no-sync pytest -ra --tb=short
       - name: Minimize uv cache
