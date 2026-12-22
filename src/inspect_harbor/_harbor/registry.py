@@ -123,11 +123,14 @@ async def resolve_registry_dataset(
 ) -> list[GitTaskSpec | Path]:
     """Resolve ``name`` or ``name@version`` to its task sources, in registry order.
 
-    Git-hosted tasks come back as ``GitTaskSpec``; tasks given by local path
-    come back as ``Path``.
+    Git-hosted tasks come back as ``remote_only`` ``GitTaskSpec``s, so an entry
+    must name its repository by network URL; tasks given by local path come
+    back as ``Path``.
 
     Raises:
-        ValueError: When the dataset or version is not in the registry.
+        ValueError: When the dataset or version is not in the registry, or a
+            task's ``git_url``, ``git_commit_id`` or ``path`` is not one
+            ``GitTaskSpec`` accepts.
     """
     name, _, version = name_version.partition("@")
     datasets = await load_registry(url=url, path=path, client=client)
@@ -149,6 +152,7 @@ async def resolve_registry_dataset(
                     git_url=task.git_url,
                     path=task.path,
                     git_commit_id=task.git_commit_id,
+                    remote_only=True,
                 )
             )
         else:
