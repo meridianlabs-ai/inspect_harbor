@@ -1,4 +1,4 @@
-r"""What a task's compose file may ask of the machine it runs on.
+"""What a task's compose file may ask of the machine it runs on.
 
 A Harbor task ships its own ``environment/docker-compose.yaml``. Most of what
 such a file says stays inside the task's own containers, and the converter
@@ -27,17 +27,9 @@ Design notes:
   files, and its refusal says that it was not found.
 - A short-form mount is split the way Compose splits it, which keeps a
   single letter and the ``:`` after it together as a Windows drive. Compose
-  reads such a source, or one that starts with two backslashes, as a path. On
-  a Windows host a source that names a drive and a path from its root
-  (``C:\data``, ``C:/data``) is judged like any other path. Every other such
-  source, and all of them on another host, is not one the check can follow,
-  so it needs ``docker-socket`` and ``host-binds`` both.
-- On a Windows host Compose hands a mount source that starts with ``/`` to
-  Docker as written, so it names no file the check can look at. It is judged
-  by its text: the Docker socket and the directories above it as on any
-  host, anything else as a path outside the task. A build context that
-  starts with ``/`` is different: Compose reads it there as a path under
-  its project directory, so it is judged under the task's ``environment/``.
+  reads such a source, or one that starts with two backslashes, as a path. It
+  is not one the check can follow, so it needs ``docker-socket`` and
+  ``host-binds`` both.
 - A mount source that still holds a ``$`` may turn out to be any path, the
   Docker socket included, so it needs ``docker-socket`` and ``host-binds``
   both, and its refusal says that the source is not known. So does a
@@ -99,11 +91,10 @@ Design notes:
 import json
 import logging
 import os
-import posixpath
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Any
 
 from pydantic import TypeAdapter, ValidationError
@@ -497,70 +488,6 @@ def enforce_compose_policy(
     raise ValueError("\n".join(lines))
 
 
-def short_form_fields(mount: str) -> list[str]:
-    """A short-form mount split at ``:`` the way Compose splits it.
-
-    Compose keeps a single letter and the ``:`` after it together, as the
-    start of a Windows drive path.
-    """
-    fields: list[str] = []
-    current = ""
-    for char in mount:
-        if char == ":" and not (len(current) == 1 and current.isalpha()):
-            fields.append(current)
-            current = ""
-        else:
-            current += char
-    return [*fields, current]
-
-
-def is_drive_path(source: str) -> bool:
-    r"""Whether a mount source is a drive path this host can follow.
-
-    True on a Windows host for a drive letter, ``:`` and a path from the
-    drive's root (``C:\data``, ``C:/data``). On any other host such a source
-    names nothing that can be looked at, and neither does ``C:data`` anywhere:
-    Compose joins it to its own project directory.
-    """
-    return (
-        os.name == "nt"
-        and source[:1].isascii()
-        and source[:1].isalpha()
-        and source[1:2] == ":"
-        and source[2:3] in ("\\", "/")
-    )
-
-
-def is_docker_host_path(source: str) -> bool:
-    """Whether a mount source is one this host hands to Docker as written.
-
-    Compose leaves a source that starts with ``/`` as it is on every host. On
-    a Windows host that is no path of the host's own: Docker reads it where
-    its containers run.
-    """
-    return os.name == "nt" and source.startswith("/")
-
-
-def clean_docker_host_path(source: str) -> str:
-    """A source that starts with ``/``, cleaned of ``..`` and doubled slashes as text."""
-    return posixpath.normpath("/" + source.lstrip("/"))
-
-
-def build_path_on_this_host(path: str) -> str:
-    r"""A build context as Compose reads it on this host.
-
-    On a Windows host a path with a root and no drive (``/srv/db``,
-    ``\srv\db``) is not absolute to Compose, which joins it to its project
-    directory. The root is dropped here so that joining it to the task's
-    environment directory gives the same place.
-    """
-    if os.name == "nt":
-        drive, rest = os.path.splitdrive(path)
-        if not drive and rest[:1] in ("/", "\\"):
-            return rest.lstrip("/\\")
-    return path
-
-
 def _unreadable_refusals(compose: Any) -> list[Refusal]:
     """Refusals for each key or value that is not plain YAML.
 
@@ -731,10 +658,7 @@ def _build_reads_outside_task(build: Any, paths: _TaskPaths) -> bool:
     else:
         context, dockerfile = build, None
     context_text = _text(context) if context else "."
-    if _is_url_context(context_text):
-        return True
-    context_text = build_path_on_this_host(context_text)
-    if not paths.inside(context_text):
+    if _is_url_context(context_text) or not paths.inside(context_text):
         return True
     context_dir = paths.clean(context_text)
     return bool(dockerfile) and not paths.inside(_text(dockerfile), context_dir)
@@ -767,7 +691,7 @@ def _mount_grants(
         if mount_type != "bind" or not isinstance(source, str):
             return ["host-binds"], ""
     elif isinstance(mount, str):
-        fields = short_form_fields(mount)
+        fields = _short_form_fields(mount)
         if len(fields) < 2:
             # A container path alone is an anonymous volume. With a ``$``
             # left in it, Compose may make any mount of it.
@@ -783,10 +707,9 @@ def _mount_grants(
         writable_submounts = bool(_SHORT_PROPAGATION.intersection(options))
         if not _is_short_form_path(source):
             return [], ""  # a named volume
-        if _is_windows_path(source) and not is_drive_path(source):
-            # Not a path this host can follow. Compose joins a drive path
-            # without a slash to its project directory, which is not the
-            # task's.
+        if _is_windows_path(source):
+            # Compose joins a drive path without a slash to its project
+            # directory, which is not the task's.
             return unknown, ""
     else:
         return ["host-binds"], ""
@@ -796,8 +719,6 @@ def _mount_grants(
         return [], ""
     if "$" in source:
         return unknown, _NOT_KNOWN
-    if is_docker_host_path(source):
-        return _docker_host_path_grants(source), ""
     judged = _home_path(source) if source.startswith("~") else source
     if judged is None:
         return unknown, ""  # see ``_home_path``
@@ -871,20 +792,21 @@ def _external_network_key(network: Any) -> str | None:
     return None
 
 
-def _docker_host_path_grants(source: str) -> list[str]:
-    """The grants for a source that is handed to Docker as written.
+def _short_form_fields(mount: str) -> list[str]:
+    """A short-form mount split at ``:`` the way Compose splits it.
 
-    Judged by its text alone. A backslash in it may be read as a separator or
-    as part of a name, so such a source is not known.
+    Compose keeps a single letter and the ``:`` after it together, as the
+    start of a Windows drive path.
     """
-    if "\\" in source:
-        return ["docker-socket", "host-binds"]
-    cleaned = PurePosixPath(clean_docker_host_path(source))
-    if cleaned.name == "docker.sock":
-        return ["docker-socket"]
-    if any(PurePosixPath(socket).is_relative_to(cleaned) for socket in _DOCKER_SOCKETS):
-        return ["docker-socket", "host-binds"]
-    return ["host-binds"]
+    fields: list[str] = []
+    current = ""
+    for char in mount:
+        if char == ":" and not (len(current) == 1 and current.isalpha()):
+            fields.append(current)
+            current = ""
+        else:
+            current += char
+    return [*fields, current]
 
 
 def _is_short_form_path(source: str) -> bool:

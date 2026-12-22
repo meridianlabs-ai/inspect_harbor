@@ -1,5 +1,6 @@
 """Tests for JSON registry files (``name@version`` datasets)."""
 
+import asyncio
 import json
 from pathlib import Path, PurePosixPath
 
@@ -12,6 +13,7 @@ from inspect_harbor._harbor.registry import (
     resolve_registry_dataset,
     resolve_version,
 )
+from inspect_harbor._harbor.task import load_harbor_tasks
 
 REGISTRY = [
     {
@@ -47,11 +49,13 @@ AIME_1_0 = [
         git_url="https://github.com/org/repo",
         path=PurePosixPath("tasks/aime_i-9"),
         git_commit_id="a" * 40,
+        remote_only=True,
     ),
     GitTaskSpec(
         git_url="https://github.com/org/repo",
         path=PurePosixPath("tasks/aime_ii-3"),
         git_commit_id=None,
+        remote_only=True,
     ),
 ]
 
@@ -173,6 +177,68 @@ async def test_resolve_registry_dataset_unknown(registry_file: Path) -> None:
         await resolve_registry_dataset("nope", path=registry_file)
     with pytest.raises(ValueError, match="Version '9.9' of dataset 'aime' not found"):
         await resolve_registry_dataset("aime@9.9", path=registry_file)
+
+
+@pytest.mark.parametrize(
+    "entry,match",
+    [
+        ({"git_url": ".", "git_commit_id": "--upload-pack=true"}, "Git commit"),
+        ({"git_url": "https://example.invalid/r", "git_commit_id": "-f"}, "Git commit"),
+        ({"git_url": "."}, "Git URL"),
+        ({"git_url": "repos/tasks"}, "Git URL"),
+        ({"git_url": "/srv/git/tasks"}, "Git URL"),
+        ({"git_url": "file:///srv/git/tasks"}, "Git URL"),
+        ({"git_url": "ext::sh -c true"}, "Git URL"),
+        ({"git_url": "--upload-pack=true"}, "Git URL"),
+    ],
+)
+def test_registry_git_entry_is_validated_before_git_runs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    entry: dict[str, str],
+    match: str,
+) -> None:
+    """A registry names git tasks by network URL and plain revision, or not at all."""
+    registry = tmp_path / "registry.json"
+    task = {"name": "t1", "path": "tasks/t1", **entry}
+    registry.write_text(
+        json.dumps([{"name": "d", "version": "1", "tasks": [task]}]), encoding="utf-8"
+    )
+
+    async def no_subprocess(*args: object, **_: object) -> None:
+        raise AssertionError(f"a subprocess was started: {args}")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", no_subprocess)
+    with pytest.raises(ValueError, match=match):
+        load_harbor_tasks(dataset_name_version="d@1", registry_path=registry)
+
+
+def test_one_rejected_entry_fails_its_dataset(tmp_path: Path) -> None:
+    """A dataset is checked as a whole, before any task filter is applied."""
+    url = "https://example.invalid/org/repo"
+    tasks = [
+        {"name": "good", "path": "tasks/good", "git_url": url, "git_commit_id": "HEAD"},
+        {"name": "bad", "path": "tasks/bad", "git_url": url, "git_commit_id": "a+b"},
+    ]
+    registry = tmp_path / "registry.json"
+    registry.write_text(
+        json.dumps([{"name": "d", "version": "1", "tasks": tasks}]), encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="Git commit"):
+        load_harbor_tasks(
+            dataset_name_version="d@1",
+            registry_path=registry,
+            dataset_task_names=["good"],
+        )
+
+
+async def test_fetched_registry_is_held_to_the_same_git_url_rule() -> None:
+    """A registry fetched by URL names git tasks by network URL, like a local file."""
+    task = {"name": "t1", "path": "tasks/t1", "git_url": "file:///srv/git/tasks"}
+    body = json.dumps([{"name": "d", "version": "1", "tasks": [task]}]).encode()
+    client, _ = _client(body)
+    with pytest.raises(ValueError, match="Git URL"):
+        await resolve_registry_dataset("d@1", client=client)
 
 
 async def test_resolve_registry_dataset_uses_default_url() -> None:

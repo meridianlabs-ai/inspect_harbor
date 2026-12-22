@@ -83,6 +83,10 @@ inspect eval inspect_harbor/harbor \
   --model openai/gpt-5-mini
 ```
 
+A registry entry's `git_url` must be an `http://`, `https://`, `ssh://` or `git://` URL, or an scp-style `[user@]host:path` remote. An entry whose `git_url` is a local repository path or a `file://` URL is rejected, in a registry loaded from a local file as well as one fetched by URL.
+
+Git is told that a registry URL was not typed by the user (`GIT_PROTOCOL_FROM_USER=0`), so git can refuse a registry download over a transport it allows for a `task_git_url`. See the `user` policy under `protocol.allow` in git's configuration documentation.
+
 ## Loading from Git Repositories
 
 You can load tasks directly from git repositories:
