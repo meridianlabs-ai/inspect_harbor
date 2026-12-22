@@ -276,6 +276,13 @@ def test_service_keys_that_reach_past_the_task_need_a_grant(
         ("C:/run/docker.sock:/s", {"docker-socket"} if ON_WINDOWS else NOT_FOLLOWED),
         # No drive has a letter outside A to Z.
         ("\u00e9:/data:/data:ro", NOT_FOLLOWED),
+        # A letter since Unicode 17, and a character that is no letter: neither
+        # is looked up, so the answer is the same on every interpreter.
+        ("\U00010940:/../../../etc:/host-etc:ro", NOT_FOLLOWED),
+        ("\u20ac:/../../../etc:/host-etc:ro", NOT_FOLLOWED),
+        ("./data:\u20ac:/data:ro", set()),
+        # Compose allows no such volume name.
+        ("donn\u00e9es:/data", NOT_FOLLOWED),
         (r"\\server\share:/share:ro", {"docker-socket", "host-binds"}),
         # Not a path on the machine.
         ("data:/data", set()),
@@ -305,6 +312,27 @@ def test_mounts_outside_the_task_or_writable_need_a_grant(
     compose_yaml = f"services:\n  main:\n    volumes:\n      - {entry}\n"
 
     assert _grants(compose_yaml, environment) == expected
+
+
+@pytest.mark.parametrize(
+    "mount",
+    [
+        # Compose reads the source ``/etc`` in each of the first two.
+        r"data\0/etc:/data",
+        r"/data\0/etc:ro",
+        r"./a\0b:/x:ro",
+        r"/data\0/var/run/docker.sock:ro",
+        # One letter written as the two halves of a surrogate pair.
+        r"\ud801\udc00:/../../../etc:/data:ro",
+    ],
+)
+def test_mount_written_with_escapes_compose_may_split_elsewhere_needs_both_grants(
+    task_dir: Path, mount: str
+):
+    """A NUL ends a field to Compose, and a surrogate pair may be one letter."""
+    compose_yaml = f'services:\n  main:\n    volumes:\n      - "{mount}"\n'
+
+    assert _grants(compose_yaml, task_dir / "environment") == NOT_FOLLOWED
 
 
 @pytest.mark.parametrize(
@@ -586,7 +614,13 @@ def test_mount_source_that_cannot_be_followed_is_refused(task_dir: Path):
 
 
 @pytest.mark.parametrize("raises", [True, False], ids=["host-raises", "host-does-not"])
-@pytest.mark.parametrize("key_yaml", ['volumes: ["./a\\0b:/x:ro"]', 'build: "./a\\0b"'])
+@pytest.mark.parametrize(
+    "key_yaml",
+    [
+        'volumes: [{type: bind, source: "./a\\0b", target: /x, read_only: true}]',
+        'build: "./a\\0b"',
+    ],
+)
 def test_source_that_is_not_a_path_is_refused(
     task_dir: Path, key_yaml: str, raises: bool, monkeypatch: pytest.MonkeyPatch
 ):
@@ -1554,6 +1588,11 @@ def test_source_with_a_slash_and_a_backslash_is_handed_on_as_it_was_judged(
         # One field is a container path, with a letter and ``:`` in it or not.
         ("/logs/agent", None, "/logs/agent"),
         ("v:/logs/agent", None, "v:/logs/agent"),
+        # Any one character outside ASCII may be a letter to Compose.
+        ("\U00010940:/data:/logs/agent", "\U00010940:/data", "/logs/agent"),
+        ("\u20ac:/data:/logs/agent", "\u20ac:/data", "/logs/agent"),
+        # In ASCII only a letter is one.
+        ("1:/logs/agent", "1", "/logs/agent"),
         # Two letters are a volume name.
         ("vv:/logs/agent", "vv", "/logs/agent"),
     ],
