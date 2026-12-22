@@ -920,18 +920,22 @@ def _share_log_volumes_with_main(main: ComposeService, volumes: list[str]) -> No
 
 
 def _mount_source(mount: str | ComposeVolumeMount) -> str | None:
-    """The source of a mount; ``None`` for a single-field short-form mount."""
+    """The source of a mount; ``None`` for a single-field short-form mount.
+
+    A short-form mount is split as Compose splits it, so a source with a
+    drive letter is one field.
+    """
     if isinstance(mount, str):
-        parts = mount.split(":")
-        return parts[0] if len(parts) > 1 else None
+        fields = short_form_fields(mount)
+        return fields[0] if len(fields) > 1 else None
     return mount.source
 
 
 def _mount_target(mount: str | ComposeVolumeMount) -> PurePosixPath | None:
-    """The container path of a mount, in either form."""
+    """The container path of a mount, in either form, split as ``_mount_source`` splits."""
     if isinstance(mount, str):
-        parts = mount.split(":")
-        target = parts[1] if len(parts) > 1 else parts[0]
+        fields = short_form_fields(mount)
+        target = fields[1] if len(fields) > 1 else fields[0]
     else:
         target = mount.target
     return PurePosixPath(target) if target else None
