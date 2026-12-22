@@ -30,9 +30,14 @@ from inspect_ai.util._sandbox.compose import (
 from inspect_harbor._harbor.compose_policy import (
     Refusal,
     allows_everything,
+    build_path_on_this_host,
+    clean_docker_host_path,
     compose_refusals,
     enforce_compose_policy,
     image_tag_refusal,
+    is_docker_host_path,
+    is_drive_path,
+    short_form_fields,
 )
 from inspect_harbor._harbor.models import (
     MAIN_SERVICE_NAME,
@@ -672,9 +677,13 @@ def _anchor_bind_sources(config: ComposeConfig, environment_dir: Path) -> None:
     source is made absolute here, as build contexts are. A path, absolute
     ones included, is also cleaned of ``..`` as text: the compose policy
     judged the cleaned path, and a path with a symlink before a ``..`` names
-    another file when it is opened uncleaned. A short-form source that is a
-    volume name, and any source that starts with ``~`` or still holds a
-    ``$``, is left as written.
+    another file when it is opened uncleaned. A short-form mount is split as
+    the policy split it, so a source with a drive letter is cleaned too where
+    the policy judged it as a path. A short-form source that is a volume
+    name, and any source that starts with ``~`` or still holds a ``$``, is
+    left as written. On a Windows host a source that starts with ``/`` is
+    handed to Docker as Compose hands it on, without a drive, cleaned as the
+    policy cleaned it.
     """
     for service in config.services.values():
         if not service.volumes:
@@ -682,25 +691,36 @@ def _anchor_bind_sources(config: ComposeConfig, environment_dir: Path) -> None:
         anchored: list[str | ComposeVolumeMount] = []
         for mount in service.volumes:
             if isinstance(mount, str):
-                source, sep, rest = mount.partition(":")
-                if sep and source.startswith((".", "/")) and "$" not in source:
-                    mount = f"{os.path.normpath(environment_dir / source)}:{rest}"
+                source, *rest = short_form_fields(mount)
+                is_path = source.startswith((".", "/")) or is_drive_path(source)
+                if rest and is_path and "$" not in source:
+                    source = _anchor_bind_source(source, environment_dir)
+                    mount = ":".join([source, *rest])
             elif (
                 mount.type == "bind"
                 and mount.source
                 and "$" not in mount.source
                 and not mount.source.startswith("~")
             ):
-                mount.source = os.path.normpath(environment_dir / mount.source)
+                mount.source = _anchor_bind_source(mount.source, environment_dir)
             anchored.append(mount)
         service.volumes = anchored
+
+
+def _anchor_bind_source(source: str, environment_dir: Path) -> str:
+    """One bind source that is a path, absolute and cleaned."""
+    if is_docker_host_path(source):
+        # With a backslash the policy did not clean it, and asked for every
+        # grant a path can need.
+        return source if "\\" in source else clean_docker_host_path(source)
+    return os.path.normpath(environment_dir / source)
 
 
 def _anchor_build_context(context: str, environment_dir: Path) -> str:
     """One build context, absolute and cleaned when it is a local path."""
     if "$" in context or "://" in context or context.startswith(("git@", "~")):
         return context
-    return os.path.normpath(environment_dir / context)
+    return os.path.normpath(environment_dir / build_path_on_this_host(context))
 
 
 def _without_bind_options(target_and_options: str) -> str:
@@ -900,18 +920,22 @@ def _share_log_volumes_with_main(main: ComposeService, volumes: list[str]) -> No
 
 
 def _mount_source(mount: str | ComposeVolumeMount) -> str | None:
-    """The source of a mount; ``None`` for a single-field short-form mount."""
+    """The source of a mount; ``None`` for a single-field short-form mount.
+
+    A short-form mount is split as Compose splits it, so a source with a
+    drive letter is one field.
+    """
     if isinstance(mount, str):
-        parts = mount.split(":")
-        return parts[0] if len(parts) > 1 else None
+        fields = short_form_fields(mount)
+        return fields[0] if len(fields) > 1 else None
     return mount.source
 
 
 def _mount_target(mount: str | ComposeVolumeMount) -> PurePosixPath | None:
-    """The container path of a mount, in either form."""
+    """The container path of a mount, in either form, split as ``_mount_source`` splits."""
     if isinstance(mount, str):
-        parts = mount.split(":")
-        target = parts[1] if len(parts) > 1 else parts[0]
+        fields = short_form_fields(mount)
+        target = fields[1] if len(fields) > 1 else fields[0]
     else:
         target = mount.target
     return PurePosixPath(target) if target else None
