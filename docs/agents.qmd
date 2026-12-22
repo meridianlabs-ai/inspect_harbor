@@ -76,6 +76,8 @@ For more details:
 
 The `oracle()` solver is useful for verifying that a dataset is correctly configured and solvable. It executes the task's reference solution (`solution/solve.sh` or `solve.bat`) instead of using a model. Like the default agent, it runs the script as the task's `[agent].user`.
 
+When the script exits with a non-zero code, a warning names the sample and the code, and the sample is still scored.
+
 **CLI:**
 
 ```bash
