@@ -4,6 +4,7 @@ import asyncio
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -138,7 +139,12 @@ async def test_unpinned_spec_after_pinned_gets_head_content(
 @pytest.mark.parametrize(
     "link_target,expected",
     [
-        ("/etc/hostname", "relative"),
+        # On Windows a path with no drive letter is not absolute, and the link
+        # is refused as one that does not resolve.
+        (
+            "/etc/hostname",
+            "Invalid git task link" if sys.platform == "win32" else "relative",
+        ),
         ("..", "within the task"),
         ("missing-file", "Invalid git task link"),
         ("instruction.md", None),
@@ -421,9 +427,11 @@ async def test_remote_only_spec_confines_git_to_network_transports(
     """A network URL that git config rewrites to a local repository is refused."""
     url, _ = repo
     remote = "https://example.invalid/org/repo"
+    # A backslash is an escape in git config, so a Windows path is written with "/".
+    local = url.replace("\\", "/")
     config = tmp_path / "gitconfig"
     config.write_text(
-        f'[protocol "file"]\n\tallow = always\n[url "{url}"]\n\tinsteadOf = {remote}\n',
+        f'[protocol "file"]\n\tallow = always\n[url "{local}"]\n\tinsteadOf = {remote}\n',
         encoding="utf-8",
     )
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
@@ -435,6 +443,9 @@ async def test_remote_only_spec_confines_git_to_network_transports(
         await download_git_tasks([confined], overwrite=True)
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="a directory name cannot hold ':' on Windows"
+)
 async def test_remote_only_spec_naming_a_local_directory_is_refused_by_git(
     repo: tuple[str, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -477,7 +488,7 @@ async def test_remote_only_spec_and_a_url_rewritten_to_a_helper(
     remote = "https://example.invalid/org/repo"
     config = tmp_path / "gitconfig"
     config.write_text(
-        f'{policy}[url "{helper}::touch {canary} "]\n\tinsteadOf = {remote}\n',
+        f'{policy}[url "{helper}::touch {canary.as_posix()} "]\n\tinsteadOf = {remote}\n',
         encoding="utf-8",
     )
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
@@ -530,7 +541,8 @@ async def test_remote_only_spec_follows_the_users_transport_policy(
     config_file = tmp_path / "gitconfig"
     config_file.write_text(config, encoding="utf-8")
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config_file))
-    monkeypatch.setenv("GIT_SSH_COMMAND", str(ssh))
+    # Git hands the command to a shell, where a backslash is an escape.
+    monkeypatch.setenv("GIT_SSH_COMMAND", ssh.as_posix())
     if inherited is None:
         monkeypatch.delenv("GIT_ALLOW_PROTOCOL", raising=False)
     else:
