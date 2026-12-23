@@ -1,5 +1,6 @@
 """Solvers for Harbor tasks in Inspect AI."""
 
+import logging
 from pathlib import Path
 
 from inspect_ai.agent import as_solver, react
@@ -13,6 +14,8 @@ from inspect_harbor._harbor.sandbox_utils import (
     resolve_env_vars,
     resolve_exec_user,
 )
+
+logger = logging.getLogger(__name__)
 
 # The ``task.toml`` setting both solvers take their user from.
 _AGENT_USER_SETTING = "[agent].user"
@@ -52,7 +55,12 @@ def default_agent() -> Solver:
 
 @solver
 def oracle() -> Solver:
-    """Solver that runs the reference solution script instead of using an LLM."""
+    """Solver that runs the reference solution script instead of using an LLM.
+
+    A script that exits with a non-zero code is logged as a warning, and the
+    sample goes on to scoring: Harbor records such an exit and still counts
+    the reward.
+    """
 
     async def solve(state: TaskState, generate: Generate) -> TaskState:  # noqa: ARG001
         solution_dir = state.metadata.get("solution_dir")
@@ -93,11 +101,17 @@ def oracle() -> Solver:
                 f"Solve path {solve_path} is not relative to solution directory {solution_dir}"
             ) from e
 
-        await sandbox().exec(
+        result = await sandbox().exec(
             ["bash", "-l", container_solve_path],
             env=solution_env,
             user=user,
         )
+        if result.returncode != 0:
+            # Inspect puts the sample's id in front of the message. The
+            # script's output is left out: it can hold [solution].env values.
+            logger.warning(
+                "The oracle's solution script exited with code %s", result.returncode
+            )
 
         # We don't cleanup /solution directory: some tasks require the scorer to access
         # files written by the oracle to this directory (e.g., harbor-datasets/ds1000).
