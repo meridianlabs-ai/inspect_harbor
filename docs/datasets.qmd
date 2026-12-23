@@ -108,6 +108,7 @@ Registry datasets with tasks that need a grant, from up to 20 tasks sampled from
 | `grafana/o11y-bench` | `external-resources` |
 | `handshake-ai/atlas-finance` | `capabilities` |
 | `orca-bench/orca-bench`, `orca-bench/orca-bench-verified` | `privileged,docker-socket,host-binds` |
+| `sregym/sregym-2.0` | `capabilities,security-opt` |
 | `xlang-ai/osworld-verified` | `devices,capabilities,external-resources` |
 | `yanagiorigami/frontier-cs`, with `FRONTIER_CS_ALGORITHMIC_PATH` set | `privileged,host-binds` |
 
