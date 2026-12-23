@@ -280,9 +280,14 @@ def test_service_keys_that_reach_past_the_task_need_a_grant(
         # is looked up, so the answer is the same on every interpreter.
         ("\U00010940:/../../../etc:/host-etc:ro", NOT_FOLLOWED),
         ("\u20ac:/../../../etc:/host-etc:ro", NOT_FOLLOWED),
-        ("./data:\u20ac:/data:ro", set()),
-        # Compose allows no such volume name.
-        ("donn\u00e9es:/data", NOT_FOLLOWED),
+        # After the source it decides whether ``ro`` is an option.
+        ("./data:\u20ac:v:ro", NOT_FOLLOWED),
+        ("./data:\u00e9:v:ro", NOT_FOLLOWED),
+        ("./data:\u20ac:ro", NOT_FOLLOWED),
+        ("./data:/x:\u00e9:ro", NOT_FOLLOWED),
+        # Not alone before the ``:``, so no drive letter.
+        ("./data:/\u20ac:ro", set()),
+        ("\u00e9t\u00e9:/data", set()),
         (r"\\server\share:/share:ro", {"docker-socket", "host-binds"}),
         # Not a path on the machine.
         ("data:/data", set()),
@@ -322,14 +327,12 @@ def test_mounts_outside_the_task_or_writable_need_a_grant(
         r"/data\0/etc:ro",
         r"./a\0b:/x:ro",
         r"/data\0/var/run/docker.sock:ro",
-        # One letter written as the two halves of a surrogate pair.
-        r"\ud801\udc00:/../../../etc:/data:ro",
+        # Compose mounts this one writable.
+        r"./data:/x:ro,z\0rw",
     ],
 )
-def test_mount_written_with_escapes_compose_may_split_elsewhere_needs_both_grants(
-    task_dir: Path, mount: str
-):
-    """A NUL ends a field to Compose, and a surrogate pair may be one letter."""
+def test_short_form_mount_with_a_nul_needs_both_grants(task_dir: Path, mount: str):
+    """A NUL ends a field to Compose, as a ``:`` does."""
     compose_yaml = f'services:\n  main:\n    volumes:\n      - "{mount}"\n'
 
     assert _grants(compose_yaml, task_dir / "environment") == NOT_FOLLOWED
@@ -1588,11 +1591,6 @@ def test_source_with_a_slash_and_a_backslash_is_handed_on_as_it_was_judged(
         # One field is a container path, with a letter and ``:`` in it or not.
         ("/logs/agent", None, "/logs/agent"),
         ("v:/logs/agent", None, "v:/logs/agent"),
-        # Any one character outside ASCII may be a letter to Compose.
-        ("\U00010940:/data:/logs/agent", "\U00010940:/data", "/logs/agent"),
-        ("\u20ac:/data:/logs/agent", "\u20ac:/data", "/logs/agent"),
-        # In ASCII only a letter is one.
-        ("1:/logs/agent", "1", "/logs/agent"),
         # Two letters are a volume name.
         ("vv:/logs/agent", "vv", "/logs/agent"),
     ],

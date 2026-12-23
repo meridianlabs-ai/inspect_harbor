@@ -33,9 +33,9 @@ Design notes:
   source, and all of them on another host, is not one the check can follow,
   so it needs ``docker-socket`` and ``host-binds`` both.
 - Which characters outside ASCII are letters depends on the Unicode version,
-  and Compose's need not be this interpreter's. Any one of them is taken as a
-  drive letter here. A volume name is ASCII only to Compose, so a short-form
-  source with such a character in it that is not a path needs both grants.
+  and Compose's need not be this interpreter's. Where one of them stands alone
+  before a ``:`` in a short-form mount, the split is not taken as known, so
+  the mount needs both grants.
 - Compose ends a field of a short-form mount at a NUL as well as at a ``:``,
   so a mount with a NUL in it needs both grants.
 - On a Windows host Compose hands a mount source that starts with ``/`` to
@@ -106,6 +106,7 @@ import json
 import logging
 import os
 import posixpath
+import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
@@ -186,6 +187,9 @@ _READ_ONLY_RECURSIVE = frozenset({"enabled", "disabled", "readonly"})
 _SHORT_PROPAGATION = frozenset(
     {"shared", "slave", "rshared", "rslave"}
 )  # short-form options other than the private modes
+# One character outside ASCII alone before a ``:`` in a short-form mount, which
+# Compose may read as a drive letter.
+_MAY_BE_DRIVE = re.compile(r"(?:^|:)[^\x00-\x7f]:")
 _INSIDE_NETWORK_MODES = frozenset({"", "bridge", "none", "default"})
 # What a GPU request may say (the NVIDIA runtime's capability names).
 _GPU_CAPABILITIES = frozenset({"gpu", "nvidia", "compute", "utility"})
@@ -507,13 +511,12 @@ def short_form_fields(mount: str) -> list[str]:
     """A short-form mount split at ``:`` the way Compose splits it.
 
     Compose keeps a single letter and the ``:`` after it together, as the
-    start of a Windows drive path. So is any single character outside ASCII
-    here (see ``_may_be_drive_letter``).
+    start of a Windows drive path.
     """
     fields: list[str] = []
     current = ""
     for char in mount:
-        if char == ":" and not (len(current) == 1 and _may_be_drive_letter(current)):
+        if char == ":" and not (len(current) == 1 and current.isalpha()):
             fields.append(current)
             current = ""
         else:
@@ -774,8 +777,8 @@ def _mount_grants(
         if mount_type != "bind" or not isinstance(source, str):
             return ["host-binds"], ""
     elif isinstance(mount, str):
-        if "\0" in mount:
-            return unknown, ""  # Compose ends a field there too
+        if "\0" in mount or _MAY_BE_DRIVE.search(mount):
+            return unknown, ""  # Compose may split it elsewhere
         fields = short_form_fields(mount)
         if len(fields) < 2:
             # A container path alone is an anonymous volume. With a ``$``
@@ -791,8 +794,7 @@ def _mount_grants(
         read_only = known and access[-1:] == ["ro"]
         writable_submounts = bool(_SHORT_PROPAGATION.intersection(options))
         if not _is_short_form_path(source):
-            # A volume name, which Compose allows in ASCII only.
-            return ([] if source.isascii() else unknown), ""
+            return [], ""  # a named volume
         if _is_windows_path(source) and not is_drive_path(source):
             # Not a path this host can follow. Compose joins a drive path
             # without a slash to its project directory, which is not the
@@ -905,20 +907,8 @@ def _is_short_form_path(source: str) -> bool:
 
 
 def _is_windows_path(source: str) -> bool:
-    """Whether Compose may read a source as a Windows drive or network path."""
-    return source.startswith(r"\\") or (
-        _may_be_drive_letter(source[:1]) and source[1:2] == ":"
-    )
-
-
-def _may_be_drive_letter(char: str) -> bool:
-    """Whether Compose may read a character before a ``:`` as a drive letter.
-
-    Compose asks its own Unicode tables what a letter is. The interpreter's
-    may be of another version, so they are asked about ASCII only, and any
-    other character may be a letter.
-    """
-    return not char.isascii() or char.isalpha()
+    """Whether Compose reads a source as a Windows drive or network path."""
+    return source.startswith(r"\\") or (source[:1].isalpha() and source[1:2] == ":")
 
 
 def _is_url_context(context: str) -> bool:
