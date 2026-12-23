@@ -978,3 +978,17 @@
 - modal/modal-bench
 - rl-ai/python-calibration
 - thinkymachines/tinkerbench
+# The whole Reactive Labs account, until #187 lands (maintainer decision,
+# 2026-12-23). Of the 55 sets listed by slug above, 54 were excluded for
+# needing #187. So do two that this pattern is the only entry for, where
+# every task sets environment_mode = "separate" for its verifier:
+# - computational-biology: 100 tasks -> [Science, Biology]
+# - zero-trust-security: 100 tasks -> [Cybersecurity, Coding]
+# The 55th, database-operations, has a shared verifier and waits on the
+# oracle run its note above asks for. This pattern holds it as well, so
+# listing it takes that oracle run and either the end of this pattern or
+# a narrower one.
+# The slugs above stay for their notes. When #187 lands, remove this
+# pattern and triage every reactive-labs set, since sets published after
+# this date were never looked at.
+- reactive-labs/*
