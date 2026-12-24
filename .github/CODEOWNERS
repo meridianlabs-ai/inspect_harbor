@@ -5,5 +5,5 @@
 # without affecting normal feature PRs. Pair with the branch ruleset's
 # "Require review from Code Owners".
 
-/CHANGELOG.md                    @alexandraabbas @jjallaire @dragonstyle
-/.release-please-manifest.json   @alexandraabbas @jjallaire @dragonstyle
+/CHANGELOG.md                    @alexandraabbas @dragonstyle
+/.release-please-manifest.json   @alexandraabbas @dragonstyle

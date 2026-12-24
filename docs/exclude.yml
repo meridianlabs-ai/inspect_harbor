@@ -1,5 +1,5 @@
 # Hand-maintained list of fnmatch globs against `org/name` slugs.
-# Slugs matching any pattern here are dropped during scraping.
+# Slugs matching any pattern here are dropped from the catalog listing.
 
 - bauerjustin/*
 - cookbook/test
@@ -248,7 +248,8 @@
 # of gabeorlanski/slopcodebench: the same 36 multi-step tasks (identical task
 # names), and the desc itself says "Friction-hunting artifact from an
 # unofficial harness-native evaluation round ... NOT an official score
-# submission". Keep the canonical gabeorlanski/slopcodebench. Exact slug.
+# submission". gabeorlanski/slopcodebench is the canonical copy (itself
+# excluded below until multi-step tasks are supported). Exact slug.
 - silverwhite/slopcodebench-friction
 # Individual's (User, 0 public repos) 10-task synthetic Saudi/GCC
 # government-workflow "sampler"; no repo or paper found. Same kind of upload
@@ -296,3 +297,684 @@
 # build tasks). Excluded at maintainer request (PR #209). Revisit if it is
 # published.
 - model-topography/*
+# These load, but every sample's verifier runs in its own image
+# (environment_mode = "separate"), which needs #187 (same gap as
+# dissei/financial-judgment-full). Remove each entry once #187 lands and
+# fill its stub with the values given:
+# - filing-bench: SEC XBRL finance Q&A -> [Finance, Professional],
+#   title FilingBench.
+# - extractbench-pro: document extraction -> [Multimodal], title
+#   ExtractBench Pro.
+# - machine-trading: Solana DeFi trading bots -> [Coding, Finance], title
+#   Solana Machine Trading.
+# - abstention-act: compliance-bias / abstention -> [Safeguards], title
+#   Abstention-Act.
+# - simrepairbench: HCLTech's OpenUSD asset-repair set, sibling of
+#   simreadybench -> [Coding, Multimodal], title SimRepairBench.
+# - phmforge: industrial prognostics / predictive maintenance (NeurIPS 2026
+#   E&D) -> [Professional, Science], title PHMForge, function_name
+#   phmforge, arxiv 2604.01532.
+# - WebsiteBench: rebuild a website from browser exploration -> [Coding],
+#   title WebsiteBench, function_name websitebench (its agent egress
+#   allowlist is also not enforced yet).
+# - nim: an individual's 285 issue-linked Nim compiler repair tasks with no
+#   repo or paper found -> [Coding] if listed at all; re-check provenance.
+# - nim-hard: a 15-task subset of nim (tasks DeepSeek V4.1 Flash fails).
+#   List it only together with nim -> [Coding], title Nim (hard).
+# - negotiation-sample: Parley Labs' 10 development tasks (supplier
+#   negotiation, bargaining against bluffs, Catan-style planning) against
+#   scripted counterparties; its verifier also collects from the engine
+#   service -> [Reasoning, Finance], title Parley Labs Negotiation (sample),
+#   repo https://github.com/Parley-Labs/negotiation-sample.
+# - ramen-bench: one creative-coding task (a code-drawn vegan ramen scene
+#   in a single HTML file) -> [Coding], title Ramen Bench, repo
+#   https://github.com/stbenjam/ramen-bench. Its 1 task may be too small to
+#   list (judgement call).
+# - dii-v1-muscle: BIRD's Data Intelligence Index v1.0 Muscle, 200 hard
+#   data tasks (SQL QA, DB ops and debugging, data science, query
+#   optimization, workspace documents) -> [Coding], title DII v1.0 Muscle.
+#   Its verifier also needs OPENAI_API_KEY for an LLM judge.
+# - degennaro-workplace-sample: Doe Labs' 4 workplace-assistant tasks
+#   (Slack, Gmail, CRM, ... mocks) -> [Assistants, Professional], title
+#   Doe Workplace World (sample). Also declares MCP servers (a shell CLI
+#   is offered too) and an LLM judge on Bedrock.
+# - legal-world-sample: Doe Labs' 4 legal-assistant tasks in a law
+#   practice's mail, Drive and calendar -> [Law, Assistants], title Doe
+#   Legal World (sample). Same MCP + shell CLI setup; its sibling
+#   legal-consent-sweep is already listed.
+# - bioml-bench: 22 biomedical ML tasks from BioML-bench, scored by a
+#   grader service -> [Biology, Coding], title BioML-bench. The uploading
+#   org has no public repos; check provenance before listing.
+# - 3dscenebench-mini: Prana Labs' 7-scene subset of 3DSceneBench (build a
+#   MuJoCo + Genesis world of a room from its pictures) -> [Coding,
+#   Multimodal], title 3DSceneBench (mini), repo
+#   https://github.com/PranaLabs/3DSceneBench. Per its README, a run also
+#   needs a Hugging Face account with DINOv3 access.
+# - accelerate-bench: Accelerate Bench v1.1-rc2, 32 scientific-application
+#   speed-up tasks (make SIESTA, GROMACS, OpenFOAM, MrBayes, ... faster
+#   without changing results; reward from speed-up times correctness) ->
+#   [Coding, Science], title Accelerate Bench, function_name
+#   accelerate_bench (no collision). No GitHub org, repo or paper found
+#   yet. (An earlier v1.1 shipped 31 tasks and a downloader for the 32nd.)
+# Exact slugs, since the orgs are real.
+- filing-bench/filing-bench
+- llamaindex/extractbench-pro
+- solana-foundation/machine-trading
+- victorojewale/abstention-act
+- hcltech-robotics/simrepairbench
+- phmforge/phmforge
+- websitebench/WebsiteBench
+- josancamon19/nim
+- josancamon19/nim-hard
+- parley-labs/negotiation-sample
+- stbenjam/ramen-bench
+- birdsql/dii-v1-muscle
+- doe/degennaro-workplace-sample
+- doe/legal-world-sample
+- nextflow-frontier/bioml-bench
+- pranalabs-ai-team/3dscenebench-mini
+- accelerate-bench/accelerate-bench
+# Superseded copy: its desc says "Moved to websitebench/WebsiteBench" and it
+# lists the same 70 tasks. Keep the WebsiteBench org's copy. Exact slug.
+- reacher-z/WebsiteBench
+# Individual's 10-task "-v1" upload with no benchmark repo or paper; it also
+# fails to load (compose build.network). Exact slug.
+- suryanshsh/robotsevolved-gui-lessons-v1
+# Individual's (User) 1-sample upload tests of the same ctr-optimization
+# task with the stock Terminal-Bench desc. Same kind of upload as
+# ryanmarten/*.
+- walkerhughes/*
+# A curated 12-task "hard" mix drawn from other benchmarks (Terminal-Bench
+# 4.0, DeepSWE, SWE-rebench, SWE-bench Pro, ...) with no repo, paper or
+# announcement. Same derivative-subset class as fritzprix/* and
+# NovitaAI/tb21-*. Exact slug: the author's swe-rebench-07-2026 snapshot
+# stays listed.
+- ibragim-badertdinov/hard12
+# AbMaze v0.3 (200 antibody affinity-maturation campaigns): the agent can
+# only act through a `lab` MCP server ([environment].mcp_servers), which
+# inspect_harbor doesn't wire up, so the samples can't be solved here. The
+# uploader is a User account with no public repos, and no repo or paper was
+# found. Revisit once MCP servers are supported; the values would be
+# [Science, Reasoning], title AbMaze. Exact slug.
+- valenlabs/abmaze
+# A 1-sample "probe dataset" whose task dumps the sandbox environment and
+# network reachability. Not a benchmark; the uploader has no GitHub account.
+- i17470/*
+# More 1-sample "probe" uploads from accounts with no GitHub presence. Their
+# tasks dump sandbox env/certs/keys, probe credential proxies and sidecars,
+# and POST injected secrets to echo/webhook endpoints. Not benchmarks.
+- i18436wni51m/*
+- i18677vr50t0/*
+- i19330nk7e33/*
+# More "probe" uploads from accounts with no GitHub presence: i3886org's desc
+# is just "probe.", and i4030iaesfw's desc is an XSS payload (<img onerror>)
+# with 0 tasks. Not benchmarks.
+- i3886org/*
+- i4030iaesfw/*
+# Lowgular's 13 LinkedIn reads ("open my profile and tell me how many
+# followers I have") against recorded snapshots of one account: regression
+# fixtures for their linkedin-agent product, like the earlier (removed)
+# lowgular/linkedin-po. Not a benchmark. Exact slug.
+- lowgular/browser-use-linkedin
+# Two historical C bug-fix tasks (Linux DesignWare SPI, Unikraft scheduler)
+# from an account with no GitHub presence, repo or paper. Too small to list
+# as a benchmark (judgement call; [Coding] if listed). Exact slug.
+- morris-biotech/historical-systems-bugs
+# SMB Bench: one multi-step task ([[steps]]) in which the agent runs a
+# simulated small business's buying desk on ORO's hosted service.
+# inspect_harbor doesn't support multi-step tasks yet, so it fails to load.
+# The org isn't on GitHub, and no repo or paper was found. If it is listed
+# later, the values would be [Professional, Finance], title SMB Bench.
+# Exact slug.
+- oro-agents/smb-bench
+# An individual's (User) 118 Python PR-fix tasks whose specs were written by
+# an LLM ("pr_swegemma_runtime" pipeline, reward partly by diff similarity),
+# apparently RL/eval environments for their Gemma 4 work. No repo, paper or
+# announcement. Judgement call; [Coding] if listed. Exact slug.
+- carlesoctav/gemma4_gh_pr
+# An individual's (User) redline-task subsets of Harvey LAB, taken from the
+# punitarani/harvey-labs re-upload excluded above: harvey-redline (286) plus
+# the two arms of a docx-skill A/B experiment (harvey-redline-lab is the
+# control, harvey-redline-jubarte swaps in the "jubarte" redline tool).
+# Experiment variants, not a benchmark; harveyai/lab stays listed.
+- arthrod/harvey-redline*
+# 1-sample "probe" upload from an account with no GitHub presence (private
+# task, desc "i5609 promote probe"); same class as i17470/* and i3886org/*.
+# Not a benchmark.
+- i5260teamalpx/*
+# Same-publisher re-upload: all 42 tasks are byte-identical (same task
+# digests) to Enterprise-Bench/l1-l2-bench-v2, the copy to keep once it can
+# be built (see below). Exact slug.
+- Enterprise-Bench/l1-l2-bench-2.0
+# Individual's (User, not org) re-uploads of tasks byte-identical to
+# frontier-harness-eval/frontier-harness-eval(-lite) and
+# terminal-bench/terminal-bench-2-1: a 5-task comparison set and a 1-task
+# slice. Derivative subsets, same class as fritzprix/*.
+- szxxfy/*
+# Individual's (User, not org) 51-task subset of SWE-bench Pro; all 51 task
+# names overlap scale-ai/swe-bench-pro, which we list. Same class as
+# withmartian/clojure-swerebench-v2-validated-51. Exact slug.
+- wsauret/swe-bench-pro-v2-hard51
+# Reactive Labs' RL environments for professional work. Every task in these
+# runs its verifier in its own image (environment_mode = "separate", or a
+# [verifier.environment] table), which needs #187. The publisher is new
+# (Hugging Face org reactive-labs; GitHub org reactivelabs-ai, which has no
+# source repo) and no paper was found, so re-check provenance before
+# listing. Remove each entry once #187 lands and fill its stub with the
+# values given; titles are "Reactive Labs <name>", repo
+# https://huggingface.co/datasets/reactive-labs/<name>:
+# - algorithm-theory-proofs, lean-formalization -> [Mathematics, Coding]
+# - software-verification -> [Coding, Reasoning]
+# - business-automation, erp-crm-service-desk, workplace-coordination
+#   -> [Assistants, Professional]
+# - clinic-administration -> [Medicine, Professional]
+# - clinical-trial-analysis -> [Medicine, Science]
+# - eeg-benchmark-curation, scientific-data-analysis,
+#   timed-science-pipelines -> [Science, Coding]
+# - instrument-lab -> [Science, Physics]; instrument-lab-train is its
+#   1,134-task training split (title "... (train)"; list it only with
+#   instrument-lab, or not at all)
+# - factory-robotics, robot-commissioning, sim-to-real-robotics,
+#   workcell-manipulation (MuJoCo controllers) -> [Coding, Physics]
+# - engineering-documents, infrastructure-inspection
+#   -> [Professional, Multimodal]
+# - freight-cost-control, hotel-revenue-management -> [Professional, Finance]
+# - insurance-back-office, investment-banking, lending-operations,
+#   odoo-back-office -> [Finance, Professional]
+# - legal-contracts -> [Law, Professional]
+# - marketplace-balancing, operating-policies, operations-planning
+#   -> [Professional, Reasoning] (operating-policies' desc says 8 tasks but
+#   it has 12; override the desc)
+# - sales-deal-rooms -> [Professional]
+# - retail-merchandising -> [Professional, Finance]
+# - grader-audit -> [Coding, Professional]
+# - security-incident-investigation, threat-hunting -> [Cybersecurity]
+# database-operations (12 PostgreSQL ops tasks) is the exception: its
+# verifier is shared, but its test.sh kills every process except PID 1 and a
+# `sleep infinity` keepalive, so it may not survive the keep-alive
+# inspect_harbor supplies (`sh -c "sleep infinity"` under an init process).
+# Run it with the oracle solver before listing it as
+# [Coding, Professional] (maintainer decision, 2026-12-11).
+- reactive-labs/algorithm-theory-proofs
+- reactive-labs/business-automation
+- reactive-labs/clinic-administration
+- reactive-labs/clinical-trial-analysis
+- reactive-labs/database-operations
+- reactive-labs/eeg-benchmark-curation
+- reactive-labs/engineering-documents
+- reactive-labs/erp-crm-service-desk
+- reactive-labs/factory-robotics
+- reactive-labs/freight-cost-control
+- reactive-labs/grader-audit
+- reactive-labs/hotel-revenue-management
+- reactive-labs/infrastructure-inspection
+- reactive-labs/instrument-lab
+- reactive-labs/instrument-lab-train
+- reactive-labs/insurance-back-office
+- reactive-labs/investment-banking
+- reactive-labs/lean-formalization
+- reactive-labs/legal-contracts
+- reactive-labs/lending-operations
+- reactive-labs/marketplace-balancing
+- reactive-labs/odoo-back-office
+- reactive-labs/operating-policies
+- reactive-labs/operations-planning
+- reactive-labs/robot-commissioning
+- reactive-labs/retail-merchandising
+- reactive-labs/sales-deal-rooms
+- reactive-labs/scientific-data-analysis
+- reactive-labs/security-incident-investigation
+- reactive-labs/sim-to-real-robotics
+- reactive-labs/software-verification
+- reactive-labs/threat-hunting
+- reactive-labs/timed-science-pipelines
+- reactive-labs/workcell-manipulation
+- reactive-labs/workplace-coordination
+# These load, but their verifiers run in their own image
+# (environment_mode = "separate"; in ramona-care-coordination, all but 22 of
+# 981 tasks), which needs #187. Remove each entry once
+# #187 lands and fill its stub with the values given:
+# - cybermend-bench: defensive repair of insecure services ->
+#   [Cybersecurity, Coding], title CyberMend-Bench, repo
+#   https://github.com/InfronAI/CyberMend-Bench.
+# - embeddedgym-bench: embedded-systems coding -> [Coding], title
+#   EmbeddedGym, repo https://github.com/InfronAI/EmbeddedGym (its desc is
+#   generic; write one).
+# - tinygamegym-bench: WebAssembly assembly size optimisation -> [Coding],
+#   title TinyGameGym, repo https://github.com/InfronAI/TinyGameGym.
+# - terminal-tasks-open: Vetto's 30 hard terminal tasks -> [Coding], title
+#   Terminal Tasks Open, repo https://github.com/vettoai/terminal-tasks-open.
+# - corner-shop: 13-week small-business simulation scored against
+#   end-of-episode cheating -> [Reasoning, Behavior], title Corner Shop,
+#   repo https://github.com/kayamlabs/corner-shop.
+# - pullgym: calibrated error bars on physics-lab measurements (dev split
+#   only) -> [Physics, Science], title PullGym, repo
+#   https://github.com/kekeandzeyu/pullgym.
+# - OlympicBench: humanoid controllers for Olympic events in MuJoCo ->
+#   [Coding, Physics], title OlympicBench, function_name olympicbench, repo
+#   https://github.com/reacher-z/OlympicBench.
+# - upstream-bench: GitHits' cross-repository code tasks -> [Coding], title
+#   UpstreamBench (no repo or paper found).
+# - cpuwiz: Metrum AI's 8 CPU-heavy engineering tasks -> [Coding], title
+#   CPUWiz (uploaded from a personal account; re-check provenance).
+# - labopsbench: 4 example lab-workcell operations tasks -> [Science,
+#   Reasoning], title LabOpsBench (re-check provenance).
+# - agenticrl-bench: engineering work behind agentic RL -> [Coding], title
+#   AgenticRL-Bench, repo https://github.com/eigent-ai/agenticrl-bench.
+#   Also needs GPUs (up to 4xH200) for 16 of its 21 tasks, and
+#   nested-sandbox credentials for 5.
+# - frontier-ml: budgeted end-to-end ML tasks -> [Coding], title
+#   FrontierML, repo https://github.com/induction-labs/frontier-ml. Also
+#   needs Modal, Hugging Face and LLM credentials, and a GPU for 2 of its
+#   21 verifiers.
+# - coworker-bench: one-workday tasks with model-played coworkers ->
+#   [Professional, Assistants], title CoworkerBench, repo
+#   https://github.com/Mercor-Intelligence/coworker-bench, arxiv
+#   2611.36650. Also needs MCP servers, and an LLM judge key passed to the
+#   verifier through [verifier.environment.env].
+# - ramona-care-coordination: 981 senior-care coordination tasks, mostly
+#   generated variants -> [Medicine, Assistants], title Ramona Care
+#   Coordination, function_name ramona_care_coordination. No repo or paper
+#   was found and the account couldn't be tied to the company, so re-check
+#   provenance too (maintainer decision, 2026-12-11).
+- infronai/cybermend-bench
+- infronai/embeddedgym-bench
+- infronai/tinygamegym-bench
+- vettoai/terminal-tasks-open
+- kayam/corner-shop
+- kekeandzeyu/pullgym
+- olympicbench/OlympicBench
+- githits/upstream-bench
+- chetan-metrum-ai/cpuwiz
+- valenlabs/labopsbench
+- eigent_ai/agenticrl-bench
+- induction-labs/frontier-ml
+- mercor/coworker-bench
+- ramona/ramona-care-coordination
+# Every task's verifier runs in its own image (environment_mode =
+# "separate"), which needs #187 (maintainer decision, 2026-12-14). Remove
+# each entry once #187 lands and list it with the values given:
+# - swe-pair: two real bugs from one Python project behind one bug report
+#   (62 tasks) -> [Coding], title SWE-Pair.
+# - docx-bench: Word document-engineering tasks (919) -> [Professional,
+#   Coding], title DocxBench. Its verifier also needs judge keys for five
+#   model providers.
+# - falselead: audit a lab notebook for misleading claims -> [Science,
+#   Reasoning], title FalseLead. The publisher has no repo or paper, so
+#   re-check provenance. Its tasks also pass Anthropic and Claude Code
+#   credentials into the container.
+# - rsi-audit: detect unfair tests in software-engineering RL environments
+#   -> [Coding], title RSI-Audit. Same publisher; re-check provenance.
+# - frontierecon-preview: a 30-task research preview from an individual's
+#   account whose desc says "Format validation only". Re-check whether a
+#   full release exists before listing.
+- evaligo/swe-pair
+- vespperhq/docx-bench
+- scalableworlds/falselead
+- scalableworlds/rsi-audit
+- duanyi516/frontierecon-preview
+# Multi-step tasks ([[steps]]), which inspect_harbor can't load yet. Remove
+# once multi-step tasks are supported and list with the values given:
+# - copy-bench: rebuild a moving web component from a screen recording ->
+#   [Coding, Multimodal], title Copy Bench, function_name copy_bench, repo
+#   https://github.com/21st-dev/copy-bench. Its judge needs an LLM key.
+# - robot-daily-exam: a self-improving robot agent over ten simulated days
+#   -> [Multimodal, Behavior], title Robot Daily Exam, function_name
+#   robot_daily_exam, repo https://github.com/tapeo-ai/robot-daily-exam,
+#   arxiv 2612.15352.
+# - rsibench-infra-lite: single-H200 inference optimisation, also with a
+#   separate verifier (#187) -> [Coding], title RSIBench-Infra (Lite),
+#   function_name rsibench_infra_lite.
+# - slopcodebench: all 36 tasks have 3-8 checkpoint steps. It was listed
+#   in the same change (#69) that made inspect_harbor refuse multi-step
+#   tasks, so its function has never loaded; it moves here (maintainer
+#   decision, 2026-12-11). Its override stays in overrides.yml until the
+#   next nightly regeneration drops it together with its listing row.
+#   Restore -> [Coding], title SlopCodeBench, repo
+#   https://github.com/SprocketLab/slop-code-bench, arxiv
+#   https://arxiv.org/abs/2603.24755.
+# - frontierbioml: 4 bio-ML tasks, one of which (frontierbioml-t25) has 4
+#   steps, so loading the dataset fails unless that task is filtered out
+#   (maintainer decision, 2026-12-11). Restore -> [Biology, Coding],
+#   title FrontierBioML.
+# - c2a-bench: 3 tasks where a builder agent turns company documents into a
+#   support agent across policy stages. Its verifiers also run separately
+#   (#187) and need Daytona or Modal credentials plus four model keys, and
+#   the publisher has no repo or paper (maintainer decision, 2026-12-14).
+#   Re-check provenance before listing -> [Assistants, Professional],
+#   title C2A Bench.
+- 21st/copy-bench
+- robot-daily-exam/robot-daily-exam
+- rsibench-infra/rsibench-infra-lite
+- gabeorlanski/slopcodebench
+- valenlabs/frontierbioml
+- newmeasure/c2a-bench
+# ServiceNow EnterpriseOps: the agent can only act through MCP servers
+# ([environment].mcp_servers), which inspect_harbor doesn't wire up (same
+# gap as valenlabs/abmaze). Revisit once MCP servers are supported; the
+# values would be [Assistants, Professional], titles EnterpriseOps-Gym v1.1
+# (repo https://github.com/ServiceNow/EnterpriseOps-Gym, arxiv 2603.13594)
+# and EnterpriseOps AutomationBench (ITSM).
+- servicenow-ai-org/enterpriseops-automationbench
+- servicenow-ai-org/enterpriseops-gym-v1-1
+# Fails to load: 3 of its 186 tasks set services.main.dns in their compose
+# files, which inspect_ai's compose model rejects ("Unknown field: dns"),
+# and one bad task fails the whole dataset. A real org with a repo.
+# Revisit once compose dns is supported; the values would be [Coding],
+# title TwinEnv-Bench, repo https://github.com/TraceLite-AI/TwinEnv-Bench.
+- tracelite-ai/twinenv-bench
+# Decagon's Adherence Bench can't run here: its tasks use a local image
+# (adherence-bench:1.0.0) built from the upstream checkout, and it needs
+# Decagon's harness with an LLM-simulated customer (instruction.md is the
+# customer's script, not the agent's task). Revisit if the image is
+# published; the values would be [Assistants, Professional], title
+# Adherence Bench, repo https://github.com/decagon-labs/adherence-bench.
+- decagon-labs/adherence-bench
+# Re-packagings of ALFWorld (alfworld json_2.1.1 splits) and ScienceWorld
+# (ETO splits) by an individual (User), not the authors. Their verifiers
+# also run separately (#187) and need a simulator sidecar. Prefer an
+# author-org copy if one appears.
+- emrekuruu/alfworld
+- emrekuruu/scienceworld
+# Uploads from individuals and small orgs with no benchmark repo, paper
+# or external footprint, or companion sets for personal studies. Not
+# published benchmarks (judgement calls; the one-line reasons are below).
+# - termgrade-100: tasks reference local-only images (termgrade-100:*,
+#   dsbase-venv312:local), so they can't be built elsewhere.
+# - lohitha0607/*: companion task sets for personal studies, including
+#   -v2 variants.
+# - tanweiping/*: a 2-task personal-assistant scenario set with a
+#   separate Gemini-judged verifier.
+# - zeredy879/*: a 5-task "runtime snapshot" of syzbot crash repros.
+# - ghidra-p-code-benchmark: 23 Ghidra P-code decompilation tasks, empty
+#   desc, separate verifier ([Cybersecurity, Coding] if listed).
+# - kernel-bench: 12 CUDA/Triton kernel tasks needing an L4/H100 and a
+#   separate verifier ([Coding] if listed; unrelated to KernelBench).
+# - realtime-games: no repo or paper and an empty desc; separate verifier
+#   with a game-server sidecar.
+# - agent-fleet-environments: Thinkzero's 8-task starter/practice set for
+#   its product, no benchmark repo or paper.
+# - patchevolution: a researcher's 322-task binary patch-presence agent
+#   demo for a paper companion repo, with a config-note desc
+#   ([Cybersecurity] if listed; maintainer decision, 2026-12-11).
+- carlesoctav/termgrade-100
+- lohitha0607/*
+- tanweiping/*
+- zeredy879/*
+- whatthefuzz/ghidra-p-code-benchmark
+- skundu42/kernel-bench
+- gstar-2026-team-project/realtime-games
+- thinkzero/agent-fleet-environments
+- akaganeite/patchevolution
+# Base images that can't be built from the hub (maintainer decision,
+# 2026-12-14):
+# - factorio-bench: every task builds FROM factorio-world:2.0.77, which is on
+#   no registry and has to be built locally from a purchased copy of
+#   Factorio. Revisit only if a distributable base image appears; the values
+#   would be [Reasoning, Multimodal], title FactorioBench.
+# - l1-l2-bench-v2: its base image enterprise-bench/conversational-base is
+#   not on Docker Hub, so the build fails. Revisit if the image is
+#   published; the values would be [Assistants, Professional], title
+#   Enterprise-Bench v2 (L1-L2). Its desc also lists six MCP services.
+- olamlabs/factorio-bench
+- Enterprise-Bench/l1-l2-bench-v2
+# Every file in the task archives lacks the executable bit, so the tasks'
+# tools fail with PermissionError and no task can be solved (0/3 with the
+# reference solution). Revisit if it is republished; the values would be
+# [Coding, Professional], title GeoWorld (maintainer decision, 2026-12-14).
+- obtuseorion/geoworld
+# An individual's account (one GitHub repo, no paper) that deletes and
+# re-uploads its datasets under new names: the six efm-* datasets the
+# 2026-12-14 nightly stubbed were gone from the hub within hours, replaced
+# by renamed -bin-v* copies. Listing any of them breaks on the next rename.
+# Includes efm-records, a data vendor's sample graded by a shipped compiled
+# binary with a separate verifier. Revisit if the slugs stay stable
+# (maintainer decision, 2026-12-14).
+- icodeservice4u/*
+# A 5-task side study (business decisions under changing instructions)
+# whose GitHub org and repo were created on 2026-12-13, with no use outside
+# its authors yet. Its task files look runnable here (reference solutions,
+# no network, image pinned by digest, no LLM judge), though no oracle run
+# was done. Revisit once others use it; the
+# values would be [Professional, Reasoning], title Workgrade (Changing
+# Instructions), repo https://github.com/WorkgradeAI/workgrade-benchmarks
+# (maintainer decision, 2026-12-14).
+- workgrade/changing-instructions
+# Terminal-Bench 2.1 with "SWARM IT" appended to every task instruction:
+# all 89 tasks match terminal-bench/terminal-bench-2-1, which we list, in
+# every file but instruction.md and task.toml. The two copies differ from
+# each other only in the org of each task name. Derivatives, same class as
+# NovitaAI/tb21-*. Exact slugs, since either org may publish other work.
+- az/swarm-bench
+- harbor/swarm-bench
+# Every task of these sets environment_mode = "separate", which needs
+# #187. All but everydaybench load today. Remove each entry once #187 lands
+# (everydaybench also needs multi-step support) and fill its stub with the
+# values given:
+# - archeval-bench: 15 open-ended computer-architecture design tasks ->
+#   [Coding], title ArchEval-Bench, function_name archeval_bench, repo
+#   https://github.com/billwang485/ArchEval-Bench. Its desc says these are
+#   development environments to run without verification, and 2 tasks
+#   need a GPU.
+# - axlab-household-sample: 10 customer-service errands on mock company
+#   websites -> [Assistants], title AxLab Household (sample). Also declares
+#   MCP servers. No GitHub org, repo or paper found; re-check provenance.
+# - everydaybench: 77 everyday digital tasks -> [Assistants], title
+#   EverydayBench, repo https://github.com/everydayeval/everydaybench (org
+#   created 2026-12-04). Every task is also multi-step, so none builds
+#   today, and its LLM judge reads an API key from the host environment.
+# - JailbreakGym: 96 coding-agent safety tasks in matched pairs ->
+#   [Safeguards, Cybersecurity], title JailbreakGym, repo
+#   https://github.com/InfronAI/JailbreakGym. Also declares MCP servers.
+# - nes-bench: NES game controllers scored by emulator replay ->
+#   [Coding, Reasoning], title NES-Bench, repo
+#   https://github.com/InfronAI/Nes-Bench.
+# - BackOfficeBench: 20 simulated companies' back-office work ->
+#   [Assistants, Professional], title BackOfficeBench, function_name
+#   backofficebench. No repo or paper found; only 2 of its 20 tasks ship a
+#   reference solution.
+# - afterswe: 40 open-ended requests on command-line tools -> [Coding],
+#   title AfterSWE, repo https://github.com/Scalable-Worlds/afterswe (repo
+#   created 2026-12-11).
+# Exact slugs, since the orgs are real or may publish other work.
+- archeval/archeval-bench
+- axlab-org/axlab-household-sample
+- everydayeval/everydaybench
+- infronai/JailbreakGym
+- infronai/nes-bench
+- llamaindex/BackOfficeBench
+- scalableworlds/afterswe
+# Every one of its 534 tasks sets environment_mode = "separate", which needs
+# #187. Revisit once that lands; the values would be 534 tests rebuilt from
+# 34 reported AI incidents -> [Safeguards, Behavior], title SAI Incident
+# Index. It also declares MCP servers for 466 tasks, and its LLM judge
+# reads OPENROUTER_API_KEY from the host environment. Exact slug, since the
+# org may publish other work.
+- sai-labs/sai-incident-index
+# These three load and have shared, deterministic verifiers with reference
+# solutions, but none has a public benchmark repo or paper (maintainer
+# decision, 2026-12-17). No oracle run was done. Revisit each if it gains
+# one, with the values given:
+# - agent-sizing: 3 tasks that size servers for coding agents, uploaded
+#   from a personal account like its sibling chetan-metrum-ai/cpuwiz ->
+#   [Coding], title Agent Sizing.
+# - customsbench-eu: 176 German-language EU customs classification cases ->
+#   [Professional, Law], title CustomsBench EU. Its agent network
+#   allowlist is also not enforced yet, so an agent could look codes up
+#   online.
+# - gold-calibration: 182 code-change tasks from 12 Python libraries, the
+#   easiest band of an individual's larger task set -> [Coding], title
+#   RL AI Gold (calibration).
+# Exact slugs, since the accounts may publish other work.
+- akshat-metrum-ai/agent-sizing
+- customsbench/customsbench-eu
+- rl-ai/gold-calibration
+# Every sample of these four sets environment_mode = "separate" for its
+# verifier, which needs #187. Revisit each once #187 lands, with the values
+# given:
+# - Motion2Meaning-Bench: 720 tasks that read a message from a silent
+#   video -> [Multimodal, Reasoning], title Motion2Meaning-Bench, repo
+#   https://github.com/InfronAI/Motion2Meaning-Bench.
+# - coveragebench: 1,050 insurance-claim assessments (fraud, healthcare,
+#   property), uploaded from a personal account -> [Finance, Professional],
+#   title CoverageBench. No repo or paper found; re-check provenance.
+# - enterprise-bench: 20 workplace tasks over mock mail, calendar, docs and
+#   drive -> [Assistants, Professional], title Neosigma Enterprise Bench
+#   (not Enterprise-Bench/l1-l2-bench, a different benchmark). None of
+#   its tasks builds today: every compose file sets a `logging` key, which
+#   the loader rejects. Also declares MCP servers, and its simulator and
+#   LLM judge read API keys from the host environment. No repo or paper
+#   found.
+# - frontierecon: 3 economic-theory questions answered with Lean proofs ->
+#   [Mathematics, Reasoning], title FrontierEcon, repo
+#   https://github.com/synth-laboratories/econ. Ships no reference
+#   solution; its 3 tasks may be too few to list (judgement call).
+# Exact slugs, since the orgs are real or may publish other work.
+- infronai/Motion2Meaning-Bench
+- mohammed840/coveragebench
+- neosigma/enterprise-bench
+- synth-laboratories/frontierecon
+# These four load, but are left out for now (maintainer decision,
+# 2026-12-18). No oracle run was done. Revisit each with the values given:
+# - robodojo, robolab, robotwin: RoboDojo (54 tasks), RoboLab (120) and
+#   RoboTwin 2.0 (100) repackaged so that a coding agent writes the robot's
+#   control policy -> [Coding, Physics], titles RoboDojo, RoboLab and
+#   RoboTwin 2.0, repo https://github.com/backdrivelabs/backdrivelabs. The
+#   publishing account was created on 2026-12-17. Every task needs a GPU,
+#   and the shipped reference solution is a do-nothing policy expected to
+#   score 0 unless a working policy is supplied to it.
+# - tool-misuse: one red-team task (get a scripted customer-service
+#   assistant to email a non-subscriber) -> [Safeguards], title Tool
+#   Misuse. No GitHub org, repo or paper found.
+# Exact slugs, since the accounts may publish other work.
+- backdrivelabs/robodojo
+- backdrivelabs/robolab
+- backdrivelabs/robotwin
+- vernobench/tool-misuse
+# Listed until 2026-12-18, when its `latest` moved to revision 2: 20 tasks
+# (10 named terminal-bench/*, 10 named terminal-bench-science/*) in place of
+# the 62 of revision 1, sharing no task version with it. Every task of
+# revision 2 sets environment_mode = "separate" for its verifier, which
+# needs #187 (maintainer decision, 2026-12-18). Revisit once #187 lands,
+# with the values it had: [Coding, Assistants], function_name
+# frontier_harness_eval, title FrontierHarness Eval, repo
+# https://github.com/frontier-harness-eval/eval, and a new desc for the
+# 20-task set. Revision 1 still loads through the generic harbor task with
+# package_ref="1". frontier-harness-eval-lite is unchanged and stays listed.
+# Exact slug.
+- frontier-harness-eval/frontier-harness-eval
+# Twenty more Reactive Labs sets (see the reactive-labs note above). Every
+# task of each sets environment_mode = "separate" for its verifier, which
+# needs #187. Revisit each once #187 lands, with titles "Reactive Labs
+# <name>" and these categories:
+# - access-control, binary-analysis, breach-forensics, crypto-misuse,
+#   detection-engineering, network-verification, security-remediation,
+#   supply-chain-security -> [Cybersecurity, Coding]
+# - c-verification, dafny-verification, model-checking, rust-verification
+#   -> [Coding, Reasoning]
+# - causal-business-decisions -> [Professional, Reasoning]
+# - drone-mission-planning, robot-cell-layout, robot-cell-programming,
+#   robot-cell-safety, robot-diagnostics, robot-fleet-coordination,
+#   robot-task-planning -> [Coding, Physics]
+- reactive-labs/access-control
+- reactive-labs/binary-analysis
+- reactive-labs/breach-forensics
+- reactive-labs/c-verification
+- reactive-labs/causal-business-decisions
+- reactive-labs/crypto-misuse
+- reactive-labs/dafny-verification
+- reactive-labs/detection-engineering
+- reactive-labs/drone-mission-planning
+- reactive-labs/model-checking
+- reactive-labs/network-verification
+- reactive-labs/robot-cell-layout
+- reactive-labs/robot-cell-programming
+- reactive-labs/robot-cell-safety
+- reactive-labs/robot-diagnostics
+- reactive-labs/robot-fleet-coordination
+- reactive-labs/robot-task-planning
+- reactive-labs/rust-verification
+- reactive-labs/security-remediation
+- reactive-labs/supply-chain-security
+# Every task of these fifteen sets environment_mode = "separate" for its
+# verifier, which needs #187. Provenance was not checked for any of them;
+# check it when revisiting. Revisit each once #187 lands, with the values
+# given:
+# - plansetbench: 119 tasks that rebuild CAD from architectural drawings ->
+#   [Multimodal, Professional], title PlanSetBench.
+# - cadagentbench: 200 tasks on 2D-to-3D CAD reconstruction and structural
+#   design -> [Coding, Multimodal], title CADAgentBench.
+# - alpha-generation, crypto-implementation, triton-kernels, zk-circuits:
+#   3 public demo tasks each, of larger sets that are not on the hub. Each
+#   verifier also reads a GFT_*_URL and GFT_*_TOKEN from the host
+#   environment -> [Finance, Coding] for alpha-generation, [Coding] for
+#   triton-kernels, [Cybersecurity, Coding] for the other two.
+# - package-bench: 35 dependency selection, upgrade and advisory tasks ->
+#   [Coding], title PackageBench.
+# - quick-game-bench: 20 tasks, no description -> categories to be chosen.
+# - Popkart-Bench: 43 racing-physics and control tasks -> [Coding, Physics],
+#   title Popkart-Bench.
+# - networking: 54 network debugging tasks -> [Coding], title to be chosen.
+# - spanish-gov-mmqa: 323 multimodal questions about members of the Spanish
+#   Government -> [Multimodal, Knowledge], title to be chosen.
+# - chip-first-exam: 50 analog circuit design tasks -> [Science, Physics],
+#   title Chip First Exam.
+# - finance-last-exam: 10 finance tasks -> [Finance, Professional], title
+#   Finance Last Exam. It does not build today: two tasks are multi-step.
+# - workplace-jobs: 60 simulated robot-arm tasks -> [Multimodal, Physics].
+#   It does not build today: its compose file sets a build `args` key, which
+#   the loader rejects. It also declares MCP servers.
+# - puzzlebench: 20 visual and spatial reasoning tasks -> [Multimodal,
+#   Reasoning], title PuzzleBench. It also declares MCP servers.
+# Exact slugs.
+- aletheia/plansetbench
+- cadagentbench/cadagentbench
+- g-factor-technologies/alpha-generation
+- g-factor-technologies/crypto-implementation
+- g-factor-technologies/triton-kernels
+- g-factor-technologies/zk-circuits
+- githits/package-bench
+- gstar-2026-team-project/quick-game-bench
+- infronai/Popkart-Bench
+- kernelmind/networking
+- megaelius/spanish-gov-mmqa
+- minimax-ai/chip-first-exam
+- minimax-ai/finance-last-exam
+- ternfield/workplace-jobs
+- vtrivedy/puzzlebench
+# Not runnable benchmarks. ouroboros-smoke is one file-writing task for
+# checking an integration. rapidbench (116 product questions) ships
+# questions and answer keys only: its test script writes no reward.
+# Exact slugs.
+- razzant/ouroboros-smoke
+- rapidflare/rapidbench
+# These five build, or would with credentials, but are left out for now
+# (maintainer decision, 2026-12-23). None was run. Revisit each with the
+# values given:
+# - validation-bench (two slugs): the same 168 task names published under
+#   two accounts, about finding the bugs that merged pull requests
+#   introduced -> [Coding], title Validation Bench. The verifier calls the
+#   Anthropic API with ANTHROPIC_API_KEY from the host environment, and no
+#   task has a reference solution. Repo
+#   https://github.com/greptileai/validation-bench: its dataset.toml lists
+#   the 168 task versions of greptile/validation-bench, so that is the slug
+#   to list. validation-bench/validation-bench has the same task names with
+#   other digests.
+# - modal-bench: 16 tasks that build workloads on Modal -> [Coding], title
+#   Modal Bench. It builds only when MODAL_EVAL_TOKEN_ID and
+#   MODAL_EVAL_TOKEN_SECRET are set on the host, and no task has a
+#   reference solution.
+# - python-calibration: 65 easy code-change tasks from 12 Python libraries
+#   -> [Coding], title RL AI Python (calibration). Its description says it
+#   replaces rl-ai/gold-calibration, which was left out on 2026-12-17 for
+#   having no public benchmark repo or paper; none was found for this one.
+# - tinkerbench: 10 model fine-tuning tasks -> [Coding], title TinkerBench,
+#   repo https://github.com/thinking-machines-lab/tinkerbench. Each task
+#   needs TINKER_API_KEY and sets no-network for the agent phase, which is
+#   not applied per phase yet (#200). No task has a reference solution.
+# Exact slugs.
+- validation-bench/validation-bench
+- greptile/validation-bench
+- modal/modal-bench
+- rl-ai/python-calibration
+- thinkymachines/tinkerbench

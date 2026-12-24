@@ -46,7 +46,11 @@
 #                    Behavior
 #   function_name: override the auto-derived Python identifier  (optional)
 #                  (e.g. `swe_bench_verified` instead of
-#                  `swe_bench_swe_bench_verified`).
+#                  `swe_bench_swe_bench_verified`). Lowercase ASCII
+#                  letters, digits and `_`, starting with a letter; not a
+#                  Python keyword or builtin, and not `task`, `harbor`,
+#                  `harbor_scorer` or `oracle`. Set one for any
+#                  auto-derived `ds_…` name.
 #   arxiv:         arxiv paper URL                              (optional)
 #   repo:          canonical upstream GitHub repo               (optional)
 #   tags:          list of strings                              (optional)
@@ -414,6 +418,13 @@ camel-ai/seta-env:
   desc: 'SETA (Scaling Environments for Terminal Agents): CAMEL-AI''s verifiable terminal-agent tasks spanning software engineering, sysadmin, and DevOps for evaluating and RL-training agents.'
   title: SETA-Env
 
+chloe/tooluse-law:
+  categories:
+  - Law
+  - Professional
+  desc: Agent drafts Chinese legal opinions and other law-firm work products from client documents, graded by an LLM judge.
+  title: ToolUse-Law
+
 cmu/refav:
   categories:
   - Multimodal
@@ -557,6 +568,16 @@ frontier-harness-eval/frontier-harness-eval:
   function_name: frontier_harness_eval
   title: FrontierHarness Eval
   repo: https://github.com/frontier-harness-eval/eval
+  desc: 'FrontierHarness Eval: 62 tasks selected from Terminal-Bench (software engineering, systems, security and scientific computing) to compare coding-agent harnesses. Scores are not official Terminal-Bench results; frontier_harness_eval_lite is a 25-task subset.'
+
+frontier-harness-eval/frontier-harness-eval-lite:
+  categories:
+  - Coding
+  - Assistants
+  function_name: frontier_harness_eval_lite
+  title: FrontierHarness Eval (lite)
+  repo: https://github.com/frontier-harness-eval/eval
+  desc: '25 tasks from the first revision of FrontierHarness Eval: Terminal-Bench software-engineering and system tasks (gRPC servers, package builds, data recovery, security fixes) used to compare coding-agent harnesses.'
 
 futurehouse/bixbench:
   categories:
@@ -587,13 +608,6 @@ futurehouse/labbench:
   repo: https://github.com/Future-House/LAB-Bench
   desc: 'LAB-Bench (Language Agent Biology Benchmark): questions across 8 categories (literature QA, database lookup, sequence manipulation, figure/table reasoning, protocols) testing LLMs on biology-research tasks.'
   title: LAB-Bench
-
-gabeorlanski/slopcodebench:
-  categories:
-  - Coding
-  arxiv: https://arxiv.org/abs/2603.24755
-  repo: https://github.com/SprocketLab/slop-code-bench
-  title: SlopCodeBench
 
 gaia/gaia:
   categories:
@@ -713,6 +727,22 @@ ibragim-badertdinov/swe-rebench-07-2026:
   arxiv: https://arxiv.org/abs/2505.20411
   function_name: swe_rebench_07_2026
 
+ibragim-badertdinov/swe-rebench-11-2026:
+  categories:
+  - Coding
+  title: SWE-rebench (November 2026)
+  repo: https://huggingface.co/datasets/nebius/SWE-rebench-leaderboard
+  arxiv: https://arxiv.org/abs/2505.20411
+  function_name: swe_rebench_11_2026
+
+ibragim-badertdinov/swe-rebench-v2.1-rl:
+  categories:
+  - Coding
+  title: SWE-rebench V2.1 (RL)
+  repo: https://huggingface.co/datasets/nebius/SWE-rebench-V2
+  arxiv: https://arxiv.org/abs/2602.23866
+  function_name: swe_rebench_v2_1_rl
+
 ineqmath/ineqmath:
   categories:
   - Mathematics
@@ -814,6 +844,30 @@ kumo/kumo-parity:
   function_name: kumo_parity
   title: KUMO (parity)
 
+kw-bench/kw-sap:
+  categories:
+  - Finance
+  - Professional
+  repo: https://github.com/GSequist/kw-bench
+  title: kw-bench SAP (hard)
+  function_name: kw_bench_sap
+
+kw-bench/kw-sap-easy:
+  categories:
+  - Finance
+  - Professional
+  repo: https://github.com/GSequist/kw-bench
+  title: kw-bench SAP (easy)
+  function_name: kw_bench_sap_easy
+
+kw-bench/kw-sap-vat:
+  categories:
+  - Finance
+  - Professional
+  repo: https://github.com/GSequist/kw-bench
+  title: kw-bench SAP VAT
+  function_name: kw_bench_sap_vat
+
 last-secure-code-benchmark/last-secure-code-benchmark:
   categories:
   - Coding
@@ -855,6 +909,22 @@ livecodebench/livecodebench:
   desc: 'LiveCodeBench: contamination-free coding benchmark continuously collected from LeetCode, AtCoder, and Codeforces, supporting code generation, self-repair, execution, and test-output prediction.'
   function_name: livecodebench
   title: LiveCodeBench
+
+longtail-swe/longtail-swe:
+  categories:
+  - Coding
+  title: LongTail-SWE
+  repo: https://github.com/SWE-rebench/LongTail-SWE
+  arxiv: https://arxiv.org/abs/2611.10304
+  function_name: longtail_swe
+
+longtail-swe/longtail-swe-easy:
+  categories:
+  - Coding
+  title: LongTail-SWE (easy)
+  repo: https://github.com/SWE-rebench/LongTail-SWE
+  arxiv: https://arxiv.org/abs/2611.10304
+  function_name: longtail_swe_easy
 
 looni-lab/smdd-bench:
   categories:
@@ -1224,6 +1294,20 @@ skill2env/skill2env:
   desc: 'Skill2Env (NVIDIA): 7,496 terminal tasks auto-converted from open-source Agent Skills — the agent finishes, repairs, or extends a software project in /workspace to satisfy a written contract, graded by hidden tests plus rubrics.'
   title: Skill2Env
 
+skill2env/skill2env-lite:
+  categories:
+  - Coding
+  function_name: skill2env_lite
+  title: Skill2Env (lite)
+  repo: https://github.com/NVlabs/Skill2Env
+
+skill2env/skill2env-mid:
+  categories:
+  - Coding
+  function_name: skill2env_mid
+  title: Skill2Env (mid)
+  repo: https://github.com/NVlabs/Skill2Env
+
 sldbench/sldbench:
   categories:
   - Science
@@ -1246,6 +1330,15 @@ snowflake-labs/data-eng-bench:
   categories:
   - Coding
   repo: https://github.com/Snowflake-Labs/data-eng-bench
+
+sregym/sregym-2.0:
+  categories:
+  - Coding
+  function_name: sregym_2_0
+  title: SREGym 2.0
+  repo: https://github.com/SREGym/SREGym
+  arxiv: https://arxiv.org/abs/2605.07161
+  desc: 'SREGym 2.0: diagnose and fix injected failures in live Kubernetes applications. Each task runs a Kubernetes cluster inside its container, so it loads only with compose_allow=capabilities,security-opt.'
 
 stanford/medagentbench:
   categories:
@@ -1503,6 +1596,12 @@ ykhli/tetrisbench:
   - Coding
   - Reasoning
   title: TetrisBench
+
+zenml/kitaru-bench:
+  categories:
+  - Coding
+  title: Kitaru Bench
+  repo: https://github.com/zenml-io/zenml-bench
 
 zenml/zenml-bench:
   categories:

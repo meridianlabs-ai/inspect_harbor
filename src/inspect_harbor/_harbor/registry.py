@@ -14,6 +14,7 @@ from packaging.version import InvalidVersion, Version
 from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
 
 from inspect_harbor._harbor.git_tasks import GitTaskSpec
+from inspect_harbor._harbor.paths import read_utf8
 
 DEFAULT_REGISTRY_URL = (
     "https://raw.githubusercontent.com/laude-institute/harbor/main/registry.json"
@@ -102,14 +103,14 @@ async def load_registry(
     Like Harbor, the URL is fetched on every load; nothing is cached on disk.
 
     Raises:
-        ValueError: When both ``url`` and ``path`` are given, or the body is
-            not a valid registry.
+        ValueError: When both ``url`` and ``path`` are given, the body is not
+            a valid registry, or the file at ``path`` is not UTF-8.
         httpx.HTTPStatusError: When the URL cannot be fetched.
     """
     if url is not None and path is not None:
         raise ValueError("Only one of registry url or path can be provided")
     if path is not None:
-        return parse_registry(path.read_text(), str(path))
+        return parse_registry(read_utf8(path), str(path))
     url = url or DEFAULT_REGISTRY_URL
     return parse_registry(await _fetch_text(url, client), url)
 
@@ -122,11 +123,14 @@ async def resolve_registry_dataset(
 ) -> list[GitTaskSpec | Path]:
     """Resolve ``name`` or ``name@version`` to its task sources, in registry order.
 
-    Git-hosted tasks come back as ``GitTaskSpec``; tasks given by local path
-    come back as ``Path``.
+    Git-hosted tasks come back as ``remote_only`` ``GitTaskSpec``s, so an entry
+    must name its repository by network URL; tasks given by local path come
+    back as ``Path``.
 
     Raises:
-        ValueError: When the dataset or version is not in the registry.
+        ValueError: When the dataset or version is not in the registry, or a
+            task's ``git_url``, ``git_commit_id`` or ``path`` is not one
+            ``GitTaskSpec`` accepts.
     """
     name, _, version = name_version.partition("@")
     datasets = await load_registry(url=url, path=path, client=client)
@@ -148,6 +152,7 @@ async def resolve_registry_dataset(
                     git_url=task.git_url,
                     path=task.path,
                     git_commit_id=task.git_commit_id,
+                    remote_only=True,
                 )
             )
         else:

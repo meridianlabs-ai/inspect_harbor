@@ -18,12 +18,13 @@ deliberately does not have (install from outside the repo so the project's
 Every task directory in the hub cache, plus the integration fixture, is
 loaded with both implementations and the fields inspect_harbor reads are
 compared, along with the derived values we ship: the image tag's content
-hash, the canary-stripped instruction, and separate-verifier detection.
+hash, the canary-stripped instruction, separate-verifier detection, and the
+separate verifier's plan (image case, network policy, artifact entries).
 Warm the cache first by loading a few datasets.
 """
 
 import warnings
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import pytest
 
@@ -31,6 +32,9 @@ harbor_task = pytest.importorskip("harbor.models.task.task")
 harbor_docker = pytest.importorskip("harbor.environments.docker.docker")
 harbor_definition = pytest.importorskip("harbor.environments.definition")
 harbor_verifier_mode = pytest.importorskip("harbor.models.task.verifier_mode")
+harbor_artifacts = pytest.importorskip("harbor.models.task.artifacts")
+harbor_network_policy = pytest.importorskip("harbor.trial.network_policy")
+harbor_trial_config = pytest.importorskip("harbor.models.trial.config")
 
 from inspect_harbor._harbor.cache import cache_root  # noqa: E402
 from inspect_harbor._harbor.paths import (  # noqa: E402
@@ -38,6 +42,11 @@ from inspect_harbor._harbor.paths import (  # noqa: E402
     sanitize_docker_image_name,
 )
 from inspect_harbor._harbor.task_dir import HarborTask  # noqa: E402
+from inspect_harbor._harbor.verifier_plan import (  # noqa: E402
+    REFUSAL_WINDOWS,
+    VerifierImageSource,
+    resolve_verifier_plan,
+)
 
 pytestmark = pytest.mark.slow
 
@@ -125,6 +134,76 @@ def test_task_parity(task_dir: Path) -> None:
         )
         is not None
     )
+
+
+@pytest.mark.parametrize("task_dir", _task_dirs(), ids=lambda p: p.name[:40])
+def test_verifier_plan_parity(task_dir: Path) -> None:
+    """Our verifier plan agrees with Harbor's resolvers on every cached task."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        ours = HarborTask(task_dir, disable_verification=True)
+        theirs = harbor_task.Task(task_dir, disable_verification=True)
+
+    plan = resolve_verifier_plan(ours)
+    definition = harbor_verifier_mode.resolve_verifier_environment_definition(
+        theirs.config, theirs.paths, validate_inputs=False
+    )
+    if definition is None:
+        assert plan is None
+        return
+    assert plan is not None
+
+    # Image precedence: bundled tests with an image is case A, bundled tests
+    # with a build is case B, uploaded tests is case C.
+    if not definition.bundled_tests:
+        expected_source = VerifierImageSource.AGENT_ENVIRONMENT
+    elif definition.config.docker_image:
+        expected_source = VerifierImageSource.IMAGE
+    else:
+        expected_source = VerifierImageSource.TESTS_BUILD
+    assert plan.source is expected_source
+    assert Path(plan.build_dir) == definition.directory
+    assert plan.tests_bundled == definition.bundled_tests
+    assert plan.docker_image == definition.config.docker_image
+    assert (REFUSAL_WINDOWS in plan.refusals) == (
+        _enum_value(definition.config.os) == "windows"
+    )
+
+    # Verify-phase network policy, for a run with no extra allowed hosts.
+    network = harbor_network_policy.resolve_trial_network_plan(
+        theirs.config,
+        harbor_trial_config.AgentConfig(),
+        harbor_trial_config.EnvironmentConfig(),
+        harbor_trial_config.VerifierConfig(),
+        None,
+        verifier_mode=harbor_verifier_mode.VerifierEnvironmentMode.SEPARATE,
+        env_config=definition.config,
+    )
+    mode = _enum_value(network.verifier_phase.network_mode)
+    assert plan.network_mode.value == mode
+    assert plan.allowed_hosts == list(network.verifier_phase.allowed_hosts)
+    # A no-network policy is always applied; a compose file in tests/ may
+    # also take the network away, never grant it.
+    if mode == "no-network":
+        assert plan.network == "none"
+    assert plan.allowlist_degraded == (mode == "allowlist" and plan.network != "none")
+
+    # Artifact entries, with the conventional directory prepended. The plan
+    # stores an absolute source with one leading slash and no trailing one.
+    expected = harbor_artifacts.with_convention_entry(
+        theirs.config.artifacts, convention_source="/logs/artifacts"
+    )
+    assert [
+        (a.source, a.destination, a.exclude, a.service) for a in plan.artifacts
+    ] == [
+        (_plan_source(a.source), a.destination, a.exclude, a.service) for a in expected
+    ]
+
+
+def _plan_source(source: str) -> str:
+    if not source.startswith("/"):
+        return source
+    return str(PurePosixPath("/" + source.lstrip("/")))
 
 
 def test_is_valid_dir_parity() -> None:

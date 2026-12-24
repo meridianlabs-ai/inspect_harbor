@@ -1,8 +1,7 @@
 # Posts the coverage comment Build's py-test job computed for a pull request.
 #
-# py-test runs the PR's code, so it holds only a read-only token (an agent may
-# land build and dependency configuration: the tier-2 opt-in,
-# meridianlabs-ai/agents design/executed-paths-residual.md). The coverage
+# py-test runs the PR's code, including its build and dependency configuration
+# (pyproject.toml, uv.lock), so it holds only a read-only token. The coverage
 # action then writes its comment to the `python-coverage-comment-action`
 # artifact instead of posting it, and this workflow posts it: the action's
 # documented two-workflow split. It checks out nothing and runs nothing from

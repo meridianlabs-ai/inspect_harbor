@@ -7,10 +7,8 @@ from pathlib import Path, PurePosixPath
 
 from inspect_ai import Task, task
 from inspect_ai._util._async import run_coroutine
-from inspect_ai.agent import react
-from inspect_ai.model import CompactionEdit
-from inspect_ai.tool import bash, python, update_plan
 
+from inspect_harbor._harbor.compose_policy import parse_compose_allow
 from inspect_harbor._harbor.converters import harbor_task_to_sample
 from inspect_harbor._harbor.git_tasks import GitTaskSpec, download_git_tasks
 from inspect_harbor._harbor.hub import (
@@ -23,9 +21,30 @@ from inspect_harbor._harbor.local import filter_entries, list_local_dataset_task
 from inspect_harbor._harbor.models import NetworkMode
 from inspect_harbor._harbor.registry import resolve_registry_dataset
 from inspect_harbor._harbor.scorer import harbor_scorer
+from inspect_harbor._harbor.setup import (
+    ENVIRONMENT_SERVICES_METADATA_KEY,
+    harbor_setup,
+)
+from inspect_harbor._harbor.solver import default_agent
 from inspect_harbor._harbor.task_dir import HarborTask
 
 logger = logging.getLogger(__name__)
+
+
+class UnsupportedTaskFeatureError(NotImplementedError):
+    """Tasks use Harbor features that inspect_harbor does not run.
+
+    Attributes:
+        reasons: One entry per feature, each naming the tasks that use it.
+    """
+
+    def __init__(self, reasons: list[str]) -> None:
+        """Build the message from ``reasons``."""
+        self.reasons = list(reasons)
+        super().__init__(
+            "Harbor task features not yet supported by inspect_harbor:\n  - "
+            + "\n  - ".join(self.reasons)
+        )
 
 
 @task
@@ -47,6 +66,7 @@ def harbor(
     override_cpus: int | None = None,
     override_memory_mb: int | None = None,
     override_gpus: int | None = None,
+    compose_allow: str | list[str] | None = None,
 ) -> Task:
     """Harbor task loader for Inspect AI.
 
@@ -69,10 +89,18 @@ def harbor(
         override_cpus: Override the number of CPUs for the environment.
         override_memory_mb: Override the memory (in MB) for the environment.
         override_gpus: Override the number of GPUs for the environment.
+        compose_allow: What a task's ``docker-compose.yaml`` may ask of the machine
+            that runs it, beyond the default: one or more of ``privileged``,
+            ``docker-socket``, ``devices``, ``capabilities``, ``security-opt``,
+            ``runtime``, ``host-namespaces``, ``host-binds``, ``external-resources``
+            and ``image-tags`` (a comma-separated string or a list), or ``all`` for
+            every one of them. A task that asks for more than is allowed fails to
+            load, and the error names what to add.
 
     Returns:
         Task: Configured Inspect AI task
     """
+    allowed = parse_compose_allow(compose_allow)
     harbor_task_objects = load_harbor_tasks(
         path=path,
         task_git_url=task_git_url,
@@ -97,17 +125,39 @@ def harbor(
             override_cpus=override_cpus,
             override_memory_mb=override_memory_mb,
             override_gpus=override_gpus,
+            compose_allow=allowed,
             sample_id=sid,
         )
         for ht, sid in zip(harbor_task_objects, sample_ids, strict=True)
     ]
 
+    # We run a task on Modal as a single sandbox, so only one compose service
+    # would start. Running without the other services would produce
+    # misleading scores. The services are those of the converted environment,
+    # so the refusal and the conversion cannot disagree about a compose file.
+    if sandbox_env_name == "modal":
+        multi_service = [
+            ht.name
+            for ht, sample in zip(harbor_task_objects, samples, strict=True)
+            if ENVIRONMENT_SERVICES_METADATA_KEY in (sample.metadata or {})
+        ]
+        if multi_service:
+            raise NotImplementedError(
+                "Harbor task features not yet supported by inspect_harbor:\n  - "
+                "Tasks with more than one compose service are not supported on "
+                f"Modal (`environment/docker-compose.yaml`): {multi_service}"
+            )
+
+    # The setup solver is only attached when a sample needs it, so the plan
+    # of every other task is unchanged.
+    needs_setup = any(
+        ENVIRONMENT_SERVICES_METADATA_KEY in (s.metadata or {}) for s in samples
+    )
+
     return Task(
         dataset=samples,
-        solver=react(
-            tools=[bash(timeout=300), python(timeout=300), update_plan()],
-            compaction=CompactionEdit(),
-        ),
+        setup=harbor_setup() if needs_setup else None,
+        solver=default_agent(),
         scorer=harbor_scorer(),
     )
 
@@ -276,6 +326,7 @@ def _build_harbor_tasks(
     mcp_servers: list[str] = []
     skills_dir: list[str] = []
     allowlist: list[str] = []
+    phase_network: list[str] = []
 
     for t in harbor_tasks:
         if t.has_steps:
@@ -296,13 +347,22 @@ def _build_harbor_tasks(
         if env.skills_dir is not None:
             skills_dir.append(t.name)
         # We can't enforce an egress allowlist, so flag it as degraded below.
-        # Harbor enforces it with an involved setup we don't reproduce, and it
-        # can't be expressed through inspect_ai's ComposeConfig (its
-        # ComposeService model rejects cap_add/sysctls); inspect_ai has no
-        # native egress-allowlist primitive — only network_mode none/bridge/
-        # host. See https://github.com/meridianlabs-ai/inspect_harbor/issues/118.
+        # Harbor enforces it with a transparent-proxy sidecar (nftables,
+        # NET_ADMIN, per-phase policy switching) we don't reproduce, and
+        # inspect_ai has no egress-allowlist primitive, only network_mode
+        # none/bridge/host. See
+        # https://github.com/meridianlabs-ai/inspect_harbor/issues/118.
         if env.network_mode == NetworkMode.ALLOWLIST:
             allowlist.append(t.name)
+        # Harbor switches the egress policy between the agent and verifier
+        # phases; inspect_ai has no way to change a sandbox's networking
+        # after it is up, so each service keeps the networking it started
+        # with throughout.
+        if any(
+            phase.network_mode is not None and phase.network_mode != env.network_mode
+            for phase in (t.config.agent, t.config.verifier)
+        ):
+            phase_network.append(t.name)
 
     blocking: list[str] = []
     if multi_step:
@@ -316,10 +376,7 @@ def _build_harbor_tasks(
             f"Prior-context tasks (trajectory.json beside instruction.md): {prior_context}"
         )
     if blocking:
-        raise NotImplementedError(
-            "Harbor task features not yet supported by inspect_harbor:\n  - "
-            + "\n  - ".join(blocking)
-        )
+        raise UnsupportedTaskFeatureError(blocking)
 
     degraded: list[str] = []
     if mcp_servers:
@@ -330,6 +387,13 @@ def _build_harbor_tasks(
         degraded.append(
             "`[environment].network_mode = 'allowlist'` (egress allowlist cannot "
             f"be enforced in a plain compose project; treated as 'public'): {allowlist}"
+        )
+    if phase_network:
+        degraded.append(
+            "`[agent].network_mode`/`[verifier].network_mode` (per-phase network "
+            "policies cannot be applied to a running sandbox; each service "
+            "keeps the networking it started with through both phases): "
+            f"{phase_network}"
         )
     if degraded:
         logger.warning(
