@@ -591,7 +591,7 @@ async def test_harbor_scorer_ignores_reward_files_left_before_scoring(
     tests_dir = tmp_path / "tests"
     tests_dir.mkdir()
     test_script = tests_dir / "test.sh"
-    test_script.write_text("#!/bin/bash\necho 'test'")
+    test_script.write_text("#!/bin/bash\necho 'test'", encoding="utf-8")
 
     mock_state = Mock(spec=TaskState)
     mock_state.metadata = {"tests_dir": str(tests_dir), "test_path": str(test_script)}
@@ -621,7 +621,7 @@ async def test_harbor_scorer_aborts_when_reward_files_cannot_be_removed(
     tests_dir = tmp_path / "tests"
     tests_dir.mkdir()
     test_script = tests_dir / "test.sh"
-    test_script.write_text("#!/bin/bash\necho 'test'")
+    test_script.write_text("#!/bin/bash\necho 'test'", encoding="utf-8")
 
     mock_state = Mock(spec=TaskState)
     mock_state.metadata = {"tests_dir": str(tests_dir), "test_path": str(test_script)}
