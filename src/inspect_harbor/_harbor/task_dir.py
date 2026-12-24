@@ -1,7 +1,8 @@
 """Load a Harbor task from its directory.
 
 A task directory holds ``task.toml``, ``instruction.md``, an ``environment/``
-directory with a Dockerfile or compose file, and ``tests/test.sh`` that the
+directory with a Dockerfile or compose file (optional when ``task.toml``
+names a prebuilt ``docker_image``), and ``tests/test.sh`` that the
 verifier runs after the agent finishes (see ``paths.TaskPaths``).
 """
 
@@ -12,7 +13,7 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from inspect_harbor._harbor.models import TaskConfig, TaskOS
-from inspect_harbor._harbor.paths import TaskPaths
+from inspect_harbor._harbor.paths import TaskPaths, read_utf8
 
 # Canary lines are data-provenance markers (HTML or hash comments containing
 # "canary") that must not be shown to the agent.
@@ -35,8 +36,9 @@ class HarborTask:
         """Load and, unless ``disable_verification``, validate a task directory.
 
         Raises:
-            ValueError: When ``task.toml`` cannot be parsed (the message names
-                the file), or when ``tests/``, ``solution/`` or a step directory
+            ValueError: When ``task.toml`` cannot be parsed or ``task.toml``
+                or ``instruction.md`` is not UTF-8 (the message names the
+                file), or when ``tests/``, ``solution/`` or a step directory
                 links to something outside the task.
             FileNotFoundError: When ``instruction.md`` or the test script the
                 verifier needs is missing.
@@ -55,7 +57,7 @@ class HarborTask:
         if self.has_steps:
             self.instruction = ""
         else:
-            self.instruction = strip_canary(self.paths.instruction_path.read_text())
+            self.instruction = strip_canary(read_utf8(self.paths.instruction_path))
 
     @property
     def has_steps(self) -> bool:
@@ -70,10 +72,16 @@ class HarborTask:
         dataset directory.
         """
         paths = TaskPaths(task_dir)
-        if not paths.config_path.exists() or not paths.environment_dir.exists():
+        if not paths.config_path.exists():
             return False
         try:
             config = load_task_config(paths.config_path)
+            # A prebuilt image needs no environment directory.
+            if (
+                not config.environment.docker_image
+                and not paths.environment_dir.is_dir()
+            ):
+                return False
             _validate_input_paths(config, paths)
         except (OSError, ValueError, RuntimeError):
             return False
@@ -96,10 +104,11 @@ def load_task_config(config_path: Path) -> TaskConfig:
 
     Raises:
         ValueError: On TOML syntax or validation errors (``ValidationError``
-            is a ``ValueError``; ``TOMLDecodeError`` is wrapped).
+            is a ``ValueError``; ``TOMLDecodeError`` is wrapped), or when the
+            file is not UTF-8.
     """
     try:
-        return TaskConfig.from_toml(config_path.read_text())
+        return TaskConfig.from_toml(read_utf8(config_path))
     except tomllib.TOMLDecodeError as exc:
         raise ValueError(f"Invalid TOML in {config_path}: {exc}") from exc
     except ValidationError as exc:

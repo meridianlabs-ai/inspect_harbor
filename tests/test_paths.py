@@ -3,7 +3,11 @@
 from pathlib import Path
 
 import pytest
-from inspect_harbor._harbor.paths import TaskPaths, sanitize_docker_image_name
+from inspect_harbor._harbor.paths import (
+    TaskPaths,
+    safe_path_component,
+    sanitize_docker_image_name,
+)
 
 
 def test_task_paths_layout(tmp_path: Path) -> None:
@@ -44,3 +48,38 @@ def test_task_paths_layout(tmp_path: Path) -> None:
 def test_sanitize_docker_image_name_matches_harbor(name: str, expected: str) -> None:
     """Image names are sanitised exactly like Harbor does it."""
     assert sanitize_docker_image_name(name) == expected
+
+
+@pytest.mark.parametrize(
+    "value", ["acme", "Some-Org", "some.name_1", "0", "a.b-c_d", "a" * 64]
+)
+def test_safe_path_component_accepts_plain_names(value: str) -> None:
+    """Letters, digits, ``.``, ``_`` and ``-`` after a leading letter or digit pass."""
+    assert safe_path_component(value) == value
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "",
+        ".",
+        "..",
+        "a..b",
+        ".hidden",
+        "-flag",
+        "_private",
+        "a/b",
+        "/abs",
+        "a\\b",
+        "a b",
+        "a\n",
+        "a\x00",
+        "ünïcode",
+        None,
+        7,
+    ],
+)
+def test_safe_path_component_rejects_everything_else(value: object) -> None:
+    """Separators, dot names, ``..``, other characters and non-strings raise."""
+    with pytest.raises(ValueError, match="not a valid path component"):
+        safe_path_component(value)

@@ -12,12 +12,13 @@ Two test groups:
 * ``test_task_runs_with_one_sample`` — for every ``@task`` in
   ``inspect_harbor._tasks``, build a 1-sample Task against live Harbor.
 
-* ``test_harbor_url_resolves`` — re-runs the scrape + decoration
+* ``test_harbor_url_resolves`` — re-runs the listing + decoration
   pipeline against live Harbor and HEAD-checks each ``harbor_url``.
 """
 
 import http.client
 import inspect
+import re
 import sys
 from pathlib import Path
 from typing import Any, Callable
@@ -31,10 +32,15 @@ sys.path.insert(0, str(_SCRIPTS))
 
 from generate_tasks import (  # noqa: E402
     decorate_datasets,
+    drop_invalid_slugs,
     fetch_package_datasets,
-    scrape_hub_slugs,
+    filter_excluded,
+    list_hub_slugs,
+    load_exclude_patterns,
+    load_overrides,
 )
 from inspect_harbor import _tasks  # noqa: E402
+from inspect_harbor._harbor.task import UnsupportedTaskFeatureError  # noqa: E402
 
 pytestmark = pytest.mark.slow
 
@@ -56,12 +62,16 @@ def _all_generated_tasks() -> list[tuple[str, Callable[..., Any]]]:
 def _all_canonical_urls() -> list[tuple[str, str]]:
     """Re-run the URL pipeline against live Harbor; return ``[(name, url), …]``.
 
-    URLs are deterministic from scraped ``(org, name)`` slugs, so every
-    one is canonical by construction.
+    URLs are deterministic from listed ``(org, name)`` slugs, so every
+    one is canonical by construction. Uses the committed overrides and
+    the nightly's slug check, so the datasets kept are the ones the
+    nightly keeps; skipped new datasets have no task to test.
     """
-    slugs = scrape_hub_slugs()
+    overrides = load_overrides()
+    slugs = filter_excluded(list_hub_slugs(), load_exclude_patterns())
+    slugs, _ = drop_invalid_slugs(slugs, overrides)
     fetched = fetch_package_datasets(slugs)
-    decorated = decorate_datasets(fetched, {})
+    decorated, _ = decorate_datasets(fetched, overrides)
     return [(d["name"], d["harbor_url"]) for d in decorated]
 
 
@@ -74,9 +84,17 @@ def test_task_runs_with_one_sample(name: str, task_fn: Callable[..., Any]) -> No
     """Build a 1-sample Task against the live registry."""
     try:
         task = task_fn(n_tasks=1)
-    except NotImplementedError as e:
-        # Multi-step tasks intentionally raise — out of scope for this PR.
-        pytest.skip(f"multi-step task: {e}")
+    except UnsupportedTaskFeatureError as e:
+        # Expected for features inspect_harbor refuses at load; the skip names
+        # each one. Any other NotImplementedError is a failure.
+        pytest.skip("unsupported task feature: " + "; ".join(e.reasons))
+    except ValueError as e:
+        # A task whose compose file needs grants says which ones on the last
+        # line of its error, and loads with the value given there.
+        grants = re.search(r"-T compose_allow=([a-z,-]+)", str(e).splitlines()[-1])
+        if grants is None:
+            raise
+        task = task_fn(n_tasks=1, compose_allow=grants.group(1))
     assert task.dataset is not None, f"{name}: task returned no dataset"
     assert len(task.dataset) >= 1, f"{name}: dataset is empty"
 

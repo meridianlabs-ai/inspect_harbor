@@ -5,13 +5,39 @@ import os
 import re
 from pathlib import Path
 
-from inspect_ai.util import sandbox
+from inspect_ai.util import (
+    ExecResult,
+    LimitExceededError,
+    SandboxEnvironment,
+    SandboxUnavailableError,
+    SandboxUserUnsupportedError,
+    sandbox,
+)
 
 logger = logging.getLogger(__name__)
 
 # Mirror harbor's ``resolve_env_vars`` template syntax (harbor/utils/env.py):
 # ``${VAR}`` or ``${VAR:-default}``. The body up to ``:-`` is the var name.
 _ENV_TEMPLATE_PATTERN = re.compile(r"\$\{([^}:]+)(?::-(.*))?\}")
+
+# What is run to try the switch: as the task's user and, when that fails, once
+# more without a user. It is Bash because the default agent's tools and the
+# oracle start their own commands with Bash. The two options keep the image's
+# shell setup out of the trial: without ``--posix`` a ``bash -c`` runs the file
+# ``BASH_ENV`` names, and without ``--norc`` Debian's Bash, started with
+# ``SSH_CLIENT`` set, runs ``~/.bashrc``.
+_SWITCH_TRIAL = ["bash", "--norc", "--posix", "-c", ":"]
+
+# The time limit, in seconds, given to each command the user check runs.
+_USER_CHECK_TIMEOUT = 60
+
+# Errors the user check always lets through: a sample limit, and a sandbox that
+# can run no command.
+_LET_THROUGH = (LimitExceededError, SandboxUnavailableError)
+
+
+class SandboxUserError(Exception):
+    """Raised when the sandbox cannot run commands as the user a task names."""
 
 
 async def copy_directory_to_sandbox(local_dir: str | Path, container_path: str) -> None:
@@ -37,6 +63,69 @@ async def copy_directory_to_sandbox(local_dir: str | Path, container_path: str) 
             await sandbox().write_file(target_path, content)
 
 
+async def resolve_exec_user(user: str | None, *, setting: str) -> str | None:
+    """The ``user`` to give ``sandbox().exec`` so that commands run as ``user``.
+
+    A trial command is run as ``user`` first. When it succeeds, ``user`` is
+    returned. Only a sandbox that refuses the user ends in a
+    ``SandboxUserError``: the provider raises ``SandboxUserUnsupportedError``,
+    or the trial fails as ``user`` and then succeeds without a user (on some
+    sandbox providers a user switch needs ``sudo`` or ``su`` in the image).
+    After a refusal ``id`` is asked who commands run as without a switch: if
+    that is already ``user``, and the group when ``user`` names one, None is
+    returned and no switch is made. Otherwise this raises, so that a sandbox
+    which cannot make the switch fails with one error instead of failing
+    every command that is given the user.
+
+    A trial that shows no refusal leaves ``user`` as it is: one that times
+    out or ends in another sandbox error, and one that fails without a user
+    too (an image without Bash, for example). The errors in ``_LET_THROUGH``
+    are the exception: they are raised as they are.
+
+    The trial is given no environment.
+
+    Args:
+        user: The user a task names (a name or uid, optionally followed by
+            ``:`` and a group name or gid). None and the empty string both
+            mean the task names none.
+        setting: The ``task.toml`` setting the user came from, for the error.
+
+    Returns:
+        ``user``, or None when the task names no user or the switch is left
+        out.
+
+    Raises:
+        SandboxUserError: When the sandbox refuses ``user`` and ``id`` does
+            not show that commands already run as ``user``.
+    """
+    if not user:
+        return None
+
+    cause: Exception | None = None
+    try:
+        trial = await _switch_trial(user)
+    except SandboxUserUnsupportedError as e:
+        cause = e
+        reason = f": {e}"
+    else:
+        if trial is None or trial.success:
+            return user
+        control = await _switch_trial(None)
+        if control is None or not control.success:
+            # The same command fails without a user, so this failure does not
+            # show that the switch is what failed.
+            return user
+        detail = (trial.stderr or trial.stdout).strip()
+        reason = f" (exit code {trial.returncode}): {detail}"
+
+    if await _runs_as(user):
+        return None
+    raise SandboxUserError(
+        f"`{setting}` is {user!r}, but the sandbox could not run a command "
+        f"as that user{reason}"
+    ) from cause
+
+
 def resolve_env_vars(env_dict: dict[str, str]) -> dict[str, str]:
     """
     Resolve environment variable templates in a dictionary.
@@ -55,7 +144,29 @@ def resolve_env_vars(env_dict: dict[str, str]) -> dict[str, str]:
         ValueError: If a required environment variable is not found and no
             default is provided.
     """
-    resolved = {}
+    return resolve_env_vars_with_sources(env_dict)[0]
+
+
+def resolve_env_vars_with_sources(
+    env_dict: dict[str, str],
+) -> tuple[dict[str, str], set[str]]:
+    """Resolve environment variable templates and say which came from the host.
+
+    Args:
+        env_dict: Dictionary with potentially templated values
+
+    Returns:
+        Tuple of (dictionary with resolved values, the keys whose value was
+        read from the host environment). A literal value and a template that
+        fell back to its ``:-default`` are not host values: both are written
+        in the task itself.
+
+    Raises:
+        ValueError: If a required environment variable is not found and no
+            default is provided.
+    """
+    resolved: dict[str, str] = {}
+    from_host: set[str] = set()
 
     for key, value in env_dict.items():
         match = _ENV_TEMPLATE_PATTERN.fullmatch(value)
@@ -64,6 +175,7 @@ def resolve_env_vars(env_dict: dict[str, str]) -> dict[str, str]:
             default = match.group(2)
             if var_name in os.environ:
                 resolved[key] = os.environ[var_name]
+                from_host.add(key)
             elif default is not None:
                 resolved[key] = default
             else:
@@ -73,7 +185,72 @@ def resolve_env_vars(env_dict: dict[str, str]) -> dict[str, str]:
         else:
             resolved[key] = value
 
-    return resolved
+    return resolved, from_host
+
+
+def unwrap_sandbox(env: SandboxEnvironment) -> SandboxEnvironment:
+    """The provider's own sandbox object behind Inspect's event-recording wrapper.
+
+    Args:
+        env: A sandbox, as ``sandbox()`` returns it or as a provider made it.
+
+    Returns:
+        The provider's object, or ``env`` itself when it is not wrapped or the
+        wrapper cannot be found in the installed Inspect.
+    """
+    try:
+        from inspect_ai.util._sandbox.events import SandboxEnvironmentProxy
+    except ImportError:
+        return env
+    while isinstance(env, SandboxEnvironmentProxy):
+        env = env.as_type(SandboxEnvironment)
+    return env
+
+
+def live_provider_name(env: SandboxEnvironment) -> str | None:
+    """The sandbox provider the current sample's default sandbox runs on.
+
+    Read from the running sandbox, not from how the task was loaded: a
+    sandbox given to the eval or the task replaces the sample's provider.
+    Two sources are used: the name the sandbox's class is registered under,
+    and the connection type Inspect stored for the sample's default sandbox
+    when the sample started. The sandbox's ``connection()`` is not called.
+
+    Args:
+        env: The sample's default sandbox, wrapped or not.
+
+    Returns:
+        The provider name (``"docker"``, ``"modal"``, ...), or None when
+        neither source gives one or the two disagree.
+    """
+    by_class = _registered_sandbox_name(type(unwrap_sandbox(env)))
+    by_connection = _stored_connection_type()
+    if by_class and by_connection and by_class != by_connection:
+        return None
+    return by_class or by_connection
+
+
+def sample_sandbox_count() -> int | None:
+    """How many sandbox environments the current sample has, if that is known."""
+    try:
+        from inspect_ai.util._sandbox.context import sandbox_environments_context_var
+    except ImportError:
+        return None
+    environments = sandbox_environments_context_var.get(None)
+    return len(environments) if environments else None
+
+
+def host_env_var_names(env_dict: dict[str, str]) -> list[str]:
+    """Names of the host variables ``resolve_env_vars`` would read for ``env_dict``.
+
+    Sorted and without duplicates. Reads nothing from the host environment.
+    """
+    names: set[str] = set()
+    for value in env_dict.values():
+        match = _ENV_TEMPLATE_PATTERN.fullmatch(value)
+        if match:
+            names.add(match.group(1))
+    return sorted(names)
 
 
 async def cleanup_sandbox_directories(*paths: str) -> None:
@@ -87,22 +264,111 @@ async def cleanup_sandbox_directories(*paths: str) -> None:
     for path in paths:
         try:
             await sandbox().exec(["rm", "-rf", path])
-        except (RuntimeError, OSError, TimeoutError) as e:
+        except Exception as e:  # any provider error: clean-up never raises
             logger.warning(f"Failed to cleanup sandbox directory {path}: {e}")
 
 
-async def cleanup_sandbox_env_vars(env_var_keys: list[str]) -> None:
-    """Unsets the specified environment variables from the sandbox.
+async def _switch_trial(user: str | None) -> ExecResult[str] | None:
+    """Run the trial command, as ``user`` when one is given.
 
-    Errors are logged but not raised to ensure cleanup continues even if some operations fail.
+    Returns:
+        The command's result, or None when the sandbox raised an error other
+        than the ones below (a timeout, a lost connection). That error is
+        logged as a warning.
+
+    Raises:
+        SandboxUserUnsupportedError: When the provider refuses the user.
+        LimitExceededError: When a sample limit is reached.
+        SandboxUnavailableError: When the sandbox can run no command.
+    """
+    try:
+        return await sandbox().exec(
+            _SWITCH_TRIAL, user=user, timeout=_USER_CHECK_TIMEOUT
+        )
+    except (*_LET_THROUGH, SandboxUserUnsupportedError):
+        raise
+    except Exception as e:  # any other provider error: the trial shows nothing
+        tried = f"as {user!r}" if user else "without a user"
+        logger.warning(
+            f"The sandbox raised an error for the command that tries a switch "
+            f"to the task's user, run {tried}: {type(e).__name__}: {e}"
+        )
+        return None
+
+
+async def _runs_as(user: str) -> bool:
+    """Whether ``id`` shows that commands already run as ``user``.
 
     Args:
-        env_var_keys: List of environment variable names to unset (e.g., ["API_KEY", "SECRET"]).
+        user: ``USER`` or ``USER:GROUP``, each a name or a numeric id. Without
+            a group, any group the sandbox runs with is accepted.
     """
-    for var_key in env_var_keys:
-        try:
-            await sandbox().exec(["unset", var_key])
-        except (RuntimeError, OSError, TimeoutError) as e:
-            logger.warning(
-                f"Failed to cleanup sandbox environment variable {var_key}: {e}"
-            )
+    name, has_group, group = user.partition(":")
+    if not await _id_answers(name, number_flag="-u", name_flag="-un"):
+        return False
+    return not has_group or await _id_answers(group, number_flag="-g", name_flag="-gn")
+
+
+async def _id_answers(value: str, *, number_flag: str, name_flag: str) -> bool:
+    """Whether ``id`` in the sandbox answers ``value``.
+
+    ``id`` is asked for a number when ``value`` is one and for a name
+    otherwise. Numbers are compared as numbers, so ``00`` is the id ``0``. An
+    ``id`` that fails or prints nothing answers no. So does one the sandbox
+    raises an error for, unless the error is one of ``_LET_THROUGH``.
+    """
+    numeric = _is_number(value)
+    try:
+        result = await sandbox().exec(
+            ["id", number_flag if numeric else name_flag],
+            timeout=_USER_CHECK_TIMEOUT,
+        )
+    except _LET_THROUGH:
+        raise
+    except Exception:  # any other provider error: who commands run as is unknown
+        return False
+    answer = result.stdout.strip()
+    if not result.success or not answer:
+        return False
+    if numeric:
+        return _is_number(answer) and int(answer) == int(value)
+    return answer == value
+
+
+def _is_number(text: str) -> bool:
+    """Whether ``text`` is a non-negative decimal number in ASCII digits."""
+    return text.isascii() and text.isdigit()
+
+
+def _registered_sandbox_name(sandbox_class: type) -> str | None:
+    """The sandbox provider name ``sandbox_class`` is registered under, if any.
+
+    A subclass of a registered class has its parent's name.
+    """
+    try:
+        from inspect_ai._util.registry import (
+            registry_info,
+            registry_unqualified_name,
+        )
+
+        info = registry_info(sandbox_class)
+    except (ImportError, ValueError):
+        return None
+    if getattr(info, "type", None) != "sandboxenv":
+        return None
+    return str(registry_unqualified_name(info)) or None
+
+
+def _stored_connection_type() -> str | None:
+    """The connection type stored for the sample's default sandbox at its start."""
+    try:
+        from inspect_ai.log._samples import sample_active
+        from inspect_ai.util._sandbox.context import sandbox_default_context_var
+    except ImportError:
+        return None
+    connections = getattr(sample_active(), "sandboxes", None)
+    default = sandbox_default_context_var.get(None)
+    if not isinstance(connections, dict) or default is None:
+        return None
+    connection_type = getattr(connections.get(default), "type", None)
+    return str(connection_type) if connection_type else None

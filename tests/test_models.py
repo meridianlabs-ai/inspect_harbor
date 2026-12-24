@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 from inspect_harbor._harbor.models import (
+    ArtifactConfig,
     NetworkMode,
     TaskConfig,
     TaskOS,
@@ -17,7 +18,7 @@ from pydantic import ValidationError
 
 FIXTURE_TOML = (
     Path(__file__).parent / "fixtures" / "simple_task" / "task.toml"
-).read_text()
+).read_text(encoding="utf-8")
 
 KNOWN_FIELDS_TOML = "\n".join(
     [
@@ -144,10 +145,23 @@ def test_values_migrate_silently(toml: str, attr: str, expected: Any) -> None:
         ('[task]\nname = "a/../b"\n', "org/name"),
         ('[[verifier.collect]]\ncommand = "x"\nservice = "  "\n', "service"),
         ('[[verifier.collect]]\ncommand = "x"\nservice = "a/b"\n', "service"),
+        ('artifacts = ["/app/../etc"]\n', r"source must not contain '\.\.'"),
+        ('[[artifacts]]\nsource = "../out"\n', r"source must not contain '\.\.'"),
+        (
+            '[[artifacts]]\nsource = "/a"\ndestination = "x/../../y"\n',
+            r"destination must not contain '\.\.'",
+        ),
+        ('[[artifacts]]\nsource = "/a"\ndestination = "/abs"\n', "relative path"),
+        ('[[artifacts]]\nsource = "/a"\ndestination = "a\\\\b"\n', "forward slashes"),
+        ('[[artifacts]]\nsource = "/a"\ndestination = "./"\n', "must name a file"),
+        ('[[artifacts]]\nsource = "/a"\ndestination = "manifest.json"\n', "reserved"),
+        ('[[artifacts]]\nsource = "/a"\nservice = "a/b"\n', "service"),
+        ('[[artifacts]]\nsource = "out"\nservice = "db"\n', "absolute path"),
+        ("artifacts = [1]\n", "artifacts"),
     ],
 )
 def test_invalid_configs_are_rejected(toml: str, match: str) -> None:
-    """Type, size, network-policy, step, package-name and hook rules match Harbor's."""
+    """Type, size, network-policy, step, package-name, hook and artifact rules match Harbor's."""
     with pytest.raises(ValidationError, match=match):
         TaskConfig.from_toml(toml)
 
@@ -251,3 +265,36 @@ def test_verifier_collect_hooks() -> None:
         first,
         second,
     ]
+
+
+def test_artifacts_normalise_to_typed_entries() -> None:
+    """Bare paths and tables both become ``ArtifactConfig`` and round-trip."""
+    config = TaskConfig.from_toml(
+        "\n".join(
+            [
+                'artifacts = ["/app/out.json", "relative/main.txt", '
+                '{ source = "/data", destination = "", exclude = ["*.tmp"], '
+                'service = "db", note = "kept" }, '
+                '{ source = "/out", destination = "results/out.json" }]',
+            ]
+        )
+    )
+    plain, relative, table, placed = config.artifacts
+    # A destination is a relative path.
+    assert placed.destination == "results/out.json"
+    assert plain == ArtifactConfig(source="/app/out.json")
+    assert (plain.destination, plain.exclude, plain.service) == (None, [], None)
+    # Harbor accepts a relative source from the main service.
+    assert relative.source == "relative/main.txt"
+    assert (table.source, table.destination) == ("/data", None)
+    assert (table.exclude, table.service) == (["*.tmp"], "db")
+    assert table.model_dump()["note"] == "kept"
+    assert TaskConfig.from_metadata(config.model_dump()).artifacts == config.artifacts
+    # The stored form (``harbor_config`` in sample metadata) is the typed
+    # entry, for a bare path too.
+    assert config.model_dump()["artifacts"][0] == {
+        "source": "/app/out.json",
+        "destination": None,
+        "exclude": [],
+        "service": None,
+    }

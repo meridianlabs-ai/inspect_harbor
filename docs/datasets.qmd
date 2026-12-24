@@ -50,7 +50,75 @@ These are upstream issues we've encountered while integrating Harbor datasets. E
 
 ## Volume mount limitations
 
-Some multi-service tasks declare Docker `volumes:` that inspect_harbor doesn't yet fully translate (single-service tasks are unaffected).
+A task's `docker-compose.yaml` can declare Docker `volumes:`. Each kind of mount is handled as below, whether the file has one service or several.
 
-- **`${HOST_*}` `/logs` binds fail on local Docker** (`mounts denied`) but work on other providers (daytona/e2b). Affected: `kumo/*` (parity/1/easy/hard), `openai/swe-lancer-diamond-*` (all/ic/manager), `grafana/o11y-bench`, `sierra-research/tau3-bench`, `yanagiorigami/frontier-cs`.
-- **Task-file binds aren't delivered** — relative/host-path file mounts (`./setup.json`, `./AGENT.md`, `${CONTEXT_DIR}/../../shared/...`) aren't mounted into the container. Affected: `grafana/o11y-bench`, `yanagiorigami/frontier-cs`, `scale-ai/hil-bench`.
+- **`${HOST_*}` log mounts become named volumes.** Harbor binds per-trial directories on the Docker host at `${HOST_VERIFIER_LOGS_PATH}`, `${HOST_AGENT_LOGS_PATH}` and `${HOST_ARTIFACTS_PATH}`. inspect_harbor has no host side (the sandbox need not be local Docker), so these expand to compose named volumes. On local Docker they are shared between the sample's services and removed with the sandbox; whether a remote provider creates them depends on how it runs a compose project. Short-form and long-form mounts of the whole directory are supported, without the options that describe a bind (SELinux label, propagation mode, `create_host_path`), so tasks whose services exchange logs this way (such as `kumo/*`) no longer need a path on the host.
+- **A log directory a sidecar mounts is shared with `main`.** Harbor mounts the three log directories into `main` for every task, so a file a sidecar writes under `${HOST_AGENT_LOGS_PATH}` is visible to the agent and the verifier even when `main` declares no mount. The converter mounts in the agent's `main` each log volume that another service mounts, at `/logs/agent`, `/logs/verifier` or `/logs/artifacts`, in place of anything else the task mounted at that path. An agent service that is not called `main` is left as written.
+- **Subpaths of `${HOST_*}` are dropped.** A mount such as `${HOST_ARTIFACTS_PATH}/out:/out` is valid against Harbor's host directory, and the converter does not translate it: it drops the mount and logs a warning naming the task and service, rather than failing at `compose up`. `${HOST_ARTIFACTS_PATH}/` and `${HOST_ARTIFACTS_PATH}/.` are the whole directory and are mounted. Affected: `yanagiorigami/frontier-cs`.
+- **Read-only mounts of the task's own files are anchored to the task.** A bind whose source is a relative path (`./setup.json`, `./AGENT.md`) is made absolute against the task's `environment/` directory, as build contexts are, and any path source is cleaned of `..`. Mounted read-only, a path inside `environment/` needs nothing more from you, whether it is written as a relative path or with `${CONTEXT_DIR}` (`${CONTEXT_DIR}/scenario.json:/task/scenario.json:ro`); writable, or outside the task, it needs a grant (see [Compose file access](#compose-file-access)). Inspect's Docker provider then applies its own rules for read-only host mounts. By default those need, among other things, Docker Engine 25 or newer and Linux kernel 5.12 or newer, and the sandbox does not start without them. The source is a path on the machine that runs the eval, so the mount needs a provider whose containers run on that machine. On Daytona (`inspect_sandboxes` 0.6.2) the task's file is not there: the container finds a directory at the mount point.
+- **Relative build contexts are anchored to the task.** A `build:` or `build.context` that is a relative path (`./runtime-server`, `.`) is made absolute against the task's `environment/` directory. The converter does not change a context that still holds a `$` after its own substitution of `${VAR}` and `${VAR:-default}`, a URL, a `git@` remote, or a path starting with `~`.
+
+## Compose file access
+
+A task's `docker-compose.yaml` describes the containers the task runs in, and most of what it says stays inside them. Some keys give a container part of the machine that runs it: its devices, its network, its Docker socket, or files outside the task. A task whose compose file uses one of these does not load until you allow it, by name, with the `compose_allow` task parameter:
+
+```bash
+inspect eval inspect_harbor/handshake_ai_atlas_finance \
+  -T compose_allow=capabilities \
+  --model anthropic/claude-sonnet-4-5
+```
+
+The error for a refused task names the service and the key, and gives the whole `compose_allow` value the task needs. Read the task's compose file before you pass it. In Python, `compose_allow` takes a list (`compose_allow=["privileged", "devices"]`) or the same comma-separated string.
+
+`compose_allow=all` gives every grant in the table. Each task that uses one of them is then named in a warning, with the grants it used. A key that has no grant (see below) stays refused.
+
+::: {.column-page-right}
+| Grant | What it allows |
+|-------|----------------|
+| `privileged` | `privileged: true` |
+| `docker-socket` | A mount of the Docker socket at `/var/run/docker.sock` or `/run/docker.sock`. A mount of a directory that holds one of the two (`/var/run`, `/`) needs this grant and `host-binds`. So does a mount whose source still holds a `$` after substitution, which may turn out to be either |
+| `devices` | `devices`, and a device reservation under `deploy` other than a GPU request (`driver: nvidia` or no driver, with GPU capabilities) |
+| `capabilities` | `cap_add` of a capability Docker does not give a container by default (`NET_ADMIN`, `SYS_PTRACE`, `ALL`, ...) |
+| `security-opt` | A `security_opt` other than `no-new-privileges` |
+| `runtime` | `runtime` |
+| `host-namespaces` | A `network_mode` other than `bridge`, `none`, `default` or `service:<name>` for a service of the same file or for `main` (so `host`, `container:<name>` and the name of a network that already exists), and a `cgroup` other than `private` |
+| `host-binds` | A mount of a path outside the task's `environment/` directory, a mount of a path inside it that is writable or is not found there, a mount that shares its submounts (`shared`, `slave` and their recursive forms, or a `bind.recursive` other than `enabled`, `disabled` or `readonly`), `env_file`, and a build context or Dockerfile outside `environment/`. A context written as a URL or a `git@` remote is not known to stay inside the task, so it needs the grant too |
+| `external-resources` | An `external` network or volume, a volume with a `driver` other than `local`, with `driver_opts` or with a fixed `name`, a network with a driver other than `bridge`, with `driver_opts`, with `ipam` or with a fixed `name`, and published `ports` |
+| `image-tags` | A service that is built and names an `image` other than `${MAIN_IMAGE_NAME}` or a name starting with it. A name that still holds a `$` after substitution is not one of these. The build is stored under that name on the machine. This includes a `main` that names an `image` when the converter builds it from the task's Dockerfile |
+:::
+
+How the check reads the file:
+
+- **Nothing else needs a grant.** Named volumes, `tmpfs` mounts, read-only mounts of files inside `environment/`, `cap_add` of a capability Docker gives by default, `network_mode: service:<name>` for a service of the same file, a GPU request under `deploy`, and `extra_hosts` load as before.
+- **Values are judged after substitution.** The converter fills in `${VAR}` and `${VAR:-default}` first, so `network_mode: ${NETWORK_MODE:-bridge}` is `bridge` unless the host sets `NETWORK_MODE`, and is refused when the host sets it to `host`. A value that still holds a `$` afterwards is not known, and never passes as the harmless one. Such a value needs no grant where it is never handed on: in a task with `network_mode = "no-network"`, the converter replaces a `network_mode` it could not fill in with `none`, on a service without `networks` (see [Network isolation](#network-isolation)). A refusal quotes the file as written.
+- **Booleans and paths are read as they will be used.** `privileged: "yes"` is privileged, as Inspect's compose model reads it. A mount source or build context is made absolute and cleaned of `..` first and followed through symlinks second, and the file it then names has to be inside `environment/` for it to count as the task's own. The converter hands on that cleaned path, for absolute paths too. In a short-form mount the last of `ro` and `rw` decides, and `external: "false"` is not external, as Compose reads both. A short-form source that Compose reads as a Windows path (a drive letter, as in `c:data`, or two leading backslashes) is not a path the check can follow, and needs `docker-socket` and `host-binds` both. Compose reads a one-letter volume name followed by a path and options (`v:/data:ro`) the same way. A Windows host follows some of these paths (see the next point). A source that is `~` or starts with `~/` is read as Compose reads it, the home directory followed by the rest. A `~` followed by a name (`~cache/models`) has been read by Compose both as that name in the home directory and as a path of its own, so it needs `docker-socket` and `host-binds` both. No source that starts with `~` is one of the task's own files. A short-form mount with a `$` left in its target or options is not taken as read-only.
+- **On a Windows host, three kinds of path are read as Compose reads them there.** A mount source that names a drive and a path from its root (`C:\data`, `C:/data`, and so `v:/data:ro` too) is followed like any other path: a read-only mount of a file inside `environment/` needs no grant, and a path outside it needs `host-binds`. A mount source that starts with `/` is handed on without a drive letter, as Compose hands it to Docker, and is judged by its text, not followed: one named `docker.sock` needs `docker-socket`, a directory that holds the Docker socket or a source with a backslash in it needs `docker-socket` and `host-binds` both, and any other needs `host-binds`. A build context that starts with `/` is read under `environment/`.
+- **Some keys have no grant.** Inspect's compose model does not accept `secrets`, `configs`, `include`, `extends`, `pid`, `ipc`, `uts`, `userns_mode`, `cgroup_parent`, `device_cgroup_rules`, `volumes_from`, `volume_driver`, or `secrets`, `ssh`, `additional_contexts` and `network` under `build`. A task that uses one does not load, and the error says so.
+- **A top-level `x-inspect_` key is not read from a task.** Such a key (`x-inspect_docker_sandbox`, for one) holds settings of an Inspect sandbox, which are for the person running the eval to make. A task's compose file that sets one does not load.
+- **Binary data, sets and lists of pairs are not read.** A key or value written as `!!binary`, `!!set`, `!!pairs` or `!!omap` does not load, with any grant: it would reach the sandbox as text or a list that the check had not read. Write it as plain text, a list or a mapping.
+- **A grant lifts this check only.** Inspect's Docker provider has its own rules for host mounts, and they apply to a granted task as to any other.
+
+The check is the same for every task source (hub, registry, git or a local path) and every sandbox provider.
+
+Registry datasets with tasks that need a grant, from up to 20 tasks sampled from each dataset in December 2026:
+
+| Dataset | `compose_allow` |
+|---------|-----------------|
+| `alibaba-aaig/alibaba-ctf` (some tasks) | `privileged,security-opt,host-namespaces,image-tags` |
+| `grafana/o11y-bench` | `external-resources` |
+| `handshake-ai/atlas-finance` | `capabilities` |
+| `orca-bench/orca-bench`, `orca-bench/orca-bench-verified` | `privileged,docker-socket,host-binds` |
+| `sregym/sregym-2.0` | `capabilities,security-opt` |
+| `xlang-ai/osworld-verified` | `devices,capabilities,external-resources` |
+| `yanagiorigami/frontier-cs`, with `FRONTIER_CS_ALGORITHMIC_PATH` set | `privileged,host-binds` |
+
+With these values the sampled tasks load. The tasks of `yanagiorigami/frontier-cs` mount a folder under `FRONTIER_CS_ALGORITHMIC_PATH`; while that variable is not set the source of the mount is not known, and the error asks for `docker-socket` as well. Inspect's Docker provider still stops the sampled tasks of `orca-bench/orca-bench`, `orca-bench/orca-bench-verified`, `xlang-ai/osworld-verified` and `yanagiorigami/frontier-cs` before start, under its rules for host mounts.
+
+## Network isolation
+
+`[environment].network_mode` maps onto compose `network_mode`. That reproduces Harbor's egress control only partly:
+
+- **`no-network`** sets `network_mode: none` on every service that declares no networking of its own. A service with its own `network_mode` or `networks:` keeps it. An empty value is not one, and neither is a `network_mode` that still holds a `$` reference the converter did not resolve: a `${VAR}` that is not set, or a form only Compose expands, such as `$VAR` or `${VAR-default}`.
+- **Services without networking of their own are isolated from each other under `no-network`.** Harbor puts the unconfigured services into one shared egress-sidecar network namespace, so `main` still reaches a sidecar on `localhost` (verified against Harbor 0.23). With `network_mode: none` each of them gets its own empty namespace, so a `no-network` task whose `main` talks to a database sidecar over `localhost` works under Harbor and fails here. Tracked in [#196](https://github.com/meridianlabs-ai/inspect_harbor/issues/196).
+- **`allowlist`** cannot be enforced in a plain compose project and is treated as `public`; the loader logs a degraded-fidelity warning. See [#118](https://github.com/meridianlabs-ai/inspect_harbor/issues/118).
+- **Per-phase policies** (`[agent].network_mode`, `[verifier].network_mode`) cannot be applied to a running sandbox, so each service keeps the networking it started with through both phases: the `[environment]` mode, or its own `network_mode` or `networks:` where it declares one. The loader warns when they differ.

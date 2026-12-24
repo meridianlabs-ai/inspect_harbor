@@ -1,5 +1,11 @@
 """Tests for loading a Harbor task directory."""
 
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +29,36 @@ def test_loads_paths_config_name_and_instruction(tmp_path: Path) -> None:
     assert task.name == "my-task"  # directory name when [task] is absent
     assert task.instruction == "Real."  # canary stripped by the loader
     assert task.has_steps is False
+
+
+def test_task_files_are_read_as_utf8_whatever_the_host_default(tmp_path: Path) -> None:
+    """``task.toml`` and ``instruction.md`` are UTF-8 on every host.
+
+    The child's default encoding is not UTF-8: ASCII where the ``C`` locale
+    gives it one, the code page on Windows.
+    """
+    description, instruction = "naïve café", "Résumé — 日本語"
+    task_dir = make_task(
+        tmp_path,
+        f'[task]\nname = "org/name"\ndescription = "{description}"\n',
+        instruction=instruction,
+    )
+    child = (
+        "import json, sys\n"
+        "from inspect_harbor._harbor.task_dir import HarborTask\n"
+        "task = HarborTask(sys.argv[1])\n"
+        "print(json.dumps([task.config.task.description, task.instruction]))\n"
+    )
+    env = {**os.environ, "LC_ALL": "C", "PYTHONCOERCECLOCALE": "0"}
+    env.pop("PYTHONUTF8", None)
+    done = subprocess.run(
+        [sys.executable, "-X", "utf8=0", "-c", child, str(task_dir)],
+        env=env,
+        capture_output=True,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr.decode("ascii", "replace")
+    assert json.loads(done.stdout) == [description, instruction]
 
 
 def test_fixture_loads() -> None:
@@ -89,6 +125,26 @@ def test_loads_without_default_test_script(
     assert HarborTask.is_valid_dir(task_dir, disable_verification=disable_verification)
 
 
+@pytest.mark.parametrize(
+    "toml,expected",
+    [
+        ('[environment]\ndocker_image = "ubuntu:24.04"\n', True),
+        ("", False),
+    ],
+)
+@pytest.mark.parametrize("disable_verification", [False, True])
+def test_environment_dir_optional_with_docker_image(
+    tmp_path: Path, toml: str, expected: bool, disable_verification: bool
+) -> None:
+    """Like Harbor, a prebuilt ``docker_image`` makes ``environment/`` optional."""
+    task_dir = make_task(tmp_path, toml)
+    shutil.rmtree(task_dir / "environment")
+    assert (
+        HarborTask.is_valid_dir(task_dir, disable_verification=disable_verification)
+        is expected
+    )
+
+
 def test_steps_task(tmp_path: Path) -> None:
     """Multi-step tasks validate per-step files like Harbor, then load empty."""
     toml = '[[steps]]\nname = "one"\n'
@@ -99,7 +155,9 @@ def test_steps_task(tmp_path: Path) -> None:
     (task_dir / "steps" / "one").mkdir(parents=True)
     with pytest.raises(FileNotFoundError, match="Step instruction"):
         HarborTask(task_dir)
-    (task_dir / "steps" / "one" / "instruction.md").write_text("step one")
+    (task_dir / "steps" / "one" / "instruction.md").write_text(
+        "step one", encoding="utf-8"
+    )
     task = HarborTask(task_dir)
     assert task.has_steps is True
     assert task.instruction == ""
@@ -109,12 +167,26 @@ def test_steps_task(tmp_path: Path) -> None:
 def test_parse_errors_name_the_file(tmp_path: Path) -> None:
     """A broken ``task.toml`` is reported with its path."""
     bad_syntax = make_task(tmp_path, "[environment\n", dirname="syntax")
-    with pytest.raises(ValueError, match=r"Invalid TOML in .*syntax/task\.toml"):
+    syntax_toml = re.escape(str(bad_syntax / "task.toml"))
+    with pytest.raises(ValueError, match=f"Invalid TOML in {syntax_toml}"):
         HarborTask(bad_syntax)
     bad_value = make_task(tmp_path, '[environment]\ncpus = "two"\n', dirname="value")
     with pytest.raises(ValueError) as info:
         HarborTask(bad_value)
-    assert any("value/task.toml" in note for note in info.value.__notes__)
+    value_toml = str(bad_value / "task.toml")
+    assert any(value_toml in note for note in info.value.__notes__)
+
+
+@pytest.mark.parametrize("name", ["task.toml", "instruction.md"])
+def test_file_that_is_not_utf8_is_reported_with_its_path(
+    tmp_path: Path, name: str
+) -> None:
+    """A task file saved in another encoding fails with an error that names it."""
+    task_dir = make_task(tmp_path)
+    (task_dir / name).write_bytes('description = "café"\n'.encode("cp1252"))
+    with pytest.raises(ValueError, match="is not valid UTF-8") as info:
+        HarborTask(task_dir)
+    assert str(task_dir / name) in str(info.value)
 
 
 def test_is_valid_dir(tmp_path: Path) -> None:
@@ -149,7 +221,7 @@ def test_inputs_must_stay_within_task(
     tmp_path: Path, link_target: str, ok: bool
 ) -> None:
     """``tests/`` and ``solution/`` may not link outside the task, even unverified."""
-    (tmp_path / "outside").write_text("host file")
+    (tmp_path / "outside").write_text("host file", encoding="utf-8")
     task_dir = make_task(tmp_path)
     (task_dir / "tests" / "link").symlink_to(link_target)
     if ok:
