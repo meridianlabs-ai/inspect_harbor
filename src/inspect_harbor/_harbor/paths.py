@@ -140,6 +140,18 @@ def sanitize_docker_image_name(name: str) -> str:
     return re.sub(r"[^a-z0-9._-]", "-", name)
 
 
+def read_utf8(path: Path) -> str:
+    """Read a text file as UTF-8, naming the file when its bytes are not.
+
+    Raises:
+        ValueError: When the file is not valid UTF-8.
+    """
+    try:
+        return path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"{path} is not valid UTF-8: {exc}") from exc
+
+
 def safe_path_component(value: object) -> str:
     """Return ``value`` when it can be used as a single path component.
 

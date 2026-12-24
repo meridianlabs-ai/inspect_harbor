@@ -195,8 +195,8 @@ async def test_copy_directory_to_sandbox(tmp_path: Path):
     """Test copying directory to sandbox."""
     test_dir = tmp_path / "tests"
     test_dir.mkdir()
-    (test_dir / "test.sh").write_text("#!/bin/bash\necho 'test'")
-    (test_dir / "test.py").write_text("import pytest")
+    (test_dir / "test.sh").write_text("#!/bin/bash\necho 'test'", encoding="utf-8")
+    (test_dir / "test.py").write_text("import pytest", encoding="utf-8")
 
     mock_sandbox = Mock()
     mock_sandbox.write_file = AsyncMock()
@@ -223,11 +223,11 @@ async def test_copy_nested_directory_to_sandbox(tmp_path: Path):
     """Test copying nested directory structure to sandbox."""
     test_dir = tmp_path / "tests"
     test_dir.mkdir()
-    (test_dir / "test.sh").write_text("#!/bin/bash")
+    (test_dir / "test.sh").write_text("#!/bin/bash", encoding="utf-8")
 
     nested_dir = test_dir / "utils"
     nested_dir.mkdir()
-    (nested_dir / "helper.py").write_text("def helper(): pass")
+    (nested_dir / "helper.py").write_text("def helper(): pass", encoding="utf-8")
 
     mock_sandbox = Mock()
     mock_sandbox.write_file = AsyncMock()
@@ -371,7 +371,7 @@ async def test_harbor_scorer_stores_reward_dict_in_metadata(tmp_path: Path):
     tests_dir = tmp_path / "tests"
     tests_dir.mkdir()
     test_script = tests_dir / "test.sh"
-    test_script.write_text("#!/bin/bash\necho 'test'")
+    test_script.write_text("#!/bin/bash\necho 'test'", encoding="utf-8")
 
     # Setup mock state
     mock_state = Mock(spec=TaskState)
@@ -487,7 +487,7 @@ async def test_harbor_scorer_calls_cleanup_after_scoring(tmp_path: Path):
     tests_dir = tmp_path / "tests"
     tests_dir.mkdir()
     test_script = tests_dir / "test.sh"
-    test_script.write_text("#!/bin/bash\necho 'test'")
+    test_script.write_text("#!/bin/bash\necho 'test'", encoding="utf-8")
 
     # Setup mock state
     mock_state = Mock(spec=TaskState)
@@ -656,7 +656,7 @@ async def test_harbor_scorer_injects_default_test_dir(tmp_path: Path):
     tests_dir = tmp_path / "tests"
     tests_dir.mkdir()
     test_script = tests_dir / "test.sh"
-    test_script.write_text("#!/bin/bash\necho 'test'")
+    test_script.write_text("#!/bin/bash\necho 'test'", encoding="utf-8")
 
     async def run_scorer(
         verifier_env: dict[str, str] | None,
@@ -805,7 +805,7 @@ async def test_harbor_scorer_no_verifier_env(tmp_path: Path):
     tests_dir = tmp_path / "tests"
     tests_dir.mkdir()
     test_script = tests_dir / "test.sh"
-    test_script.write_text("#!/bin/bash\necho 'test'")
+    test_script.write_text("#!/bin/bash\necho 'test'", encoding="utf-8")
 
     # Setup mock state WITHOUT verifier_env
     mock_state = Mock(spec=TaskState)
@@ -862,7 +862,7 @@ async def test_harbor_scorer_empty_verifier_env(tmp_path: Path):
     tests_dir = tmp_path / "tests"
     tests_dir.mkdir()
     test_script = tests_dir / "test.sh"
-    test_script.write_text("#!/bin/bash\necho 'test'")
+    test_script.write_text("#!/bin/bash\necho 'test'", encoding="utf-8")
 
     # Setup mock state with empty verifier_env
     mock_state = Mock(spec=TaskState)
@@ -919,7 +919,7 @@ async def test_harbor_scorer_runs_verifier_collect(tmp_path: Path) -> None:
     tests_dir = tmp_path / "tests"
     tests_dir.mkdir()
     test_script = tests_dir / "test.sh"
-    test_script.write_text("#!/bin/bash\necho 'test'")
+    test_script.write_text("#!/bin/bash\necho 'test'", encoding="utf-8")
 
     base_commit = "abc123"
     mock_state = Mock(spec=TaskState)
@@ -1003,7 +1003,7 @@ async def test_harbor_scorer_collect_coerces_int_user(tmp_path: Path) -> None:
     tests_dir = tmp_path / "tests"
     tests_dir.mkdir()
     test_script = tests_dir / "test.sh"
-    test_script.write_text("#!/bin/bash\necho 'test'")
+    test_script.write_text("#!/bin/bash\necho 'test'", encoding="utf-8")
 
     mock_state = Mock(spec=TaskState)
     mock_state.metadata = {
@@ -1052,7 +1052,7 @@ async def test_harbor_scorer_shared_mode_no_reset(tmp_path: Path) -> None:
     tests_dir = tmp_path / "tests"
     tests_dir.mkdir()
     test_script = tests_dir / "test.sh"
-    test_script.write_text("#!/bin/bash\necho 'test'")
+    test_script.write_text("#!/bin/bash\necho 'test'", encoding="utf-8")
 
     mock_state = Mock(spec=TaskState)
     mock_state.metadata = {
@@ -1106,7 +1106,7 @@ async def test_harbor_scorer_skips_non_main_service_collect(tmp_path: Path) -> N
     tests_dir = tmp_path / "tests"
     tests_dir.mkdir()
     test_script = tests_dir / "test.sh"
-    test_script.write_text("#!/bin/bash\necho 'test'")
+    test_script.write_text("#!/bin/bash\necho 'test'", encoding="utf-8")
 
     mock_state = Mock(spec=TaskState)
     mock_state.metadata = {
@@ -1158,7 +1158,7 @@ async def test_harbor_scorer_skips_empty_collect(tmp_path: Path) -> None:
     tests_dir = tmp_path / "tests"
     tests_dir.mkdir()
     test_script = tests_dir / "test.sh"
-    test_script.write_text("#!/bin/bash\necho 'test'")
+    test_script.write_text("#!/bin/bash\necho 'test'", encoding="utf-8")
 
     mock_state = Mock(spec=TaskState)
     mock_state.metadata = {
@@ -1226,7 +1226,7 @@ async def test_harbor_scorer_collect_timeout_is_best_effort(
     tests_dir = tmp_path / "tests"
     tests_dir.mkdir()
     test_script = tests_dir / "test.sh"
-    test_script.write_text("#!/bin/bash\necho 'test'")
+    test_script.write_text("#!/bin/bash\necho 'test'", encoding="utf-8")
     mock_state = _collect_state(
         tests_dir,
         test_script,
@@ -1272,7 +1272,7 @@ async def test_harbor_scorer_collect_uses_environment_workdir(tmp_path: Path) ->
     tests_dir = tmp_path / "tests"
     tests_dir.mkdir()
     test_script = tests_dir / "test.sh"
-    test_script.write_text("#!/bin/bash\necho 'test'")
+    test_script.write_text("#!/bin/bash\necho 'test'", encoding="utf-8")
     mock_state = _collect_state(
         tests_dir,
         test_script,
@@ -1320,7 +1320,7 @@ async def test_harbor_scorer_skips_collect_on_invalid_config(
     tests_dir = tmp_path / "tests"
     tests_dir.mkdir()
     test_script = tests_dir / "test.sh"
-    test_script.write_text("#!/bin/bash\necho 'test'")
+    test_script.write_text("#!/bin/bash\necho 'test'", encoding="utf-8")
     mock_state = _collect_state(
         tests_dir, test_script, {"verifier": {"collect": "not-a-list"}}
     )
@@ -1374,7 +1374,7 @@ async def test_harbor_scorer_passes_verifier_user(
     tests_dir = tmp_path / "tests"
     tests_dir.mkdir()
     test_script = tests_dir / "test.sh"
-    test_script.write_text("#!/bin/bash\necho 'test'")
+    test_script.write_text("#!/bin/bash\necho 'test'", encoding="utf-8")
 
     mock_state = Mock(spec=TaskState)
     mock_state.metadata = {
@@ -1485,7 +1485,8 @@ class _FakeSandbox(SandboxEnvironment):
         # class's constructor out of it.
         SandboxEnvironment.__init__(self)
         self.script_path = tmp_path / "grader.sh"
-        self.script_path.write_text(script)
+        # ``newline``: the shell reads the script, and not with ``\r\n`` lines.
+        self.script_path.write_text(script, encoding="utf-8", newline="\n")
         self.rewards = {REWARD_TXT: "1.0"} if rewards is None else rewards
         self.test_error = test_error
         self.hang = hang
@@ -1528,7 +1529,11 @@ class _FakeSandbox(SandboxEnvironment):
             raise self.test_error
         assert input is None or isinstance(input, str)
         done = subprocess.run(
-            ["sh", "-c", cmd[2].replace("/tests/test.sh", str(self.script_path))],
+            [
+                "sh",
+                "-c",
+                cmd[2].replace("/tests/test.sh", self.script_path.as_posix()),
+            ],
             input="" if self.drop_input else (input or ""),
             env={"PATH": os.environ["PATH"], **(env or {})},
             capture_output=True,
@@ -1582,7 +1587,7 @@ async def _score(
     """
     tests_dir = tmp_path / "tests"
     tests_dir.mkdir()
-    (tests_dir / "test.sh").write_text("#!/bin/bash\n")
+    (tests_dir / "test.sh").write_text("#!/bin/bash\n", encoding="utf-8")
     state = Mock(spec=TaskState)
     state.metadata = {
         "tests_dir": str(tests_dir),

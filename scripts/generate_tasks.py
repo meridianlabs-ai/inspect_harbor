@@ -132,9 +132,9 @@ def _cached(
 def _write_if_changed(path: Path, content: str) -> bool:
     """Write ``content`` to ``path`` only if it differs from what's there."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    if path.exists() and path.read_text() == content:
+    if path.exists() and path.read_text(encoding="utf-8") == content:
         return False
-    path.write_text(content)
+    path.write_text(content, encoding="utf-8")
     return True
 
 
@@ -209,7 +209,7 @@ def load_exclude_patterns() -> list[str]:
     if not EXCLUDE_FILE.exists():
         return []
     try:
-        data = yaml.safe_load(EXCLUDE_FILE.read_text()) or []
+        data = yaml.safe_load(EXCLUDE_FILE.read_text(encoding="utf-8")) or []
     except yaml.YAMLError as exc:
         print(f"  ⚠ {EXCLUDE_FILE} failed to parse ({exc})", file=sys.stderr)
         return []
@@ -259,7 +259,7 @@ def fetch_package_datasets(slugs: set[tuple[str, str]]) -> list[FetchedDataset]:
         if cache_path.exists():
             age = time.time() - cache_path.stat().st_mtime
             if age < CACHE_TTL_SECONDS:
-                return json.loads(cache_path.read_text())
+                return json.loads(cache_path.read_text(encoding="utf-8"))
         async with sem:
             try:
                 meta = await resolve_hub_dataset(slug, client=hub_client)
@@ -276,7 +276,7 @@ def fetch_package_datasets(slugs: set[tuple[str, str]]) -> list[FetchedDataset]:
             version=meta.version or "",
         )
         CACHE_DIR.mkdir(parents=True, exist_ok=True)
-        cache_path.write_text(json.dumps(entry))
+        cache_path.write_text(json.dumps(entry), encoding="utf-8")
         return entry
 
     async def _fetch_all() -> list[FetchedDataset | None]:
@@ -721,7 +721,7 @@ def load_overrides() -> dict[str, dict[str, Any]]:
         )
         return {}
     try:
-        data = yaml.safe_load(OVERRIDES_FILE.read_text()) or {}
+        data = yaml.safe_load(OVERRIDES_FILE.read_text(encoding="utf-8")) or {}
     except yaml.YAMLError as exc:
         print(
             f"  ⚠ {OVERRIDES_FILE} failed to parse ({exc}). "
@@ -753,7 +753,7 @@ def write_overrides_file(data: dict[str, dict[str, Any]]) -> None:
             file=sys.stderr,
         )
         return
-    lines = OVERRIDES_FILE.read_text().splitlines(keepends=True)
+    lines = OVERRIDES_FILE.read_text(encoding="utf-8").splitlines(keepends=True)
     body_start = next(
         (
             i
@@ -774,7 +774,7 @@ def write_overrides_file(data: dict[str, dict[str, Any]]) -> None:
             width=10000,
         )
         chunks.append(chunk)
-    OVERRIDES_FILE.write_text(header + "\n".join(chunks))
+    OVERRIDES_FILE.write_text(header + "\n".join(chunks), encoding="utf-8")
 
 
 def resolve_categories(

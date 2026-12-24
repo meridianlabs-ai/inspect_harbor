@@ -8,7 +8,7 @@ import re
 from collections.abc import Callable
 from decimal import Decimal
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, Literal
 
 import yaml
 from inspect_ai.dataset import Sample
@@ -30,9 +30,14 @@ from inspect_ai.util._sandbox.compose import (
 from inspect_harbor._harbor.compose_policy import (
     Refusal,
     allows_everything,
+    build_path_on_this_host,
+    clean_docker_host_path,
     compose_refusals,
     enforce_compose_policy,
     image_tag_refusal,
+    is_docker_host_path,
+    is_drive_path,
+    short_form_fields,
 )
 from inspect_harbor._harbor.models import (
     MAIN_SERVICE_NAME,
@@ -78,6 +83,8 @@ def harbor_to_compose_config(
     override_memory_mb: int | None = None,
     override_gpus: int | None = None,
     compose_allow: frozenset[str] = frozenset(),
+    *,
+    image_tag: Callable[[], str] | None = None,
 ) -> ComposeConfig:
     """Convert Harbor task environment to Inspect ComposeConfig.
 
@@ -88,6 +95,9 @@ def harbor_to_compose_config(
         override_gpus: Override the number of GPUs for the default service.
         compose_allow: Grants for what the task's compose file may ask of the
             machine (see ``compose_policy``).
+        image_tag: Returns the tag for the image built from ``environment/``.
+            Called only when a service needs the tag. Defaults to the
+            content-hash tag of ``environment/``, derived at most once.
 
     Returns:
         ComposeConfig: The compose configuration for the task.
@@ -100,28 +110,17 @@ def harbor_to_compose_config(
     compose_yaml_path = env_dir / "docker-compose.yaml"
     env_config = harbor_task.config.environment
 
-    if override_cpus is not None:
-        cpus: float | None = float(override_cpus)
-    elif env_config.cpus is not None:
-        cpus = float(env_config.cpus)
-    else:
-        cpus = None
-
-    MIN_MEMORY_MB = 6144  # 6 GB
-    if override_memory_mb is not None:
-        memory_mb: int | None = override_memory_mb
-    elif env_config.memory_mb is not None:
-        memory_mb = max(env_config.memory_mb, MIN_MEMORY_MB)
-    else:
-        memory_mb = None
-
-    gpus = override_gpus if override_gpus is not None else env_config.gpus
+    cpus, memory_mb, gpus = effective_resources(
+        env_config, override_cpus, override_memory_mb, override_gpus
+    )
     gpu_deploy = _create_gpu_deploy_config(gpus, env_config.gpu_types)
 
     # The image tag hashes every file in the environment directory, so derive
     # it only when a service needs it, and then once. The task env touches the
     # host environment; resolve it once too.
-    main_image = functools.cache(functools.partial(_image_name, harbor_task))
+    main_image = image_tag or functools.cache(
+        functools.partial(_image_name, harbor_task)
+    )
     task_env = _resolve_task_env(harbor_task)
 
     if compose_yaml_path.exists():
@@ -316,12 +315,16 @@ def harbor_task_to_sample(
     Returns:
         Sample: Inspect AI sample with sandbox configuration.
     """
+    # The agent's service and a verifier that runs the agent's image share
+    # one tag, so the environment directory is hashed at most once for both.
+    environment_image_tag = functools.cache(functools.partial(_image_name, harbor_task))
     compose_config = harbor_to_compose_config(
         harbor_task,
         override_cpus=override_cpus,
         override_memory_mb=override_memory_mb,
         override_gpus=override_gpus,
         compose_allow=compose_allow,
+        image_tag=environment_image_tag,
     )
 
     metadata: dict[str, Any] = {
@@ -357,6 +360,23 @@ def harbor_task_to_sample(
         metadata["package_keywords"] = list(package_info.keywords)
         metadata["package_authors"] = [a.model_dump() for a in package_info.authors]
 
+    # Imported here because verifier_plan builds its compose config with this
+    # module's helpers.
+    from inspect_harbor._harbor.verifier_plan import (
+        VERIFIER_PLAN_METADATA_KEY,
+        resolve_verifier_plan,
+    )
+
+    verifier_plan = resolve_verifier_plan(
+        harbor_task,
+        override_cpus=override_cpus,
+        override_memory_mb=override_memory_mb,
+        override_gpus=override_gpus,
+        environment_image_tag=environment_image_tag,
+    )
+    if verifier_plan is not None:
+        metadata[VERIFIER_PLAN_METADATA_KEY] = verifier_plan.model_dump(mode="json")
+
     return Sample(
         input=harbor_task.instruction,
         id=sample_id if sample_id is not None else harbor_task.name,
@@ -365,20 +385,133 @@ def harbor_task_to_sample(
     )
 
 
+def environment_compose_config(
+    env_dir: Path,
+    env_config: EnvironmentConfig,
+    image_tag: Callable[[], str],
+    *,
+    override_cpus: int | None = None,
+    override_memory_mb: int | None = None,
+    override_gpus: int | None = None,
+    network: Literal["none", "project", "bridge"],
+    resolve_env: bool = True,
+) -> ComposeConfig:
+    """Build a single-service compose config for an environment directory.
+
+    The service runs ``env_config.docker_image`` when set, else the image
+    built from ``env_dir/Dockerfile`` and tagged ``image_tag()``. A
+    ``docker-compose.yaml`` in ``env_dir`` is not read here.
+
+    Args:
+        env_dir: Directory holding the Dockerfile (the build context).
+        env_config: The environment section the service is configured from.
+        image_tag: Returns the tag for the built image. Called only when no
+            ``docker_image`` is set, so a prebuilt image costs no tag (a
+            content-hash tag reads every file of the build directory).
+        override_cpus: Override the number of CPUs.
+        override_memory_mb: Override the memory (in MB).
+        override_gpus: Override the number of GPUs.
+        network: ``"none"`` for no network, ``"bridge"`` for Docker's default
+            bridge, ``"project"`` for the compose project's own network.
+        resolve_env: Resolve ``${VAR}`` references in ``env_config.env`` from
+            the host and set them on the service. When ``False`` the service
+            gets no environment, so host values stay out of the result.
+
+    Returns:
+        ComposeConfig: A config with one ``default`` service.
+    """
+    cpus, memory_mb, gpus = effective_resources(
+        env_config, override_cpus, override_memory_mb, override_gpus
+    )
+    # Resolve ``${VAR}`` / ``${VAR:-default}`` references.
+    resolved_env: dict[str, str | None] | None = (
+        {k: v for k, v in resolve_env_vars(env_config.env).items()}
+        if env_config.env and resolve_env
+        else None
+    )
+    service = ComposeService(
+        # Use prebuilt image if specified, otherwise tag our build output
+        # with a deterministic name derived from its content.
+        image=env_config.docker_image or image_tag(),
+        # Use Dockerfile if it exists and no prebuilt image specified
+        build=(
+            ComposeBuild(context=str(env_dir))
+            if (env_dir / "Dockerfile").exists() and not env_config.docker_image
+            else None
+        ),
+        cpus=cpus,
+        mem_limit=f"{memory_mb}m" if memory_mb is not None else None,
+        command="tail -f /dev/null",
+        init=True,
+        network_mode={"none": "none", "bridge": "bridge", "project": None}[network],
+        deploy=_create_gpu_deploy_config(gpus, env_config.gpu_types),
+        environment=resolved_env,
+        healthcheck=(
+            _harbor_healthcheck_to_compose(env_config.healthcheck)
+            if env_config.healthcheck is not None
+            else None
+        ),
+    )
+
+    return ComposeConfig(services={"default": service})
+
+
+def effective_resources(
+    env_config: EnvironmentConfig,
+    override_cpus: int | None = None,
+    override_memory_mb: int | None = None,
+    override_gpus: int | None = None,
+) -> tuple[float | None, int | None, int | None]:
+    """CPUs, memory (MB) and GPUs for an environment, after overrides.
+
+    An override wins as given. Memory declared by the task is raised to a
+    6 GiB floor; undeclared values stay ``None``.
+    """
+    if override_cpus is not None:
+        cpus: float | None = float(override_cpus)
+    elif env_config.cpus is not None:
+        cpus = float(env_config.cpus)
+    else:
+        cpus = None
+
+    MIN_MEMORY_MB = 6144  # 6 GB
+    if override_memory_mb is not None:
+        memory_mb: int | None = override_memory_mb
+    elif env_config.memory_mb is not None:
+        memory_mb = max(env_config.memory_mb, MIN_MEMORY_MB)
+    else:
+        memory_mb = None
+
+    gpus = override_gpus if override_gpus is not None else env_config.gpus
+    return cpus, memory_mb, gpus
+
+
+def image_tag(
+    build_dir: Path, docker_image: str | None = None, service: str | None = None
+) -> str:
+    """The ``hb__<content hash>`` tag for the image built from ``build_dir``.
+
+    The hash is ``environment_content_hash`` of the directory, which says
+    what it covers.
+    Extra compose services that build their own image get a ``__<service>``
+    suffix.
+    """
+    digest = environment_content_hash(build_dir, docker_image=docker_image)
+    suffix = f"__{service}" if service else ""
+    return sanitize_docker_image_name(f"hb__{digest}{suffix}")
+
+
 def _image_name(harbor_task: HarborTask, service: str | None = None) -> str:
     """The ``hb__<environment hash>`` name for a task's built image.
 
     It has the form of the name Harbor exports to compose files as
-    ``MAIN_IMAGE_NAME``. The hash is ``environment_content_hash`` of the
-    task's ``environment/`` directory. Extra compose services that build
-    their own image get a ``__<service>`` suffix.
+    ``MAIN_IMAGE_NAME``.
     """
-    digest = environment_content_hash(
+    return image_tag(
         Path(harbor_task.paths.environment_dir),
-        docker_image=harbor_task.config.environment.docker_image,
+        harbor_task.config.environment.docker_image,
+        service,
     )
-    suffix = f"__{service}" if service else ""
-    return sanitize_docker_image_name(f"hb__{digest}{suffix}")
 
 
 def _own_image(main_image: Callable[[], str]) -> str | None:
@@ -544,9 +677,13 @@ def _anchor_bind_sources(config: ComposeConfig, environment_dir: Path) -> None:
     source is made absolute here, as build contexts are. A path, absolute
     ones included, is also cleaned of ``..`` as text: the compose policy
     judged the cleaned path, and a path with a symlink before a ``..`` names
-    another file when it is opened uncleaned. A short-form source that is a
-    volume name, and any source that starts with ``~`` or still holds a
-    ``$``, is left as written.
+    another file when it is opened uncleaned. A short-form mount is split as
+    the policy split it, so a source with a drive letter is cleaned too where
+    the policy judged it as a path. A short-form source that is a volume
+    name, and any source that starts with ``~`` or still holds a ``$``, is
+    left as written. On a Windows host a source that starts with ``/`` is
+    handed to Docker as Compose hands it on, without a drive, cleaned as the
+    policy cleaned it.
     """
     for service in config.services.values():
         if not service.volumes:
@@ -554,25 +691,36 @@ def _anchor_bind_sources(config: ComposeConfig, environment_dir: Path) -> None:
         anchored: list[str | ComposeVolumeMount] = []
         for mount in service.volumes:
             if isinstance(mount, str):
-                source, sep, rest = mount.partition(":")
-                if sep and source.startswith((".", "/")) and "$" not in source:
-                    mount = f"{os.path.normpath(environment_dir / source)}:{rest}"
+                source, *rest = short_form_fields(mount)
+                is_path = source.startswith((".", "/")) or is_drive_path(source)
+                if rest and is_path and "$" not in source:
+                    source = _anchor_bind_source(source, environment_dir)
+                    mount = ":".join([source, *rest])
             elif (
                 mount.type == "bind"
                 and mount.source
                 and "$" not in mount.source
                 and not mount.source.startswith("~")
             ):
-                mount.source = os.path.normpath(environment_dir / mount.source)
+                mount.source = _anchor_bind_source(mount.source, environment_dir)
             anchored.append(mount)
         service.volumes = anchored
+
+
+def _anchor_bind_source(source: str, environment_dir: Path) -> str:
+    """One bind source that is a path, absolute and cleaned."""
+    if is_docker_host_path(source):
+        # With a backslash the policy did not clean it, and asked for every
+        # grant a path can need.
+        return source if "\\" in source else clean_docker_host_path(source)
+    return os.path.normpath(environment_dir / source)
 
 
 def _anchor_build_context(context: str, environment_dir: Path) -> str:
     """One build context, absolute and cleaned when it is a local path."""
     if "$" in context or "://" in context or context.startswith(("git@", "~")):
         return context
-    return os.path.normpath(environment_dir / context)
+    return os.path.normpath(environment_dir / build_path_on_this_host(context))
 
 
 def _without_bind_options(target_and_options: str) -> str:
@@ -772,18 +920,22 @@ def _share_log_volumes_with_main(main: ComposeService, volumes: list[str]) -> No
 
 
 def _mount_source(mount: str | ComposeVolumeMount) -> str | None:
-    """The source of a mount; ``None`` for a single-field short-form mount."""
+    """The source of a mount; ``None`` for a single-field short-form mount.
+
+    A short-form mount is split as Compose splits it, so a source with a
+    drive letter is one field.
+    """
     if isinstance(mount, str):
-        parts = mount.split(":")
-        return parts[0] if len(parts) > 1 else None
+        fields = short_form_fields(mount)
+        return fields[0] if len(fields) > 1 else None
     return mount.source
 
 
 def _mount_target(mount: str | ComposeVolumeMount) -> PurePosixPath | None:
-    """The container path of a mount, in either form."""
+    """The container path of a mount, in either form, split as ``_mount_source`` splits."""
     if isinstance(mount, str):
-        parts = mount.split(":")
-        target = parts[1] if len(parts) > 1 else parts[0]
+        fields = short_form_fields(mount)
+        target = fields[1] if len(fields) > 1 else fields[0]
     else:
         target = mount.target
     return PurePosixPath(target) if target else None

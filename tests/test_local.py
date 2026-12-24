@@ -78,7 +78,7 @@ def test_list_local_dataset_tasks(
     make_task(tmp_path, dirname="t-b")
     make_task(tmp_path, dirname="t-a")
     (tmp_path / "not-a-task").mkdir()
-    (tmp_path / "loose-file").write_text("x")
+    (tmp_path / "loose-file").write_text("x", encoding="utf-8")
     broken = make_task(tmp_path, dirname="broken", with_test=False)
 
     with caplog.at_level("WARNING", logger="inspect_harbor._harbor.local"):

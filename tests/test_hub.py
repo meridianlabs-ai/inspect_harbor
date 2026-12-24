@@ -2,9 +2,11 @@
 
 import io
 import json
+import ntpath
 import os
 import sys
 import tarfile
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -393,9 +395,11 @@ async def test_download_hub_tasks_end_to_end(isolated_env: Path) -> None:
     paths = await download_hub_tasks([REF_A, REF_B], client=fake.client())
     assert paths == [hub_task_dir(REF_A), hub_task_dir(REF_B)]
     assert paths[0] == isolated_env / "hub" / ORG / "task-a" / HASH_A
-    assert (paths[0] / "instruction.md").read_text() == "task a"
+    assert (paths[0] / "instruction.md").read_text(encoding="utf-8") == "task a"
     assert (paths[1] / "tests" / "test.sh").exists()
-    sidecar = json.loads((paths[0].parent / f"{HASH_A}.json").read_text())
+    sidecar = json.loads(
+        (paths[0].parent / f"{HASH_A}.json").read_text(encoding="utf-8")
+    )
     assert (sidecar["org"], sidecar["name"], sidecar["task_version_id"]) == (
         ORG,
         "task-a",
@@ -421,13 +425,13 @@ async def test_overwrite_refetches_and_telemetry_opt_out(
     """``overwrite`` refetches; the opt-out env var suppresses the counter."""
     fake = FakeHub()
     [path] = await download_hub_tasks([REF_A], client=fake.client())
-    (path / "instruction.md").write_text("tampered")
+    (path / "instruction.md").write_text("tampered", encoding="utf-8")
 
     monkeypatch.setenv("INSPECT_HARBOR_NO_TELEMETRY", "1")
     fake.requests.clear()
     [again] = await download_hub_tasks([REF_A], overwrite=True, client=fake.client())
     assert again == path
-    assert (path / "instruction.md").read_text() == "task a"
+    assert (path / "instruction.md").read_text(encoding="utf-8") == "task a"
     assert not any(r.url.path.endswith("task_version_download") for r in fake.requests)
 
 
@@ -504,7 +508,7 @@ def test_extraction_is_confined_to_the_hub_cache(
     outside = tmp_path / "outside"
     kept = outside / "acme" / "task-a" / HASH_A / "keep.txt"
     kept.parent.mkdir(parents=True)
-    kept.write_text("keep")
+    kept.write_text("keep", encoding="utf-8")
     (isolated_env / "hub").mkdir(parents=True)
     (isolated_env / "hub" / "link").symlink_to(outside / "acme")
     before = sorted(tmp_path.rglob("*"))
@@ -513,7 +517,7 @@ def test_extraction_is_confined_to_the_hub_cache(
     with pytest.raises(ValueError, match="Refusing to use"):
         hub._extract_archive(archive, path, True)
     assert sorted(tmp_path.rglob("*")) == before
-    assert kept.read_text() == "keep"
+    assert kept.read_text(encoding="utf-8") == "keep"
 
 
 @pytest.mark.parametrize("overwrite", [False, True])
@@ -539,12 +543,12 @@ async def test_links_out_of_the_hub_cache_are_refused_cached_or_not(
     linked.parent.mkdir(parents=True)
     if link == "sidecar":
         pointee = outside / "sidecar.json"
-        pointee.write_text("keep")
+        pointee.write_text("keep", encoding="utf-8")
     else:
         pointee = outside
         task = outside / target.relative_to(linked)
         task.mkdir(parents=True, exist_ok=True)
-        (task / "task.toml").write_text("")
+        (task / "task.toml").write_text("", encoding="utf-8")
     if link == "org":
         linked.symlink_to(os.path.relpath(pointee, linked.parent))
     else:
@@ -567,9 +571,9 @@ async def test_the_refusal_skips_a_permitted_link_on_the_way(
     hub_dir = isolated_env / "hub"
     real = hub_dir / alias / "task-a" / HASH_A
     real.mkdir(parents=True)
-    (real / "task.toml").write_text("")
+    (real / "task.toml").write_text("", encoding="utf-8")
     (hub_dir / ORG).symlink_to(alias)
-    (tmp_path / "meta.json").write_text("{}")
+    (tmp_path / "meta.json").write_text("{}", encoding="utf-8")
     hub._sidecar_path(real).symlink_to(tmp_path / "meta.json")
     with pytest.raises(ValueError) as excinfo:
         await download_hub_tasks([REF_A], client=FakeHub().client())
@@ -586,7 +590,7 @@ async def test_a_link_to_a_sibling_inside_hub_is_a_cache_hit(
     hub_dir = isolated_env / "hub"
     real = hub_dir / "old-acme" / "task-a" / HASH_A
     real.mkdir(parents=True)
-    (real / "task.toml").write_text("")
+    (real / "task.toml").write_text("", encoding="utf-8")
     (hub_dir / ORG).symlink_to("old-acme")
     fake = FakeHub()
     assert await download_hub_tasks([REF_A], client=fake.client()) == [
@@ -628,6 +632,9 @@ async def test_an_empty_batch_does_not_touch_the_cache(isolated_env: Path) -> No
     assert await download_hub_tasks([], client=FakeHub().client()) == []
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="a link through another link, as POSIX reads it"
+)
 async def test_the_refusal_names_where_a_chained_link_really_points(
     isolated_env: Path, tmp_path: Path
 ) -> None:
@@ -637,7 +644,9 @@ async def test_the_refusal_names_where_a_chained_link_really_points(
     external = tmp_path / "external"
     (external / "nested").mkdir(parents=True)
     (external / "source" / "task-a" / HASH_A).mkdir(parents=True)
-    (external / "source" / "task-a" / HASH_A / "task.toml").write_text("")
+    (external / "source" / "task-a" / HASH_A / "task.toml").write_text(
+        "", encoding="utf-8"
+    )
     (hub_dir / "anchor").symlink_to(external / "nested")
     (hub_dir / "acme").symlink_to("anchor/../source")
     with pytest.raises(ValueError) as excinfo:
@@ -664,7 +673,7 @@ async def test_a_symlink_loop_is_the_documented_error(
     else:
         target = hub_task_dir(REF_A)
         target.mkdir(parents=True)
-        (target / "task.toml").write_text("")
+        (target / "task.toml").write_text("", encoding="utf-8")
         sidecar = hub._sidecar_path(target)
         sidecar.symlink_to(sidecar.name)
     fake = FakeHub()
@@ -781,7 +790,7 @@ async def test_concurrent_extractions_of_one_task_are_safe(tmp_path: Path) -> No
             pool.map(lambda _: hub._extract_archive(archive, target, False), range(6))
         )
     assert results.count(True) >= 1
-    assert (target / "instruction.md").read_text() == "racy"
+    assert (target / "instruction.md").read_text(encoding="utf-8") == "racy"
     assert not list(target.parent.glob(".*"))
 
 
@@ -815,3 +824,48 @@ def test_env_overrides_for_url_and_key(monkeypatch: pytest.MonkeyPatch) -> None:
     assert (client.base_url, client.api_key) == ("https://example.test", "k")
     monkeypatch.delenv("HARBOR_SUPABASE_URL")
     assert HubClient().base_url == hub.DEFAULT_HUB_URL
+
+
+@pytest.mark.parametrize(
+    "path,expected",
+    [
+        (r"\\?\C:\cache\hub\acme", r"C:\cache\hub\acme"),
+        (r"\\?\UNC\server\share\cache", r"\\server\share\cache"),
+        (r"C:\cache\hub\acme", r"C:\cache\hub\acme"),
+        (r"\\server\share\cache", r"\\server\share\cache"),
+        # Neither a drive nor a network path: left as it is.
+        (r"\\?\Volume{1b3b1146}\cache", r"\\?\Volume{1b3b1146}\cache"),
+        (r"\\.\pipe\docker_engine", r"\\.\pipe\docker_engine"),
+        ("/home/user/.cache/hub", "/home/user/.cache/hub"),
+    ],
+)
+def test_resolved_path_loses_the_extended_prefix(path: str, expected: str) -> None:
+    r"""``\\?\C:\dir`` and ``C:\dir`` are one place, so the short spelling is compared."""
+    assert hub._without_extended_prefix(path) == expected
+
+
+@pytest.mark.skipif(
+    sys.platform != "win32", reason="a Windows host looks a path up twice"
+)
+def test_directory_made_during_the_check_does_not_refuse_the_task(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Another writer making the task's directory mid-check is not a refusal."""
+    target = hub_task_dir(REF_A)
+    # Looked up by name: the function is there on a Windows host only.
+    look_up: Callable[[str], str] = vars(ntpath)["_getfinalpathname"]
+    answers: list[int | None] = []
+
+    def look_up_while_another_writer_works(path: str) -> str:
+        try:
+            return look_up(path)
+        except OSError as exc:
+            if path.endswith(".json"):
+                answers.append(getattr(exc, "winerror", None))
+                target.parent.mkdir(parents=True, exist_ok=True)
+            raise
+
+    monkeypatch.setattr(ntpath, "_getfinalpathname", look_up_while_another_writer_works)
+    hub._require_in_hub_cache(target)
+    # The two lookups of the sidecar did disagree, or this test proves nothing.
+    assert len(set(answers)) > 1, answers

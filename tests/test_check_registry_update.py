@@ -5,6 +5,7 @@ artifact from the `generate` job before it uses any file in it. The files
 here stand in for what a `generate` job that ran unexpected code could upload.
 """
 
+import os
 import shutil
 import subprocess
 import sys
@@ -28,6 +29,13 @@ from generate_tasks import (  # noqa: E402
 
 REPO_ROOT = Path(__file__).parent.parent
 SCRIPT = REPO_ROOT / "scripts" / "check_registry_update.py"
+
+# The script runs in the nightly workflow, on Linux. It opens each file of the
+# artifact with ``os.O_NOFOLLOW``, which a Windows host does not have.
+READS_AN_ARTIFACT = pytest.mark.skipif(
+    not hasattr(os, "O_NOFOLLOW"),
+    reason="the script opens files with os.O_NOFOLLOW, which this host lacks",
+)
 REAL_FILES = {
     "_tasks.py": REPO_ROOT / "src" / "inspect_harbor" / "_tasks.py",
     "registry-listing.yml": REPO_ROOT / "docs" / "registry-listing.yml",
@@ -53,8 +61,12 @@ def artifact(tmp_path: Path) -> Path:
     directory.mkdir()
     for name, path in REAL_FILES.items():
         shutil.copy(path, directory / name)
-    (directory / "stubbed.txt").write_text("acme/new\nOrg.x/data-set_2\n")
-    (directory / "skipped.txt").write_text('bad/sl"ug: slug must be org/name\n')
+    (directory / "stubbed.txt").write_text(
+        "acme/new\nOrg.x/data-set_2\n", encoding="utf-8"
+    )
+    (directory / "skipped.txt").write_text(
+        'bad/sl"ug: slug must be org/name\n', encoding="utf-8"
+    )
     return directory
 
 
@@ -68,6 +80,7 @@ def _run(artifact: Path, output: Path) -> subprocess.CompletedProcess[str]:
     )
 
 
+@READS_AN_ARTIFACT
 def test_real_generated_files_pass(artifact: Path, tmp_path: Path) -> None:
     """The repository's files pass, and the outputs get random delimiters."""
     real_tasks = REAL_FILES["_tasks.py"].read_bytes()
@@ -79,7 +92,7 @@ def test_real_generated_files_pass(artifact: Path, tmp_path: Path) -> None:
         output = tmp_path / attempt
         result = _run(artifact, output)
         assert result.returncode == 0, result.stderr
-        blocks.append(output.read_text().splitlines())
+        blocks.append(output.read_text(encoding="utf-8").splitlines())
     first, second = blocks
     stubbed, skipped = first[0], first[4]
     assert first == [
@@ -214,12 +227,16 @@ def _symlink_outside(directory: Path) -> None:
     (directory / "overrides.yml").symlink_to(REAL_FILES["overrides.yml"])
 
 
+@READS_AN_ARTIFACT
 @pytest.mark.parametrize(
     "change",
     [
         pytest.param(_symlink_outside, id="symlink"),
         pytest.param(_symlink, id="symlink-and-extra-file"),
-        pytest.param(lambda d: (d / "extra.py").write_text("x\n"), id="extra-file"),
+        pytest.param(
+            lambda d: (d / "extra.py").write_text("x\n", encoding="utf-8"),
+            id="extra-file",
+        ),
         pytest.param(lambda d: (d / ".hidden").mkdir(), id="extra-directory"),
         pytest.param(lambda d: (d / "skipped.txt").unlink(), id="missing-file"),
         pytest.param(
@@ -244,6 +261,7 @@ def test_artifact_of_another_layout_is_rejected(
         check.read_artifact(artifact)
 
 
+@READS_AN_ARTIFACT
 @pytest.mark.parametrize(
     ("name", "content"),
     [
@@ -269,7 +287,7 @@ def test_line_list_off_pattern_is_rejected(
     tmp_path: Path,
 ) -> None:
     """A line off its pattern fails the run and writes no output."""
-    (artifact / name).write_text(content)
+    (artifact / name).write_text(content, encoding="utf-8")
     output = tmp_path / "output"
     result = _run(artifact, output)
     assert result.returncode == 1
@@ -282,7 +300,7 @@ def test_generator_lines_fit_the_patterns() -> None:
     """What the generator prints for the pull request body passes the check."""
     assert check.MAX_SKIPPED_LINES == MAX_SKIPPED
     assert check.RESERVED_FUNCTION_NAMES == RESERVED_FUNCTION_NAMES
-    listed = yaml.safe_load(REAL_FILES["overrides.yml"].read_text())
+    listed = yaml.safe_load(REAL_FILES["overrides.yml"].read_text(encoding="utf-8"))
     assert all(check.STUBBED_LINE.fullmatch(slug) for slug in listed)
     # A skipped dataset's slug failed the slug check, so it can be any text.
     slug = "bad/`sl\x1b[31mug‮\n::error::x"

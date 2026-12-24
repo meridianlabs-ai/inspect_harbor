@@ -1,5 +1,7 @@
 """Tests for Harbor to Inspect AI converters."""
 
+import os
+import sys
 from pathlib import Path
 from typing import Any
 from unittest.mock import Mock, mock_open, patch
@@ -96,7 +98,9 @@ def test_harbor_to_compose_config_with_dockerfile():
     mock_task = Mock()
     mock_task.name = "my-task"
     mock_paths = Mock()
-    mock_paths.environment_dir = Path("/task/environment")
+    # Resolved, as a loaded task's directory is: on a Windows host that
+    # gives it a drive letter.
+    mock_paths.environment_dir = Path("/task/environment").resolve()
     mock_task.paths = mock_paths
 
     mock_env_config = Mock()
@@ -124,7 +128,7 @@ def test_harbor_to_compose_config_with_dockerfile():
         service = result.services["main"]
         assert service.build is not None
         assert isinstance(service.build, ComposeBuild)
-        assert service.build.context == "/task/environment"
+        assert service.build.context == str(mock_paths.environment_dir)
         # Built image is given a stable, task-derived tag so subsequent
         # runs can reuse it instead of rebuilding.
         assert service.image == _hb(mock_task)
@@ -808,11 +812,11 @@ def test_harbor_task_to_sample_metadata_preserved():
 
         assert result.metadata is not None
         assert result.metadata["task_name"] == "test-task"
-        assert result.metadata["task_dir"] == "/tasks/test-task"
-        assert result.metadata["test_path"] == "/tasks/test-task/tests/test.py"
-        assert result.metadata["tests_dir"] == "/tasks/test-task/tests"
-        assert result.metadata["solution_dir"] == "/tasks/test-task/solution"
-        assert result.metadata["solve_path"] == "/tasks/test-task/solution/solve.py"
+        assert result.metadata["task_dir"] == str(mock_task.task_dir)
+        assert result.metadata["test_path"] == str(mock_paths.test_path)
+        assert result.metadata["tests_dir"] == str(mock_paths.tests_dir)
+        assert result.metadata["solution_dir"] == str(mock_paths.solution_dir)
+        assert result.metadata["solve_path"] == str(mock_paths.solve_path)
         assert result.metadata["verifier_timeout_sec"] == 300
         assert result.metadata["harbor_config"] == {"test": "config"}
 
@@ -986,7 +990,8 @@ services:
   default:
     image: "test:latest
     cpus: 1
-    """
+    """,
+        encoding="utf-8",
     )
 
     mock_task = Mock()
@@ -1533,7 +1538,7 @@ services:
     result = _expand_compose_vars(raw, mock_task, cpus=4.0, memory_mb=8192)
 
     assert "${" not in result
-    assert "/cache/tasks/abc/my-task/environment" in result
+    assert str(mock_task.paths.environment_dir) in result
     assert _hb(mock_task) in result
     assert "cpus: 4" in result
     assert "memory: 8192M" in result
@@ -1734,17 +1739,20 @@ def test_expand_compose_vars_in_harbor_to_compose_config(tmp_path: Path):
     env_dir.mkdir()
 
     compose_yaml = env_dir / "docker-compose.yaml"
-    compose_yaml.write_text("""\
+    compose_yaml.write_text(
+        """\
 services:
   default:
     build:
       context: ${CONTEXT_DIR}
       dockerfile: Dockerfile
     image: ${MAIN_IMAGE_NAME}
-""")
+""",
+        encoding="utf-8",
+    )
 
     # Create a Dockerfile so the build context is valid
-    (env_dir / "Dockerfile").write_text("FROM python:3.12\n")
+    (env_dir / "Dockerfile").write_text("FROM python:3.12\n", encoding="utf-8")
 
     mock_task = Mock()
     mock_task.name = "test-task"
@@ -2082,7 +2090,8 @@ def test_harbor_to_compose_config_compose_yaml_build_without_image_gets_stable_t
     # Two services that both build, neither sets image: — the case that
     # vanilla docker-compose tutorials produce.
     compose_yaml = env_dir / "docker-compose.yaml"
-    compose_yaml.write_text("""\
+    compose_yaml.write_text(
+        """\
 services:
   default:
     build:
@@ -2091,8 +2100,10 @@ services:
   worker:
     build:
       context: ${CONTEXT_DIR}
-""")
-    (env_dir / "Dockerfile").write_text("FROM python:3.12\n")
+""",
+        encoding="utf-8",
+    )
+    (env_dir / "Dockerfile").write_text("FROM python:3.12\n", encoding="utf-8")
 
     mock_task = Mock()
     mock_task.name = "Compose/Multi-Service"  # exercise sanitization too
@@ -2133,7 +2144,8 @@ def test_harbor_to_compose_config_compose_yaml_preserves_explicit_image(
     env_dir.mkdir()
 
     compose_yaml = env_dir / "docker-compose.yaml"
-    compose_yaml.write_text("""\
+    compose_yaml.write_text(
+        """\
 services:
   default:
     build:
@@ -2141,8 +2153,10 @@ services:
     image: my-registry/my-image:v1.2.3
   helper:
     image: redis:7
-""")
-    (env_dir / "Dockerfile").write_text("FROM python:3.12\n")
+""",
+        encoding="utf-8",
+    )
+    (env_dir / "Dockerfile").write_text("FROM python:3.12\n", encoding="utf-8")
 
     mock_task = Mock()
     mock_task.name = "explicit-image-task"
@@ -2377,8 +2391,8 @@ def _write_compose_task(
     """A task whose environment dir holds ``compose_yaml`` and a Dockerfile."""
     env_dir = tmp_path / "environment"
     env_dir.mkdir()
-    (env_dir / "docker-compose.yaml").write_text(compose_yaml)
-    (env_dir / "Dockerfile").write_text("FROM python:3.12\n")
+    (env_dir / "docker-compose.yaml").write_text(compose_yaml, encoding="utf-8")
+    (env_dir / "Dockerfile").write_text("FROM python:3.12\n", encoding="utf-8")
     mock_task = Mock()
     mock_task.name = "compose-task"
     mock_task.paths = Mock()
@@ -3069,7 +3083,12 @@ services:
             "{env}/sub",
         ),
         ("    build:\n      dockerfile: Dockerfile.db\n", "{env}"),
-        ("    build:\n      context: /srv/db\n", "/srv/db"),
+        # With no drive letter this is not an absolute path on a Windows
+        # host, and Compose reads it there under its project directory.
+        (
+            "    build:\n      context: /srv/db\n",
+            "{env}/srv/db" if sys.platform == "win32" else "/srv/db",
+        ),
         ("    build:\n      context: ${DB_CONTEXT_UNSET}\n", "${DB_CONTEXT_UNSET}"),
         ("    build: https://example.com/db.git\n", "https://example.com/db.git"),
         ("    build: git@example.com:db/db.git\n", "git@example.com:db/db.git"),
@@ -3109,7 +3128,11 @@ def test_compose_yaml_relative_build_context_resolves_in_environment_dir(
     )
 
     context = build if isinstance(build, str) else build.context if build else None
-    assert context == expected.replace("{env}", str(tmp_path / "environment"))
+    if expected.startswith("{env}"):
+        expected = os.path.normpath(
+            expected.replace("{env}", str(tmp_path / "environment"))
+        )
+    assert context == expected
 
 
 _KEEP_ALIVE = ["sh", "-c", "sleep infinity"]

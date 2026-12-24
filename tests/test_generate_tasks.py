@@ -150,7 +150,7 @@ def test_every_package_export_is_a_reserved_function_name() -> None:
     for module in ("__init__.py", "_registry.py"):
         exports = {
             alias.asname or alias.name
-            for node in ast.parse((package / module).read_text()).body
+            for node in ast.parse((package / module).read_text(encoding="utf-8")).body
             if isinstance(node, ast.ImportFrom)
             for alias in node.names
             if alias.name != "*"
@@ -165,8 +165,12 @@ def test_auto_function_names_match_committed_registry() -> None:
     Generated names are public API: users call them by name, so a rule
     change must not rename any published function.
     """
-    listing = yaml.safe_load((REPO_ROOT / "docs" / "registry-listing.yml").read_text())
-    overrides = yaml.safe_load((REPO_ROOT / "docs" / "overrides.yml").read_text())
+    listing = yaml.safe_load(
+        (REPO_ROOT / "docs" / "registry-listing.yml").read_text(encoding="utf-8")
+    )
+    overrides = yaml.safe_load(
+        (REPO_ROOT / "docs" / "overrides.yml").read_text(encoding="utf-8")
+    )
     for entry in listing:
         custom = (overrides.get(entry["title"]) or {}).get("function_name")
         if custom is None:
@@ -483,7 +487,7 @@ def test_resolve_categories_groups_overrides_and_stubs_missing(
     """
     # Pre-existing overrides file — append_stub_entries needs it to exist.
     overrides_file = tmp_path / "overrides.yml"
-    overrides_file.write_text("# header\n")
+    overrides_file.write_text("# header\n", encoding="utf-8")
     monkeypatch.setattr("generate_tasks.OVERRIDES_FILE", overrides_file)
 
     overrides: dict[str, dict[str, object]] = {
@@ -505,8 +509,8 @@ def test_resolve_categories_groups_overrides_and_stubs_missing(
     # Only the truly-missing dataset is stubbed — present-but-empty stays put.
     assert new_names == ["LiteCoder/LiteCoder-rl"]
     # The stub was appended to the overrides file.
-    assert "LiteCoder/LiteCoder-rl:" in overrides_file.read_text()
-    assert "categories: []" in overrides_file.read_text()
+    assert "LiteCoder/LiteCoder-rl:" in overrides_file.read_text(encoding="utf-8")
+    assert "categories: []" in overrides_file.read_text(encoding="utf-8")
 
 
 def test_resolve_categories_skips_non_string_category_lists(
@@ -520,7 +524,7 @@ def test_resolve_categories_skips_non_string_category_lists(
     not re-stubbed because the override entry itself exists.
     """
     overrides_file = tmp_path / "overrides.yml"
-    overrides_file.write_text("# header\n")
+    overrides_file.write_text("# header\n", encoding="utf-8")
     monkeypatch.setattr("generate_tasks.OVERRIDES_FILE", overrides_file)
 
     overrides: dict[str, dict[str, object]] = {
@@ -594,10 +598,10 @@ def test_generate_registry_pages_deletes_orphans(
     monkeypatch.setattr("generate_tasks.REGISTRY_PAGES_DIR", tmp_path)
     # Leftover from a previous run — dataset no longer in the registry.
     stale = tmp_path / "removed_dataset.qmd"
-    stale.write_text("---\ntitle: gone\n---\n")
+    stale.write_text("---\ntitle: gone\n---\n", encoding="utf-8")
     # An unrelated file (not .qmd) should NOT be touched.
     unrelated = tmp_path / "notes.md"
-    unrelated.write_text("keep me")
+    unrelated.write_text("keep me", encoding="utf-8")
 
     generate_registry_pages(mock_registry, {}, {})
 
@@ -856,7 +860,7 @@ def test_description_text_cannot_add_statements(
 
 def _load_awk(header: str) -> str:
     """The awk program the nightly workflow runs for a stderr block."""
-    for line in UPDATE_REGISTRY_WORKFLOW.read_text().splitlines():
+    for line in UPDATE_REGISTRY_WORKFLOW.read_text(encoding="utf-8").splitlines():
         if line.strip().startswith("awk") and f"/{header}$/" in line:
             return line.strip().split("'")[1]
     raise AssertionError(f"no awk for {header!r} in {UPDATE_REGISTRY_WORKFLOW}")
@@ -881,7 +885,7 @@ def run_generator(
     fetch_requests.clear()
 
     def run(fetched: list[FetchedDataset], overrides_yml: str) -> None:
-        overrides_file.write_text(overrides_yml)
+        overrides_file.write_text(overrides_yml, encoding="utf-8")
         slugs = {tuple(d["name"].split("/", 1)) for d in fetched}
         monkeypatch.setattr(generate_tasks, "list_hub_slugs", lambda: slugs)
 
@@ -924,10 +928,10 @@ def test_skipped_dataset_not_stubbed_and_listed_not_orphaned(
     ]
     run_generator(fetched, _LISTED_YML)
 
-    overrides = yaml.safe_load((tmp_path / "overrides.yml").read_text())
+    overrides = yaml.safe_load((tmp_path / "overrides.yml").read_text(encoding="utf-8"))
     assert set(overrides) == {"acme/one", "acme/two", "acme/new"}
     assert overrides["acme/two"]["function_name"] == "two_bench"
-    assert set(_functions((tmp_path / "_tasks.py").read_text())) == {
+    assert set(_functions((tmp_path / "_tasks.py").read_text(encoding="utf-8"))) == {
         "acme_one",
         "two_bench",
         "acme_new",
@@ -936,7 +940,7 @@ def test_skipped_dataset_not_stubbed_and_listed_not_orphaned(
     assert pages == {"acme_one.qmd", "two_bench.qmd", "acme_new.qmd"}
 
     stderr = tmp_path / "stderr.txt"
-    stderr.write_text(capsys.readouterr().err)
+    stderr.write_text(capsys.readouterr().err, encoding="utf-8")
 
     def awk(header: str) -> list[str]:
         out = subprocess.run(
@@ -969,10 +973,12 @@ def test_skip_limit(
         assert all(d["name"] in str(exc.value) for d in bad)
         assert not (tmp_path / "_tasks.py").exists()
         assert not (tmp_path / "listing.yml").exists()
-        assert (tmp_path / "overrides.yml").read_text() == _LISTED_YML
+        assert (tmp_path / "overrides.yml").read_text(encoding="utf-8") == _LISTED_YML
     else:
         run_generator(fetched, _LISTED_YML)
-        assert set(_functions((tmp_path / "_tasks.py").read_text())) == {
+        assert set(
+            _functions((tmp_path / "_tasks.py").read_text(encoding="utf-8"))
+        ) == {
             "acme_one",
             "two_bench",
         }

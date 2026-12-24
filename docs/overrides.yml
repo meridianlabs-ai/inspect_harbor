@@ -577,7 +577,7 @@ frontier-harness-eval/frontier-harness-eval-lite:
   function_name: frontier_harness_eval_lite
   title: FrontierHarness Eval (lite)
   repo: https://github.com/frontier-harness-eval/eval
-  desc: 'A 25-task subset of FrontierHarness Eval: Terminal-Bench software-engineering and system tasks (gRPC servers, package builds, data recovery, security fixes) used to compare coding-agent harnesses.'
+  desc: '25 tasks from the first revision of FrontierHarness Eval: Terminal-Bench software-engineering and system tasks (gRPC servers, package builds, data recovery, security fixes) used to compare coding-agent harnesses.'
 
 futurehouse/bixbench:
   categories:
@@ -726,6 +726,14 @@ ibragim-badertdinov/swe-rebench-07-2026:
   repo: https://huggingface.co/datasets/nebius/SWE-rebench-leaderboard
   arxiv: https://arxiv.org/abs/2505.20411
   function_name: swe_rebench_07_2026
+
+ibragim-badertdinov/swe-rebench-11-2026:
+  categories:
+  - Coding
+  title: SWE-rebench (November 2026)
+  repo: https://huggingface.co/datasets/nebius/SWE-rebench-leaderboard
+  arxiv: https://arxiv.org/abs/2505.20411
+  function_name: swe_rebench_11_2026
 
 ibragim-badertdinov/swe-rebench-v2.1-rl:
   categories:
@@ -1322,6 +1330,15 @@ snowflake-labs/data-eng-bench:
   categories:
   - Coding
   repo: https://github.com/Snowflake-Labs/data-eng-bench
+
+sregym/sregym-2.0:
+  categories:
+  - Coding
+  function_name: sregym_2_0
+  title: SREGym 2.0
+  repo: https://github.com/SREGym/SREGym
+  arxiv: https://arxiv.org/abs/2605.07161
+  desc: 'SREGym 2.0: diagnose and fix injected failures in live Kubernetes applications. Each task runs a Kubernetes cluster inside its container, so it loads only with compose_allow=capabilities,security-opt.'
 
 stanford/medagentbench:
   categories:

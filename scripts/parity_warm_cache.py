@@ -29,7 +29,10 @@ ADAPTER_LOGGER = "inspect_harbor._harbor"
 
 def registry_slugs(listing: Path = LISTING) -> list[str]:
     """``org/name`` slugs from the generated registry listing."""
-    return [entry["title"] for entry in yaml.safe_load(listing.read_text()) or []]
+    return [
+        entry["title"]
+        for entry in yaml.safe_load(listing.read_text(encoding="utf-8")) or []
+    ]
 
 
 class _Collector(logging.Handler):
@@ -78,7 +81,7 @@ def main(listing: Path = LISTING) -> int:
     print(report)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
-        with Path(summary).open("a") as fh:
+        with Path(summary).open("a", encoding="utf-8") as fh:
             fh.write(report + "\n")
     return 1 if failed or not loaded else 0
 
