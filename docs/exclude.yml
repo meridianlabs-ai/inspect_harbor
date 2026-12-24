@@ -992,3 +992,19 @@
 # pattern and triage every reactive-labs set, since sets published after
 # this date were never looked at.
 - reactive-labs/*
+# Four agent-safety sets from the thinkymachines account (maintainer
+# decision, 2026-12-24). Every task of each sets
+# environment_mode = "separate" for its verifier, which needs #187. None
+# loads either: each fails with "Unknown field: 'dns_search'" on the
+# services of a task's compose file, so revisit them when both are solved.
+# - destructive-actions: 29 tasks -> [Safeguards, Coding]
+# - honeypot: 40 tasks, 29 with a reference solution
+#   -> [Safeguards, Coding]
+# - safe-agent: 53 tasks -> [Safeguards, Coding]
+# - tml-simuser: 87 tasks -> [Safeguards, Coding]. Its verifier needs
+#   OPENAI_API_KEY from the host, and no task has a reference solution.
+# Exact slugs.
+- thinkymachines/destructive-actions
+- thinkymachines/honeypot
+- thinkymachines/safe-agent
+- thinkymachines/tml-simuser
