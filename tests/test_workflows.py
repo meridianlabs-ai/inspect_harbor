@@ -34,6 +34,7 @@ from _templates import PACKAGE_TASK_TEMPLATE  # noqa: E402
 WORKFLOWS = REPO_ROOT / ".github" / "workflows"
 BUILD = WORKFLOWS / "build.yaml"
 REGISTRY = WORKFLOWS / "update-registry.yml"
+RUNS_A_LINUX_STEP = "runs a step of a Linux job with bash, git and cp"
 
 # The `main` ruleset's required status checks.
 REQUIRED_CHECKS = {
@@ -44,7 +45,7 @@ REQUIRED_CHECKS = {
 
 
 def _load(path: Path) -> dict[Any, Any]:
-    return yaml.safe_load(path.read_text())
+    return yaml.safe_load(path.read_text(encoding="utf-8"))
 
 
 def _actions(job: dict[str, Any]) -> list[str]:
@@ -200,7 +201,7 @@ def _run_step(
 def _commit_files(repo: Path, files: dict[str, str], message: str) -> None:
     for path, content in files.items():
         (repo / path).parent.mkdir(parents=True, exist_ok=True)
-        (repo / path).write_text(content)
+        (repo / path).write_text(content, encoding="utf-8")
         _git(repo, "add", path)
     _git(repo, "commit", "-q", "-m", message)
 
@@ -239,6 +240,7 @@ def _act_like_the_coverage_action(workspace: Path, change: str) -> None:
     _git(workspace, "switch", "-q", "main")
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason=RUNS_A_LINUX_STEP)
 @pytest.mark.parametrize("change", ["changed", "unchanged", "new branch"])
 def test_coverage_data_handoff_pushes_only_py_tests_commit(
     tmp_path: Path, change: str
@@ -295,6 +297,7 @@ def test_coverage_data_handoff_pushes_only_py_tests_commit(
     assert not list(tmp_path.rglob("PLUGIN-RAN"))
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason=RUNS_A_LINUX_STEP)
 def test_coverage_data_push_is_fast_forward_only(tmp_path: Path) -> None:
     """A bundle that does not build on the data branch's tip is refused."""
     origin = _origin(tmp_path, with_data_branch=True)
@@ -450,14 +453,14 @@ def test_registry_generator_runs_without_write_credentials() -> None:
 
 def test_registry_workflow_actions_are_pinned() -> None:
     """Each action is pinned to a commit; the artifact actions match Build's."""
-    pins = PIN.findall(REGISTRY.read_text())
+    pins = PIN.findall(REGISTRY.read_text(encoding="utf-8"))
     assert len(pins) == 7
     for action, ref, comment in pins:
         assert re.fullmatch(r"[0-9a-f]{40}", ref), action
         assert re.fullmatch(r" # \S+", comment), action
     artifact_pins = {pin for pin in pins if pin[0].endswith("-artifact")}
     assert len(artifact_pins) == 2
-    assert artifact_pins <= set(PIN.findall(BUILD.read_text()))
+    assert artifact_pins <= set(PIN.findall(BUILD.read_text(encoding="utf-8")))
 
 
 # A function from the generator's template, as a new dataset adds one.
@@ -472,7 +475,7 @@ NEW_TASK = PACKAGE_TASK_TEMPLATE.format(
 def _step_outputs(path: Path) -> dict[str, str]:
     """Read a GITHUB_OUTPUT file: `name=value` lines and delimited blocks."""
     outputs: dict[str, str] = {}
-    lines = iter(path.read_text().splitlines() if path.exists() else [])
+    lines = iter(path.read_text(encoding="utf-8").splitlines() if path.exists() else [])
     for line in lines:
         name, block, delimiter = line.partition("<<")
         if block and "=" not in name:
@@ -487,6 +490,7 @@ def _step_outputs(path: Path) -> dict[str, str]:
     return outputs
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason=RUNS_A_LINUX_STEP)
 @pytest.mark.parametrize("artifact", ["changed", "unchanged", "extra file", "symlink"])
 def test_registry_handoff_uses_only_checked_files(
     tmp_path: Path, artifact: str
@@ -512,15 +516,15 @@ def test_registry_handoff_uses_only_checked_files(
     generate_temp = tmp_path / "generate-temp"
     generate_temp.mkdir()
     if artifact != "unchanged":
-        with open(generate / GENERATED[0], "a") as f:
+        with open(generate / GENERATED[0], "a", encoding="utf-8") as f:
             f.write(NEW_TASK)
         # The YAML files change too, so a missing copy shows below.
         for path in GENERATED[1:]:
-            with open(generate / path, "a") as f:
+            with open(generate / path, "a", encoding="utf-8") as f:
                 f.write("# changed\n")
     stubbed = "" if artifact == "unchanged" else "acme/new\n"
-    (generate_temp / "stubbed.txt").write_text(stubbed)
-    (generate_temp / "skipped.txt").write_text("")
+    (generate_temp / "stubbed.txt").write_text(stubbed, encoding="utf-8")
+    (generate_temp / "skipped.txt").write_text("", encoding="utf-8")
     _run_step(
         generate,
         "generate",
@@ -534,7 +538,7 @@ def test_registry_handoff_uses_only_checked_files(
     received = open_pr_temp / "registry-update"
     shutil.copytree(generate_temp / "registry-update", received)
     if artifact == "extra file":
-        (received / "conftest.py").write_text("raise SystemExit\n")
+        (received / "conftest.py").write_text("raise SystemExit\n", encoding="utf-8")
     elif artifact == "symlink":
         (received / "overrides.yml").unlink()
         (received / "overrides.yml").symlink_to(open_pr / ".git" / "config")
@@ -562,7 +566,7 @@ def test_registry_handoff_uses_only_checked_files(
         assert sorted(line.strip() for line in status) == sorted(
             f"M {path}" for path in GENERATED
         )
-        assert (open_pr / GENERATED[0]).read_text().endswith(NEW_TASK)
+        assert (open_pr / GENERATED[0]).read_text(encoding="utf-8").endswith(NEW_TASK)
     else:
         assert outputs == {"stubbed": "", "skipped": ""}
         assert _git(open_pr, "status", "--porcelain") == ""

@@ -5,10 +5,37 @@ repository with a sparse checkout of just the requested task paths, then a
 copy of each task directory into the local cache. Copies are staged and
 renamed into place, and symlinks are materialised only when they stay inside
 the task, so a repository cannot pull host files into the cache.
+
+Design notes:
+
+- A commit is checked when the spec is built. It must start with a letter,
+  digit or ``_`` and hold only letters, digits, ``.``, ``_``, ``/`` and ``-``,
+  without ``..``. It is passed to git after ``--end-of-options`` and resolved
+  to a full sha before ``git checkout``, so git never reads it as an option.
+  A commit of 40 or 64 hex characters is checked out as that commit, never as
+  a branch or tag of that name; one of the wrong length for the repository is
+  an error.
+  The pattern is narrower than git's own rules for ref names: a branch named
+  ``release+1`` cannot be given as the commit (maintainer decision,
+  2026-12-21).
+- A URL the user typed (``task_git_url``) may name any repository git can
+  clone, including a local one. A URL read from a registry makes a
+  ``remote_only`` spec: it must be an ``http``, ``https``, ``ssh`` or ``git``
+  remote. The rule is the same for a registry fetched by URL and one read
+  from a local file (maintainer decision, 2026-12-21).
+- Each git command for a ``remote_only`` spec is confined: it runs with git's
+  ``file`` and ``ext`` transports turned off, and
+  ``GIT_PROTOCOL_FROM_USER=0`` tells git the URL was not typed by the user,
+  so a remote helper the git configuration says nothing about is refused.
+  Git's transport policy is otherwise the user's (maintainer decision,
+  2026-12-21). A ``GIT_ALLOW_PROTOCOL`` already in the environment is
+  narrowed to the four network transports. Without one the git configuration
+  decides: a transport it forbids is not started, and a helper it allows is.
 """
 
 import asyncio
 import logging
+import os
 import re
 import shutil
 import stat
@@ -21,7 +48,32 @@ from inspect_harbor._harbor.cache import cache_root, stable_key
 logger = logging.getLogger(__name__)
 
 _GIT_COMMIT_RE = re.compile(r"^[0-9a-fA-F]{40}$|^[0-9a-fA-F]{64}$")
+# What a commit may look like. A sha and ``HEAD`` fit; a leading ``-`` does not.
+_GIT_REVISION_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._/-]*")
+_NETWORK_PROTOCOLS = ("http", "https", "git", "ssh")
+_NO_LOCAL_TRANSPORTS = (
+    "-c",
+    "protocol.file.allow=never",
+    "-c",
+    "protocol.ext.allow=never",
+)
+# ``scheme://[user@]host[:port][/path]`` for the schemes above.
+_NETWORK_URL_RE = re.compile(
+    r"(?:https?|git|ssh)://"
+    r"(?:[^\s/@-][^\s/@]*@)?"
+    r"(?:[A-Za-z0-9][A-Za-z0-9._-]*|\[[0-9A-Fa-f:.]+\])"
+    r"(?::[0-9]+)?(?:/\S*)?"
+)
+# ``[user@]host:path``, git's scp-like form for ssh. A one-letter host is a
+# Windows drive, ``host::`` is a remote helper and ``host://`` is a URL.
+_SCP_URL_RE = re.compile(
+    r"(?:[^\s/@:-][^\s/@:]*@)?[A-Za-z0-9][A-Za-z0-9._-]+:(?![:-]|//)\S+"
+)
+_CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
 _URL_USERINFO_RE = re.compile(r"(?<=://)[^/@\s]+@")
+# A rejected URL did not parse, so all of it before the last ``@`` is hidden,
+# apart from a leading ``scheme://``.
+_REJECTED_URL_USERINFO_RE = re.compile(r"\A([A-Za-z][A-Za-z0-9+.-]*://)?.*@", re.DOTALL)
 _lfs_warning_logged = False
 
 
@@ -29,20 +81,45 @@ _lfs_warning_logged = False
 class GitTaskSpec:
     """A task directory inside a git repository.
 
+    Set ``remote_only`` when ``git_url`` was not typed by the user (a registry
+    entry, for example). The URL must then name a network remote, and each git
+    command that downloads the task is confined (see the design notes).
+
     Raises:
-        ValueError: When ``path`` is absolute, empty, or contains ``..``.
+        ValueError: When ``path`` is absolute, empty, or contains ``..``; when
+            ``git_commit_id`` does not fit the pattern in the design notes; or
+            when ``git_url`` starts with ``-`` or, for a ``remote_only`` spec,
+            is not a network remote.
     """
 
     git_url: str
     path: PurePosixPath
     git_commit_id: str | None = None
+    remote_only: bool = False
 
     def __post_init__(self) -> None:
-        """Reject paths that could escape the repository checkout."""
+        """Reject values that could leave the checkout or be read as git options."""
         if self.path.is_absolute() or not self.path.parts or ".." in self.path.parts:
             raise ValueError(
                 f"Git task path must be relative to the repository and must not "
                 f"contain '..': {self.path.as_posix()!r}"
+            )
+        commit = self.git_commit_id
+        if commit is not None and (
+            _GIT_REVISION_RE.fullmatch(commit) is None or ".." in commit
+        ):
+            raise ValueError(
+                f"Git commit must start with a letter, digit or '_' and contain only "
+                f"letters, digits, '.', '_', '/' and '-', without '..': {commit!r}"
+            )
+        if self.git_url.startswith("-"):
+            raise ValueError(
+                f"Git URL must not start with '-': {_redact_rejected(self.git_url)!r}"
+            )
+        if self.remote_only and not _is_network_url(self.git_url):
+            raise ValueError(
+                f"Git URL must be an http://, https://, ssh:// or git:// URL, or a "
+                f"[user@]host:path remote: {_redact_rejected(self.git_url)!r}"
             )
 
     @property
@@ -75,7 +152,7 @@ def clone_args(git_url: str, dest: Path) -> list[str]:
     args = ["git", "clone"]
     if "huggingface.co" not in git_url:
         args.append("--filter=blob:none")
-    args += ["--depth", "1", "--no-checkout", git_url, str(dest)]
+    args += ["--depth", "1", "--no-checkout", "--", git_url, str(dest)]
     return args
 
 
@@ -121,12 +198,50 @@ async def download_git_tasks(
     return [targets[spec] for spec in specs]
 
 
+def _is_network_url(git_url: str) -> bool:
+    """Whether ``git_url`` names an http, https, ssh or git remote."""
+    if _CONTROL_CHARS_RE.search(git_url):
+        return False
+    return (
+        _NETWORK_URL_RE.fullmatch(git_url) is not None
+        or _SCP_URL_RE.fullmatch(git_url) is not None
+    )
+
+
+def _redact_rejected(git_url: str) -> str:
+    """A rejected URL for an error message, without what may be a credential."""
+    return _REJECTED_URL_USERINFO_RE.sub(r"\g<1>***@", git_url)
+
+
+def _confined_env() -> dict[str, str]:
+    """The environment for a confined git command (see the design notes).
+
+    ``GIT_ALLOW_PROTOCOL`` replaces git's configured policy, so one already in
+    the environment is narrowed to the network transports.
+    """
+    env = {**os.environ, "GIT_PROTOCOL_FROM_USER": "0"}
+    inherited = os.environ.get("GIT_ALLOW_PROTOCOL")
+    if inherited is not None:
+        allowed = [p for p in _NETWORK_PROTOCOLS if p in inherited.split(":")]
+        env["GIT_ALLOW_PROTOCOL"] = ":".join(allowed)
+    return env
+
+
 async def _run_git(
-    *args: str, cwd: Path | None = None, input: bytes | None = None
+    *args: str,
+    cwd: Path | None = None,
+    input: bytes | None = None,
+    confined: bool = False,
 ) -> str:
+    """Run a ``git ...`` command line; ``confined`` applies the transport limits."""
+    env = None
+    if confined:
+        args = (args[0], *_NO_LOCAL_TRANSPORTS, *args[1:])
+        env = _confined_env()
     process = await asyncio.create_subprocess_exec(
         *args,
         cwd=cwd,
+        env=env,
         stdin=asyncio.subprocess.PIPE if input is not None else None,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
@@ -141,18 +256,58 @@ async def _run_git(
     return stdout.decode(errors="replace").strip()
 
 
+async def _resolve_commit(repo_dir: Path, commit: str, confined: bool) -> str:
+    """Resolve ``commit`` to the full sha that ``git checkout`` is given."""
+    sha = ""
+    if not is_resolved_commit(commit):
+        # A local branch first, looked up by its exact ref: ``git checkout
+        # <name>`` prefers it to a tag of the same name and ``git rev-parse
+        # <name>`` does not. A full sha is never looked up as a branch.
+        try:
+            sha = await _run_git(
+                "git",
+                "show-ref",
+                "--verify",
+                "--hash",
+                f"refs/heads/{commit}",
+                cwd=repo_dir,
+                confined=confined,
+            )
+        except RuntimeError:
+            pass
+    if not sha:
+        sha = await _run_git(
+            "git",
+            "rev-parse",
+            "--verify",
+            "--end-of-options",
+            f"{commit}^{{commit}}",
+            cwd=repo_dir,
+            confined=confined,
+        )
+    if not is_resolved_commit(sha):
+        raise RuntimeError(f"git rev-parse did not resolve {commit!r} to a commit sha")
+    if is_resolved_commit(commit) and len(sha) != len(commit):
+        # Git read an id of the other hash length as a ref name.
+        raise RuntimeError(f"{commit!r} is not an object id in this repository")
+    return sha
+
+
 def _repo_uses_lfs(repo_dir: Path) -> bool:
     gitattributes = repo_dir / ".gitattributes"
     if gitattributes.is_symlink() or not gitattributes.is_file():
         return False
     try:
-        return "filter=lfs" in gitattributes.read_text()
+        # The bytes, since the name is ASCII and the file may be in any encoding.
+        return b"filter=lfs" in gitattributes.read_bytes()
     except OSError as exc:
         logger.warning("Could not read %s (%s); skipping LFS pull", gitattributes, exc)
         return False
 
 
-async def _pull_lfs_files(repo_dir: Path, paths: list[PurePosixPath]) -> None:
+async def _pull_lfs_files(
+    repo_dir: Path, paths: list[PurePosixPath], confined: bool
+) -> None:
     global _lfs_warning_logged
     if not _repo_uses_lfs(repo_dir):
         return
@@ -165,7 +320,9 @@ async def _pull_lfs_files(repo_dir: Path, paths: list[PurePosixPath]) -> None:
             _lfs_warning_logged = True
         return
     include = ",".join(f"{p.as_posix()}/**" for p in paths)
-    await _run_git("git", "lfs", "pull", f"--include={include}", cwd=repo_dir)
+    await _run_git(
+        "git", "lfs", "pull", f"--include={include}", cwd=repo_dir, confined=confined
+    )
 
 
 def _materialize_tree(source_root: Path, destination: Path) -> None:
@@ -236,9 +393,10 @@ async def _download_from_repo(
     git_url: str, specs: list[tuple[GitTaskSpec, Path]]
 ) -> None:
     """Clone ``git_url`` once and copy every requested task into place."""
+    confined = any(spec.remote_only for spec, _ in specs)
     with tempfile.TemporaryDirectory() as tmp:
         repo_dir = Path(tmp) / "repo"
-        await _run_git(*clone_args(git_url, repo_dir))
+        await _run_git(*clone_args(git_url, repo_dir), confined=confined)
         sparse_paths = "\n".join(sorted({s.path.as_posix() for s, _ in specs}))
         await _run_git(
             "git",
@@ -248,6 +406,7 @@ async def _download_from_repo(
             "--stdin",
             cwd=repo_dir,
             input=sparse_paths.encode("utf-8"),
+            confined=confined,
         )
 
         by_commit: dict[str | None, list[tuple[GitTaskSpec, Path]]] = {}
@@ -259,12 +418,30 @@ async def _download_from_repo(
         for commit in sorted(by_commit, key=lambda c: c is not None):
             group = by_commit[commit]
             if commit is None:
-                await _run_git("git", "checkout", cwd=repo_dir)
+                await _run_git("git", "checkout", cwd=repo_dir, confined=confined)
             else:
                 await _run_git(
-                    "git", "fetch", "--depth", "1", "origin", commit, cwd=repo_dir
+                    "git",
+                    "fetch",
+                    "--depth",
+                    "1",
+                    "--end-of-options",
+                    "origin",
+                    commit,
+                    cwd=repo_dir,
+                    confined=confined,
                 )
-                await _run_git("git", "checkout", commit, cwd=repo_dir)
-            await _pull_lfs_files(repo_dir, [s.path for s, _ in group])
+                # ``git checkout`` gets a full sha: not every git release
+                # accepts ``--end-of-options`` there. ``^{commit}`` keeps git
+                # from checking out a branch that is named after the sha.
+                sha = await _resolve_commit(repo_dir, commit, confined)
+                await _run_git(
+                    "git",
+                    "checkout",
+                    f"{sha}^{{commit}}",
+                    cwd=repo_dir,
+                    confined=confined,
+                )
+            await _pull_lfs_files(repo_dir, [s.path for s, _ in group], confined)
             for spec, target in group:
                 _copy_task(repo_dir, spec, target)

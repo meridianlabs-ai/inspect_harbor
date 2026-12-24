@@ -102,7 +102,7 @@ def load_overrides() -> dict[str, dict[str, Any]]:
     """Load docs/overrides.yml and return ``{slug: fields}``."""
     if not OVERRIDES_FILE.exists():
         sys.exit(f"error: {OVERRIDES_FILE} does not exist")
-    data = yaml.safe_load(OVERRIDES_FILE.read_text()) or {}
+    data = yaml.safe_load(OVERRIDES_FILE.read_text(encoding="utf-8")) or {}
     if not isinstance(data, dict):
         sys.exit(f"error: {OVERRIDES_FILE} must be a mapping at top level")
     return {name: fields for name, fields in data.items() if isinstance(fields, dict)}

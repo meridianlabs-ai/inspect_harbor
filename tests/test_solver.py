@@ -1,5 +1,6 @@
 """Tests for Harbor solver."""
 
+import logging
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -158,8 +159,21 @@ async def test_oracle_resolves_env_var_templates(monkeypatch: pytest.MonkeyPatch
 
 
 @pytest.mark.asyncio
-async def test_oracle_with_nonzero_exit_code():
-    """Test that oracle handles non-zero exit codes gracefully."""
+@pytest.mark.parametrize(
+    "returncode,expected_warnings",
+    [
+        (0, []),
+        (3, ["The oracle's solution script exited with code 3"]),
+        (None, ["The oracle's solution script exited with code None"]),
+    ],
+    ids=["zero", "non-zero", "no-code"],
+)
+async def test_oracle_warns_when_the_solution_script_fails(
+    returncode: int | None,
+    expected_warnings: list[str],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A failed solution script is warned about, and the solver returns the state."""
     state = TaskState(
         model=ModelName("mockprovider/test-model"),
         sample_id="test-sample",
@@ -174,7 +188,9 @@ async def test_oracle_with_nonzero_exit_code():
 
     mock_sandbox = Mock()
     mock_sandbox.exec = AsyncMock(
-        return_value=Mock(returncode=1, stdout="error output", stderr="error details")
+        return_value=Mock(
+            returncode=returncode, stdout="error output", stderr="error details"
+        )
     )
 
     with (
@@ -187,11 +203,13 @@ async def test_oracle_with_nonzero_exit_code():
             new_callable=AsyncMock,
         ),
         patch("pathlib.Path.exists", return_value=True),
+        caplog.at_level(logging.WARNING, logger="inspect_harbor._harbor.solver"),
     ):
         solver_fn = oracle()
         result_state = await solver_fn(state, Mock())
 
-        assert result_state == state
+    assert result_state == state
+    assert [record.getMessage() for record in caplog.records] == expected_warnings
 
 
 @pytest.mark.asyncio
@@ -245,9 +263,9 @@ async def test_copy_directory_to_sandbox():
     with tempfile.TemporaryDirectory() as tmpdir:
         tmp_path = Path(tmpdir)
 
-        (tmp_path / "file1.txt").write_text("content1")
+        (tmp_path / "file1.txt").write_text("content1", encoding="utf-8")
         (tmp_path / "subdir").mkdir()
-        (tmp_path / "subdir" / "file2.txt").write_text("content2")
+        (tmp_path / "subdir" / "file2.txt").write_text("content2", encoding="utf-8")
 
         mock_sandbox = Mock()
         mock_sandbox.write_file = AsyncMock()
