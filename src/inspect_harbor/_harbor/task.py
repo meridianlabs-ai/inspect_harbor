@@ -148,15 +148,9 @@ def harbor(
                 f"Modal (`environment/docker-compose.yaml`): {multi_service}"
             )
 
-    # The setup solver is only attached when a sample needs it, so the plan
-    # of every other task is unchanged.
-    needs_setup = any(
-        ENVIRONMENT_SERVICES_METADATA_KEY in (s.metadata or {}) for s in samples
-    )
-
     return Task(
         dataset=samples,
-        setup=harbor_setup() if needs_setup else None,
+        setup=harbor_setup(),
         solver=default_agent(),
         scorer=harbor_scorer(),
     )
