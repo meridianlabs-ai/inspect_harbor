@@ -1,5 +1,31 @@
 # Changelog
 
+## [1.0.2](https://github.com/meridianlabs-ai/inspect_harbor/compare/v1.0.1...v1.0.2) (2026-12-25)
+
+
+### Security
+
+* check git URLs and commits before they reach git ([#312](https://github.com/meridianlabs-ai/inspect_harbor/issues/312)) ([2460ca0](https://github.com/meridianlabs-ai/inspect_harbor/commit/2460ca0c8c5b7d0a9cb16720446deabc3f09c826))
+* keep verifier keys out of eval logs ([#287](https://github.com/meridianlabs-ai/inspect_harbor/issues/287)) ([ce0a7a2](https://github.com/meridianlabs-ai/inspect_harbor/commit/ce0a7a2a192d91506445b1635171b2ddd3d35075))
+* validate hub names and descriptions in generated tasks ([#268](https://github.com/meridianlabs-ai/inspect_harbor/issues/268)) ([8620564](https://github.com/meridianlabs-ai/inspect_harbor/commit/86205645018c538b1c7ff8b53dd1b530cf7793ba))
+* validate hub task identifiers and archive paths ([#272](https://github.com/meridianlabs-ai/inspect_harbor/issues/272)) ([06c4f67](https://github.com/meridianlabs-ai/inspect_harbor/commit/06c4f67e829bc499c4dcd110465c50fa4b5813bd))
+
+
+### Bug Fixes
+
+* accept task directories with a docker_image and no environment/ ([#281](https://github.com/meridianlabs-ai/inspect_harbor/issues/281)) ([c04bc31](https://github.com/meridianlabs-ai/inspect_harbor/commit/c04bc315a10bf87a1d5917b33f6865db91eb52c4))
+* keep hub downloads working when writers share a cache on Windows ([#316](https://github.com/meridianlabs-ai/inspect_harbor/issues/316)) ([f4f2ea0](https://github.com/meridianlabs-ai/inspect_harbor/commit/f4f2ea0b0d8603026661f5ece832c27671f8ed06))
+* read and write text files as UTF-8 on every host ([#314](https://github.com/meridianlabs-ai/inspect_harbor/issues/314)) ([4ab77a9](https://github.com/meridianlabs-ai/inspect_harbor/commit/4ab77a97284a3e4ab393ffa34e593690556f7108))
+* read compose paths on a Windows host as Compose reads them there ([#317](https://github.com/meridianlabs-ai/inspect_harbor/issues/317)) ([3c45f00](https://github.com/meridianlabs-ai/inspect_harbor/commit/3c45f00a75c8178336789a22a9d26c2b6bbc5094))
+* refuse multi-service environments on Modal ([#288](https://github.com/meridianlabs-ai/inspect_harbor/issues/288)) ([5a98485](https://github.com/meridianlabs-ai/inspect_harbor/commit/5a98485ca9d3973a8d847d4bd2d2c6ff14e99337))
+* require a grant for compose keys that reach past the task ([#299](https://github.com/meridianlabs-ai/inspect_harbor/issues/299)) ([9f6a89b](https://github.com/meridianlabs-ai/inspect_harbor/commit/9f6a89bef2fdd5728f33d23b23d3965b4bc56bb6))
+* require inspect-ai &gt;=0.3.289 ([#273](https://github.com/meridianlabs-ai/inspect_harbor/issues/273)) ([b97c911](https://github.com/meridianlabs-ai/inspect_harbor/commit/b97c9116f6fc32502c1d7e446b6a07c2645f3d5b))
+* run compose tasks the way Harbor layers them ([#283](https://github.com/meridianlabs-ai/inspect_harbor/issues/283)) ([baedf3b](https://github.com/meridianlabs-ai/inspect_harbor/commit/baedf3b048b7aa1a49a9664bee1fc73eb2ab72f0))
+* run the default agent's tools as the task's agent user ([#300](https://github.com/meridianlabs-ai/inspect_harbor/issues/300)) ([f15e5c9](https://github.com/meridianlabs-ai/inspect_harbor/commit/f15e5c91215cea2479309c85c33e2a87fb9b8b39))
+* substitute compose variables into parsed values, as Compose does ([#301](https://github.com/meridianlabs-ai/inspect_harbor/issues/301)) ([14b0458](https://github.com/meridianlabs-ai/inspect_harbor/commit/14b0458712541972cd751846d89907706b8ba1b8))
+* update Harbor registry tasks ([#214](https://github.com/meridianlabs-ai/inspect_harbor/issues/214)) ([27b721e](https://github.com/meridianlabs-ai/inspect_harbor/commit/27b721e945d3a0c0c271731d328bbadeaeea2669))
+* warn when the oracle's solution script exits with a non-zero code ([#321](https://github.com/meridianlabs-ai/inspect_harbor/issues/321)) ([3d2b19b](https://github.com/meridianlabs-ai/inspect_harbor/commit/3d2b19b95cefaf3dc0b87888069ad6ee978fd1f2))
+
 ## [1.0.1](https://github.com/meridianlabs-ai/inspect_harbor/compare/v1.0.0...v1.0.1) (2026-12-08)
 
 
