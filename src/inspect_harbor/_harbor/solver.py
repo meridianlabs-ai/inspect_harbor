@@ -11,6 +11,7 @@ from inspect_ai.util import sandbox
 
 from inspect_harbor._harbor.sandbox_utils import (
     copy_directory_to_sandbox,
+    host_env_allow_from_metadata,
     resolve_env_vars,
     resolve_exec_user,
 )
@@ -74,8 +75,18 @@ def oracle() -> Solver:
         solution_dir = Path(solution_dir)
         solve_path = Path(solve_path)
 
+        # Only the host variables the person running the eval allowed are read.
         solution_env_raw = state.metadata.get("solution_env", {})
-        solution_env = resolve_env_vars(solution_env_raw) if solution_env_raw else None
+        solution_env = (
+            resolve_env_vars(
+                solution_env_raw,
+                allow=host_env_allow_from_metadata(state.metadata),
+                table="`[solution].env`",
+                task_name=state.metadata.get("task_name"),
+            )
+            if solution_env_raw
+            else None
+        )
 
         # Before anything is copied in: the task's user is tried here, as it
         # is for the default agent.

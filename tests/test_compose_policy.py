@@ -849,7 +849,7 @@ def test_refusal_quotes_the_file_and_not_what_substitution_filled_in(
     )
 
     with pytest.raises(ValueError) as raised:
-        harbor_to_compose_config(task)
+        harbor_to_compose_config(task, host_env_allow=frozenset({"HOST_VALUE"}))
 
     message = str(raised.value)
     # ``GREETING`` comes from the task's ``[environment].env``.
@@ -916,7 +916,12 @@ def test_refusal_says_when_a_mount_source_is_not_known(
     )
 
     with pytest.raises(ValueError, match="grant: host-binds") as raised:
-        harbor_to_compose_config(task)
+        harbor_to_compose_config(
+            task,
+            host_env_allow=frozenset(
+                {"UNSET_ROOT", "UNSET_MOUNT", "HOST_VALUE", "UNSET_SUFFIX"}
+            ),
+        )
 
     message = str(raised.value)
     assert (", source not known while a `$` is left in it (grant:" in message) is noted
@@ -997,7 +1002,7 @@ def test_refusal_names_a_service_volume_or_network_as_the_file_wrote_it(
     task = _write_compose(task_dir, compose_yaml)
 
     with pytest.raises(ValueError) as raised:
-        harbor_to_compose_config(task)
+        harbor_to_compose_config(task, host_env_allow=frozenset({"HOST_VALUE"}))
 
     message = str(raised.value)
     assert "value-from-the-host" not in message
@@ -1150,10 +1155,14 @@ def test_refused_task_logs_nothing_the_environment_filled_in(
 
     with caplog.at_level("WARNING", logger="inspect_harbor._harbor.converters"):
         with pytest.raises(ValueError, match="grant: privileged"):
-            harbor_to_compose_config(task)
+            harbor_to_compose_config(task, host_env_allow=frozenset({"HOST_VALUE"}))
         assert "value-from-the-host" not in caplog.text
 
-        harbor_to_compose_config(task, compose_allow=frozenset({"privileged"}))
+        harbor_to_compose_config(
+            task,
+            compose_allow=frozenset({"privileged"}),
+            host_env_allow=frozenset({"HOST_VALUE"}),
+        )
         assert "dropping mount 'harbor-agent-logs/value-from-the-host'" in caplog.text
 
 
@@ -1191,11 +1200,12 @@ def test_host_environment_variable_is_not_a_grant(
     )
 
     monkeypatch.delenv("NETWORK_MODE", raising=False)
-    assert harbor_to_compose_config(task).services["main"].network_mode == "bridge"
+    config = harbor_to_compose_config(task, host_env_allow=frozenset({"NETWORK_MODE"}))
+    assert config.services["main"].network_mode == "bridge"
 
     monkeypatch.setenv("NETWORK_MODE", "host")
     with pytest.raises(ValueError, match="grant: host-namespaces"):
-        harbor_to_compose_config(task)
+        harbor_to_compose_config(task, host_env_allow=frozenset({"NETWORK_MODE"}))
 
 
 @pytest.mark.parametrize(
@@ -1247,9 +1257,13 @@ def test_unresolved_network_mode_is_judged_as_the_converter_hands_it_on(
 
     if handed_on is None:
         with pytest.raises(ValueError, match="grant: host-namespaces"):
-            harbor_to_compose_config(task)
+            harbor_to_compose_config(
+                task, host_env_allow=frozenset({"UNSET_NETWORK_MODE"})
+            )
     else:
-        config = harbor_to_compose_config(task)
+        config = harbor_to_compose_config(
+            task, host_env_allow=frozenset({"UNSET_NETWORK_MODE"})
+        )
         assert config.services["main"].network_mode == handed_on
 
 
@@ -1316,8 +1330,12 @@ def test_built_image_name_that_compose_would_finish_needs_a_grant(task_dir: Path
     )
 
     with pytest.raises(ValueError, match="grant: image-tags"):
-        harbor_to_compose_config(task)
-    config = harbor_to_compose_config(task, compose_allow=frozenset({"image-tags"}))
+        harbor_to_compose_config(task, host_env_allow=frozenset({"SUFFIX"}))
+    config = harbor_to_compose_config(
+        task,
+        compose_allow=frozenset({"image-tags"}),
+        host_env_allow=frozenset({"SUFFIX"}),
+    )
 
     assert (config.services["main"].image or "").endswith("$SUFFIX")
 
@@ -1623,7 +1641,9 @@ def test_paths_only_compose_can_finish_are_handed_on_as_written(task_dir: Path):
     )
 
     config = harbor_to_compose_config(
-        task, compose_allow=frozenset({"host-binds", "docker-socket"})
+        task,
+        compose_allow=frozenset({"host-binds", "docker-socket"}),
+        host_env_allow=frozenset({"UNSET_DIR", "UNSET_NAME"}),
     )
 
     mounts = config.services["main"].volumes or []

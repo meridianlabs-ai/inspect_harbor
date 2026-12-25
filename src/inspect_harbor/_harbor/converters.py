@@ -5,7 +5,8 @@ import logging
 import math
 import os
 import re
-from collections.abc import Callable
+import stat
+from collections.abc import Callable, Collection
 from decimal import Decimal
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal
@@ -50,7 +51,13 @@ from inspect_harbor._harbor.paths import (
     environment_content_hash,
     sanitize_docker_image_name,
 )
-from inspect_harbor._harbor.sandbox_utils import resolve_env_vars
+from inspect_harbor._harbor.sandbox_utils import (
+    HOST_ENV_ALLOW_METADATA_KEY,
+    HostEnvNotAllowedError,
+    host_env_missing_message,
+    resolve_env_templates,
+    withheld_host_env,
+)
 from inspect_harbor._harbor.setup import ENVIRONMENT_SERVICES_METADATA_KEY
 from inspect_harbor._harbor.task_dir import HarborTask
 
@@ -76,6 +83,48 @@ _BIND_MOUNT_OPTIONS = frozenset(
     {"z", "Z", "shared", "slave", "private", "rshared", "rslave", "rprivate"}
 )
 
+# Where a task reads host environment variables, as an error names the place.
+_ENV_TABLE = "`[environment].env`"
+_VERIFIER_TABLE = "`[verifier].env`"
+_COMPOSE_FILE = "docker-compose.yaml"
+
+# Stands in for a value read from the host environment while the converted
+# file is searched for the references Compose would still fill in. A host
+# value is not searched: a reference in it is not one the task wrote. An empty
+# host value is written as it is, since it puts nothing between the texts
+# either side of it.
+_HOST_VALUE = "\x00"
+
+# A variable reference as Compose finds one in a string value: ``$NAME`` or
+# ``${NAME`` followed by anything. ``$$`` is its escape for a literal ``$``.
+# Compose matches a name without regard to case, which takes in the two
+# letters that fold to an ASCII one there: the long s and the Kelvin sign.
+# The name is empty when a host value follows the ``$`` directly.
+_NAME_START = "A-Za-z_\u017f\u212a"
+_COMPOSE_REFERENCE = re.compile(
+    rf"\$\$|\$\{{?([{_NAME_START}][{_NAME_START}0-9]*|(?={_HOST_VALUE}))"
+)
+
+# What an error shows in place of a host value.
+_HOST_VALUE_SHOWN = "<host value>"
+# Compose sets this variable itself, to the name of the project it is run
+# with, whatever the host environment holds.
+_PROJECT_NAME = "COMPOSE_PROJECT_NAME"
+
+# A line of an env file that is read here for host variables: blank or a
+# comment, a name alone, or ``NAME=value`` whose value is unquoted or is one
+# quoted text with nothing after it. Compose starts a new statement after a
+# closing quote on the same line and reads escapes inside double quotes, so a
+# quote anywhere else, or a backslash beside a quote or a ``$``, makes a line
+# that is not read here.
+_ENV_FILE_NAME = "[A-Za-z_][A-Za-z0-9_]*"
+_ENV_FILE_LINE = re.compile(
+    r"[ \t]*(?P<comment>#.*)?"
+    rf"|(?P<alone>{_ENV_FILE_NAME})[ \t]*"
+    rf"|{_ENV_FILE_NAME}="
+    r"""(?:[^"'\\]*|[^"'$]*|"[^"\\]*"[ \t]*|'[^'\\]*'[ \t]*)"""
+)
+
 
 def harbor_to_compose_config(
     harbor_task: HarborTask,
@@ -83,10 +132,24 @@ def harbor_to_compose_config(
     override_memory_mb: int | None = None,
     override_gpus: int | None = None,
     compose_allow: frozenset[str] = frozenset(),
+    host_env_allow: frozenset[str] = frozenset(),
+    host_env_withheld: set[str] | None = None,
     *,
     image_tag: Callable[[], str] | None = None,
+    escape_host_values: bool = True,
+    escape_task_values: bool = True,
 ) -> ComposeConfig:
     """Convert Harbor task environment to Inspect ComposeConfig.
+
+    A host environment variable is read for ``[environment].env`` and for
+    the compose file only when ``host_env_allow`` names it. A reference with
+    a ``:-default`` to any other variable becomes that default. Any other
+    reference to one stops the task: a ``[environment].env`` template without
+    a default, a reference in the compose file that would be left for Compose
+    to fill in, and an ``environment`` or ``build.args`` entry without a value,
+    which Compose takes from the host. With the ``host-binds`` grant the env
+    files the compose file names are held to ``host_env_allow`` as well (see
+    ``_env_file_reads``).
 
     Args:
         harbor_task: The Harbor task to convert.
@@ -95,25 +158,46 @@ def harbor_to_compose_config(
         override_gpus: Override the number of GPUs for the default service.
         compose_allow: Grants for what the task's compose file may ask of the
             machine (see ``compose_policy``).
+        host_env_allow: The host environment variables the task may read.
+        host_env_withheld: When given, gains each variable that is set in the
+            host environment, is not in ``host_env_allow``, and whose
+            reference became its default.
         image_tag: Returns the tag for the image built from ``environment/``.
             Called only when a service needs the tag. Defaults to the
             content-hash tag of ``environment/``, derived at most once.
+        escape_host_values: Write each ``$`` in a value read from the host
+            environment as ``$$``, which Docker Compose reads as one ``$``.
+            Compose then hands the value on as the host holds it and fills in
+            nothing inside it. For a sandbox provider that reads the config
+            without Compose, pass ``False``.
+        escape_task_values: Write each ``$`` in ``[environment].docker_image``,
+            the ``[environment].healthcheck`` command and ``gpu_types`` as
+            ``$$``, so that Compose fills in nothing inside them. Pass
+            ``False`` only for a sandbox provider that never hands the config
+            to Compose.
 
     Returns:
         ComposeConfig: The compose configuration for the task.
 
     Raises:
+        HostEnvNotAllowedError: The task reads a host environment variable
+            that ``host_env_allow`` does not name.
         ValueError: The task's compose file asks for access that
-            ``compose_allow`` does not grant.
+            ``compose_allow`` does not grant, the path of the task's
+            directory holds a variable reference, or an env file cannot be
+            checked for the variables it reads.
     """
     env_dir = harbor_task.paths.environment_dir
+    _refuse_references_in_path(harbor_task.name, Path(env_dir))
     compose_yaml_path = env_dir / "docker-compose.yaml"
     env_config = harbor_task.config.environment
 
     cpus, memory_mb, gpus = effective_resources(
         env_config, override_cpus, override_memory_mb, override_gpus
     )
-    gpu_deploy = _create_gpu_deploy_config(gpus, env_config.gpu_types)
+    gpu_deploy = _create_gpu_deploy_config(
+        gpus, env_config.gpu_types, escape=escape_task_values
+    )
 
     # The image tag hashes every file in the environment directory, so derive
     # it only when a service needs it, and then once. The task env touches the
@@ -121,7 +205,19 @@ def harbor_to_compose_config(
     main_image = image_tag or functools.cache(
         functools.partial(_image_name, harbor_task)
     )
-    task_env = _resolve_task_env(harbor_task)
+    task_env, blanked_env, refused = _task_env(
+        harbor_task.name,
+        env_config.env,
+        host_env_allow,
+        escape_host_values=escape_host_values,
+    )
+    if host_env_withheld is not None:
+        host_env_withheld |= withheld_host_env(env_config.env, host_env_allow)
+    # Compose fills in the references left in a value it is given, from the
+    # host environment, so what the task wrote in a value counts as read.
+    host_reads: dict[str, set[str]] = {
+        _ENV_TABLE: {*refused, *_compose_reads(blanked_env)} - host_env_allow
+    }
 
     if compose_yaml_path.exists():
         with open(compose_yaml_path, encoding="utf-8") as f:
@@ -133,12 +229,47 @@ def harbor_to_compose_config(
         parsed = yaml.safe_load(raw_yaml)
         # Kept as the file wrote it, for a refusal to quote.
         written: dict[str, Any] = parsed if isinstance(parsed, dict) else {}
-        compose_dict = _expand_in_tree(
-            parsed,
-            lambda value: _expand_compose_vars(
-                value, harbor_task, cpus, memory_mb, main_image, task_env
-            ),
+
+        def expand(env: dict[str, str], *, blank_host: bool) -> Callable[[str], str]:
+            return lambda value: _expand_compose_vars(
+                value,
+                harbor_task,
+                cpus,
+                memory_mb,
+                main_image,
+                env,
+                allow=host_env_allow,
+                blank_host=blank_host,
+                withheld=host_env_withheld,
+                escape_host_values=escape_host_values,
+            )
+
+        compose_dict = _expand_in_tree(parsed, expand(task_env, blank_host=False))
+        # Only an allowed variable puts a host value in the file, so without
+        # one the file as expanded is the file to search.
+        blanked = (
+            _expand_in_tree(parsed, expand(blanked_env, blank_host=True))
+            if host_env_allow
+            else compose_dict
         )
+        host_reads[_COMPOSE_FILE] = (
+            _compose_reads(blanked) | _passed_through(blanked, task_env)
+        ) - host_env_allow
+        if "host-binds" in compose_allow:
+            # Without the grant the compose policy stops a task that names an
+            # env file, so no file of the task's choosing is opened for one.
+            try:
+                env_file_reads = _env_file_reads(
+                    harbor_task.name, compose_dict, Path(env_dir)
+                )
+            except ValueError:
+                # A path that holds a variable the task may not read cannot
+                # be followed. The error that names the variable comes first.
+                _refuse_host_reads(harbor_task.name, host_reads, host_env_allow)
+                raise
+            for where, names in env_file_reads:
+                host_reads[where] = names - host_env_allow
+        _refuse_host_reads(harbor_task.name, host_reads, host_env_allow)
         _stringify_environment_values(compose_dict, harbor_task.name)
         refusals = compose_refusals(
             compose_dict or {},
@@ -153,6 +284,7 @@ def harbor_to_compose_config(
             enforce_compose_policy(harbor_task.name, refusals, compose_allow)
         compose_config = ComposeConfig(**compose_dict)
     else:
+        _refuse_host_reads(harbor_task.name, host_reads, host_env_allow)
         compose_dict = None
         written = {}
         refusals: list[Refusal] = []
@@ -176,7 +308,9 @@ def harbor_to_compose_config(
         # compose file written for Inspect, where ``default`` or an
         # ``x-default`` service is the agent's, a service called ``main`` is
         # an ordinary sidecar and stays as written.
-        _complete_main_service(default_service, harbor_task)
+        _complete_main_service(
+            default_service, harbor_task, escape_task_values=escape_task_values
+        )
     _anchor_build_contexts(compose_config, Path(env_dir))
     if compose_dict:
         # A service with a build and a name of its own stores the build under
@@ -231,7 +365,7 @@ def harbor_to_compose_config(
     if env_config.healthcheck is not None:
         if default_service.healthcheck is None:
             default_service.healthcheck = _harbor_healthcheck_to_compose(
-                env_config.healthcheck
+                env_config.healthcheck, escape=escape_task_values
             )
         else:
             # A compose service can only carry one healthcheck, and the
@@ -297,8 +431,15 @@ def harbor_task_to_sample(
     override_gpus: int | None = None,
     compose_allow: frozenset[str] = frozenset(),
     sample_id: str | None = None,
+    host_env_allow: frozenset[str] = frozenset(),
+    host_env_withheld: set[str] | None = None,
 ) -> Sample:
     """Convert a Harbor task to an Inspect AI Sample.
+
+    ``host_env_allow`` is stored in the sample's metadata, as names, for the
+    scorer and the oracle solver: they resolve ``[verifier].env`` and
+    ``[solution].env`` while the sample runs. A ``[verifier].env`` template
+    the scorer would refuse stops the task here, before anything runs.
 
     Args:
         harbor_task: The Harbor task to convert.
@@ -311,21 +452,53 @@ def harbor_task_to_sample(
         sample_id: Override the resulting ``Sample.id``. Defaults to
             ``harbor_task.name`` when ``None``. Used by the loader to
             disambiguate samples whose Harbor names collide.
+        host_env_allow: The host environment variables the task may read.
+        host_env_withheld: When given, gains each variable that is set in the
+            host environment, is not in ``host_env_allow``, and that the task
+            asks for with a ``:-default``, which it gets instead.
 
     Returns:
         Sample: Inspect AI sample with sandbox configuration.
+
+    Raises:
+        HostEnvNotAllowedError: The task reads a host environment variable
+            that ``host_env_allow`` does not name.
     """
     # The agent's service and a verifier that runs the agent's image share
     # one tag, so the environment directory is hashed at most once for both.
     environment_image_tag = functools.cache(functools.partial(_image_name, harbor_task))
-    compose_config = harbor_to_compose_config(
-        harbor_task,
-        override_cpus=override_cpus,
-        override_memory_mb=override_memory_mb,
-        override_gpus=override_gpus,
-        compose_allow=compose_allow,
-        image_tag=environment_image_tag,
+    verifier_env = harbor_task.config.verifier.env
+    solution_env = harbor_task.config.solution.env
+    host_reads: dict[str, set[str]] = {}
+    compose_config: ComposeConfig | None = None
+    try:
+        compose_config = harbor_to_compose_config(
+            harbor_task,
+            override_cpus=override_cpus,
+            override_memory_mb=override_memory_mb,
+            override_gpus=override_gpus,
+            compose_allow=compose_allow,
+            host_env_allow=host_env_allow,
+            host_env_withheld=host_env_withheld,
+            image_tag=environment_image_tag,
+            # Inspect's Docker provider runs the config through Compose with
+            # the host environment. The single-service providers of
+            # ``inspect_sandboxes`` read ``environment`` themselves.
+            escape_host_values=sandbox_env_name == "docker",
+            # Inspect's Kubernetes provider reads the config without Compose.
+            escape_task_values=sandbox_env_name != "k8s",
+        )
+    except HostEnvNotAllowedError as e:
+        # Joined with the verifier's below, so one error names them all.
+        host_reads = {where: set(names) for where, names in e.needed.items()}
+    host_reads[_VERIFIER_TABLE] = set(
+        resolve_env_templates(verifier_env, host_env_allow)[2].values()
     )
+    _refuse_host_reads(harbor_task.name, host_reads, host_env_allow)
+    assert compose_config is not None
+    if host_env_withheld is not None:
+        host_env_withheld |= withheld_host_env(verifier_env, host_env_allow)
+        host_env_withheld |= withheld_host_env(solution_env, host_env_allow)
 
     metadata: dict[str, Any] = {
         "task_name": harbor_task.name,
@@ -335,8 +508,9 @@ def harbor_task_to_sample(
         "solution_dir": str(harbor_task.paths.solution_dir),
         "solve_path": str(harbor_task.paths.solve_path),
         "verifier_timeout_sec": harbor_task.config.verifier.timeout_sec,
-        "verifier_env": harbor_task.config.verifier.env,
-        "solution_env": harbor_task.config.solution.env,
+        "verifier_env": verifier_env,
+        "solution_env": solution_env,
+        HOST_ENV_ALLOW_METADATA_KEY: sorted(host_env_allow),
         "verifier_user": _user_to_str(harbor_task.config.verifier.user),
         "agent_user": _user_to_str(harbor_task.config.agent.user),
         "harbor_config": harbor_task.config.model_dump(),
@@ -373,6 +547,7 @@ def harbor_task_to_sample(
         override_memory_mb=override_memory_mb,
         override_gpus=override_gpus,
         environment_image_tag=environment_image_tag,
+        escape_task_values=sandbox_env_name != "k8s",
     )
     if verifier_plan is not None:
         metadata[VERIFIER_PLAN_METADATA_KEY] = verifier_plan.model_dump(mode="json")
@@ -395,6 +570,10 @@ def environment_compose_config(
     override_gpus: int | None = None,
     network: Literal["none", "project", "bridge"],
     resolve_env: bool = True,
+    host_env_allow: frozenset[str] = frozenset(),
+    task_name: str | None = None,
+    escape_host_values: bool = True,
+    escape_task_values: bool = True,
 ) -> ComposeConfig:
     """Build a single-service compose config for an environment directory.
 
@@ -416,23 +595,53 @@ def environment_compose_config(
         resolve_env: Resolve ``${VAR}`` references in ``env_config.env`` from
             the host and set them on the service. When ``False`` the service
             gets no environment, so host values stay out of the result.
+        host_env_allow: The host environment variables ``env_config.env`` may
+            read, as for ``harbor_to_compose_config``.
+        task_name: The task, for an error about ``env_config.env``.
+        escape_host_values: As for ``harbor_to_compose_config``.
+        escape_task_values: As for ``harbor_to_compose_config``.
 
     Returns:
         ComposeConfig: A config with one ``default`` service.
+
+    Raises:
+        HostEnvNotAllowedError: ``resolve_env`` is set and ``env_config.env``
+            reads a host environment variable that ``host_env_allow`` does
+            not name.
+        ValueError: The path of ``env_dir`` holds a variable reference.
     """
+    _refuse_references_in_path(task_name, env_dir)
     cpus, memory_mb, gpus = effective_resources(
         env_config, override_cpus, override_memory_mb, override_gpus
     )
     # Resolve ``${VAR}`` / ``${VAR:-default}`` references.
-    resolved_env: dict[str, str | None] | None = (
-        {k: v for k, v in resolve_env_vars(env_config.env).items()}
-        if env_config.env and resolve_env
-        else None
-    )
+    resolved_env: dict[str, str | None] | None = None
+    if env_config.env and resolve_env:
+        values, blanked, refused = _task_env(
+            task_name,
+            env_config.env,
+            host_env_allow,
+            escape_host_values=escape_host_values,
+        )
+        # Compose fills in the references left in a value it is given.
+        _refuse_host_reads(
+            task_name,
+            {_ENV_TABLE: {*refused, *_compose_reads(blanked)} - host_env_allow},
+            host_env_allow,
+        )
+        resolved_env = dict(values)
     service = ComposeService(
         # Use prebuilt image if specified, otherwise tag our build output
         # with a deterministic name derived from its content.
-        image=env_config.docker_image or image_tag(),
+        image=(
+            (
+                _compose_literal(env_config.docker_image)
+                if escape_task_values
+                else env_config.docker_image
+            )
+            if env_config.docker_image
+            else image_tag()
+        ),
         # Use Dockerfile if it exists and no prebuilt image specified
         build=(
             ComposeBuild(context=str(env_dir))
@@ -444,10 +653,14 @@ def environment_compose_config(
         command="tail -f /dev/null",
         init=True,
         network_mode={"none": "none", "bridge": "bridge", "project": None}[network],
-        deploy=_create_gpu_deploy_config(gpus, env_config.gpu_types),
+        deploy=_create_gpu_deploy_config(
+            gpus, env_config.gpu_types, escape=escape_task_values
+        ),
         environment=resolved_env,
         healthcheck=(
-            _harbor_healthcheck_to_compose(env_config.healthcheck)
+            _harbor_healthcheck_to_compose(
+                env_config.healthcheck, escape=escape_task_values
+            )
             if env_config.healthcheck is not None
             else None
         ),
@@ -566,7 +779,9 @@ def _handed_on(
     return kept
 
 
-def _resolve_task_env(harbor_task: HarborTask) -> dict[str, str]:
+def _resolve_task_env(
+    harbor_task: HarborTask, allow: frozenset[str], *, escape_host_values: bool
+) -> dict[str, str]:
     """``[environment].env`` with its ``${VAR}`` templates resolved.
 
     Harbor resolves these when the environment starts, so an unset host
@@ -574,13 +789,358 @@ def _resolve_task_env(harbor_task: HarborTask) -> dict[str, str]:
     dataset load instead; that is deliberate (a missing key is a setup error
     better caught before an eval is launched), but the error has to say which
     task and which variable.
+
+    Raises:
+        HostEnvNotAllowedError: A template without a default names a host
+            variable that ``allow`` does not.
+        ValueError: An allowed variable is not set and has no default.
     """
-    try:
-        return resolve_env_vars(harbor_task.config.environment.env)
-    except ValueError as e:
+    values, _, refused = _task_env(
+        harbor_task.name,
+        harbor_task.config.environment.env,
+        allow,
+        escape_host_values=escape_host_values,
+    )
+    if refused:
+        raise HostEnvNotAllowedError(harbor_task.name, {_ENV_TABLE: refused}, allow)
+    return values
+
+
+def _task_env(
+    task_name: str | None,
+    env: dict[str, str],
+    allow: frozenset[str],
+    *,
+    escape_host_values: bool,
+) -> tuple[dict[str, str], dict[str, str], list[str]]:
+    """An environment table's ``env`` resolved, and what of it cannot be.
+
+    With ``escape_host_values``, a value read from the host is written for
+    Compose (see ``_compose_literal``).
+
+    Returns:
+        Tuple of (the resolved values, the same with ``_HOST_VALUE`` in place
+        of each value read from the host that is not empty, the host variables that templates
+        without a default name and ``allow`` does not). When the last is not
+        empty the task is not going to load, and the first is the second:
+        a key without a value has ``_HOST_VALUE`` there too.
+
+    Raises:
+        ValueError: An allowed variable is not set and has no default, and
+            no variable is refused.
+    """
+    resolved, from_host, refused, missing = resolve_env_templates(env, allow)
+    if missing and not refused:
         raise ValueError(
-            f"{harbor_task.name!r}: cannot resolve `[environment].env`: {e}"
-        ) from e
+            (f"{task_name!r}: cannot" if task_name else "Cannot")
+            + f" resolve `[environment].env`: {host_env_missing_message(missing[0])}"
+        )
+    blanked = {
+        key: resolved[key]
+        if key in resolved and not (key in from_host and resolved[key])
+        else _HOST_VALUE
+        for key in env
+    }
+    if refused:
+        return blanked, blanked, sorted(set(refused.values()))
+    if escape_host_values:
+        resolved = {
+            key: _compose_literal(value) if key in from_host else value
+            for key, value in resolved.items()
+        }
+    return resolved, blanked, []
+
+
+def _refuse_host_reads(
+    task_name: str | None, host_reads: dict[str, set[str]], allow: frozenset[str]
+) -> None:
+    """Stop a task that reads a host variable ``allow`` does not name.
+
+    Args:
+        task_name: The task, for the error.
+        host_reads: The variables read that ``allow`` does not name, by
+            where the task reads them. A place may have none.
+        allow: The variables the person running the eval allowed.
+
+    Raises:
+        HostEnvNotAllowedError: Some place has a variable.
+    """
+    needed = {where: names for where, names in host_reads.items() if names}
+    if needed:
+        raise HostEnvNotAllowedError(task_name, needed, allow)
+
+
+def _refuse_references_in_path(task_name: str | None, directory: Path) -> None:
+    """Stop a task whose directory path holds a variable reference.
+
+    The path is written into the compose config, in build contexts and bind
+    sources, after the config was searched for references, and Compose would
+    fill in a reference in it from the host environment.
+
+    Raises:
+        ValueError: The path holds a reference.
+    """
+    names = _compose_reads(str(directory), project_name=True)
+    if names:
+        raise ValueError(
+            (f"{task_name!r}: the" if task_name else "The")
+            + " path of the task's directory holds a variable reference ("
+            + ", ".join(sorted(names))
+            + ") that Docker Compose would fill in from the host environment: "
+            + repr(str(directory))
+        )
+
+
+def _compose_reads(node: Any, *, project_name: bool = False) -> set[str]:
+    """The variables Compose would fill in from the host in a converted file.
+
+    Compose substitutes in every string value, whatever form the reference
+    has (``$NAME``, ``${NAME}``, ``${NAME-default}``, ``${NAME:?error}``, and
+    so on), and reads the text of a default for further references. It does
+    not substitute in mapping keys. They are searched all the same: the
+    compose model can turn a mapping into the text of a value, and its keys
+    are then part of what Compose reads.
+
+    Args:
+        node: A parsed compose file after ``_expand_compose_vars``, or any
+            part of one.
+        project_name: Whether ``$COMPOSE_PROJECT_NAME`` and
+            ``${COMPOSE_PROJECT_NAME}`` count. Compose fills those two in with
+            the name of the project, not from the host. A form that can give
+            another text (``${COMPOSE_PROJECT_NAME:+text}``) always counts.
+
+    Returns:
+        The name of every reference left in a string value or key. A reference
+        whose name runs into ``_HOST_VALUE`` is returned as its text with
+        ``_HOST_VALUE_SHOWN`` after it, which is not a name that can be
+        allowed: the variable Compose would read depends on the host value.
+    """
+    names: set[str] = set()
+    seen: set[int] = set()
+
+    def walk(item: Any) -> None:
+        if isinstance(item, str):
+            for match in _COMPOSE_REFERENCE.finditer(item):
+                if match.group(1) is None:  # the ``$$`` escape
+                    continue
+                if item.startswith(_HOST_VALUE, match.end()):
+                    names.add(match.group(0) + _HOST_VALUE_SHOWN)
+                elif project_name or not (
+                    match.group(1) == _PROJECT_NAME
+                    and (
+                        not match.group(0).startswith("${")
+                        or item.startswith("}", match.end())
+                    )
+                ):
+                    names.add(match.group(1))
+        elif isinstance(item, dict | list) and id(item) not in seen:
+            seen.add(id(item))
+            if isinstance(item, dict):
+                for key in item:
+                    if isinstance(key, str):
+                        walk(key)
+            for value in item.values() if isinstance(item, dict) else item:
+                walk(value)
+
+    walk(node)
+    return names
+
+
+def _passed_through(compose: Any, task_env: Collection[str] = ()) -> set[str]:
+    """The variables a compose file takes from the host by naming them alone.
+
+    A service's ``environment`` entry without a value (``- NAME`` in a list,
+    ``NAME:`` with nothing after it in a mapping) is given the host's value
+    by Compose, and so is such an entry under ``build.args``. Compose
+    substitutes in a list entry before it looks for the ``=``, so an entry
+    whose name is not settled yet is returned too, as its text, which is not
+    a name that can be allowed: one with a ``$`` before any ``=`` (a
+    reference can take in the ``=`` or leave a name behind), and one without
+    an ``=`` that holds ``_HOST_VALUE``.
+
+    The ``environment`` of the agent's service is given ``[environment].env``
+    over what the file wrote, so an entry there that the table sets takes
+    nothing from the host, unless its name holds ``_HOST_VALUE``: that entry
+    is named by a host value, not by the table. The agent's service is the
+    first one flagged ``x-default: true``, or else ``default``, or else
+    ``main`` (see ``_find_default_service``). When a flag is written as
+    anything but ``true`` or ``false``, the agent's service is not worked out
+    here, and no entry is left out. An ``environment`` entry named
+    ``COMPOSE_PROJECT_NAME`` is given the name of the project Compose runs,
+    on any service, and is not returned.
+
+    Args:
+        compose: A parsed compose file after ``_expand_compose_vars``.
+        task_env: The names ``[environment].env`` sets.
+
+    Returns:
+        The names of those entries.
+    """
+    names: set[str] = set()
+    found = compose.get("services") if isinstance(compose, dict) else None
+    services: dict[Any, Any] = found if isinstance(found, dict) else {}
+    flags = {
+        name: service.get("x-default")
+        for name, service in services.items()
+        if isinstance(service, dict)
+    }
+    settled = all(flag is None or isinstance(flag, bool) for flag in flags.values())
+    agent = next(
+        (
+            name
+            for name in (
+                *(name for name, flag in flags.items() if flag is True),
+                "default",
+                MAIN_SERVICE_NAME,
+            )
+            if name in services
+        ),
+        None,
+    )
+    for service_name, service in services.items():
+        if not isinstance(service, dict):
+            continue
+        replaced = (
+            {name for name in task_env if _HOST_VALUE not in name}
+            if service_name == agent and settled
+            else set[str]()
+        )
+        build = service.get("build")
+        for block, is_environment in (
+            (service.get("environment"), True),
+            (build.get("args") if isinstance(build, dict) else None, False),
+        ):
+            entries: set[str] = set()
+            if isinstance(block, dict):
+                entries.update(
+                    str(key) for key, value in block.items() if value is None
+                )
+            elif isinstance(block, list):
+                for entry in block:
+                    if not isinstance(entry, str):
+                        continue
+                    name, has_value, _ = entry.partition("=")
+                    if "$" in name.replace("$$", ""):
+                        entries.add(entry)
+                    elif not has_value:
+                        entries.add(name)
+            names |= entries - replaced - {_PROJECT_NAME} if is_environment else entries
+    return {name.replace(_HOST_VALUE, _HOST_VALUE_SHOWN) for name in names}
+
+
+def _env_file_reads(
+    task_name: str | None, compose: Any, environment_dir: Path
+) -> list[tuple[str, set[str]]]:
+    """The variables Compose would read from the host for each ``env_file``.
+
+    Compose reads a service's env files itself when the sandbox starts. It
+    fills in the references in them from the host environment, whether or not
+    a reference has a default, and gives a line that is a name alone the
+    host's value. The converter hands the files on as they are, so every
+    variable found here is one the host is read for.
+
+    Args:
+        task_name: The task, for the error.
+        compose: A parsed compose file after ``_expand_compose_vars``.
+        environment_dir: The task's ``environment/`` directory.
+
+    Returns:
+        For each service with an ``env_file``, where an error says the
+        variables are read and their names.
+
+    Raises:
+        ValueError: An env file cannot be checked (see ``_env_file_names``).
+    """
+    reads: list[tuple[str, set[str]]] = []
+    found = compose.get("services") if isinstance(compose, dict) else None
+    services: dict[Any, Any] = found if isinstance(found, dict) else {}
+    for service_name, service in services.items():
+        entries = service.get("env_file") if isinstance(service, dict) else None
+        if not entries:
+            continue
+        where = f"`env_file` of service {str(service_name)!r}"
+        names: set[str] = set()
+        for entry in entries if isinstance(entries, list) else [entries]:
+            try:
+                names |= _env_file_names(entry, environment_dir)
+            except ValueError as not_checked:
+                raise ValueError(
+                    (f"{task_name!r}: the" if task_name else "The")
+                    + f" {where} cannot be checked for host environment "
+                    + f"variables: {not_checked}"
+                ) from None
+        reads.append((where, names))
+    return reads
+
+
+def _env_file_names(path: Any, environment_dir: Path) -> set[str]:
+    """The variables Compose would read from the host for one env file.
+
+    Only one of the task's own files is read: a regular file under
+    ``environment_dir``, named by a path that starts with that directory and
+    goes down from it through no symbolic link, where that directory is not
+    a symbolic link itself. Such a path names the same
+    file for Compose as it does here, and what an error then names is text the
+    task wrote. The file is read more strictly than Compose reads it: only
+    lines that match ``_ENV_FILE_LINE``, in which every ``$`` starts ``$NAME``
+    or ``${NAME`` followed by ``}`` or an operator. A reference counts in a
+    quoted value too. A comment is not searched.
+
+    Args:
+        path: An ``env_file`` entry after ``_expand_compose_vars``.
+        environment_dir: The task's ``environment/`` directory.
+
+    Returns:
+        The names of the references and of the lines that are a name alone.
+
+    Raises:
+        ValueError: The file is not one of the task's own, cannot be read as
+            text, or has a line that is not read here. The message is the
+            reason alone and holds nothing from the path or the file.
+    """
+    not_own = ValueError(
+        "it is not a file of the task's own: a regular file under `environment/`, "
+        "named from `${CONTEXT_DIR}` without a `$`, a `..` or a symbolic link"
+    )
+    if not isinstance(path, str) or "$" in path:
+        raise not_own
+    try:
+        below = Path(path).relative_to(environment_dir).parts
+    except ValueError:
+        raise not_own from None
+    if ".." in below:
+        raise not_own
+    try:
+        step = environment_dir
+        if not stat.S_ISDIR(os.lstat(step).st_mode):
+            raise not_own
+        for index, part in enumerate(below, start=1):
+            step = step / part
+            mode = os.lstat(step).st_mode
+            if not (stat.S_ISREG(mode) if index == len(below) else stat.S_ISDIR(mode)):
+                raise not_own
+        text = step.read_bytes().decode("utf-8")
+    except (OSError, UnicodeDecodeError):
+        raise ValueError("it is not a file that can be read as text") from None
+    names: set[str] = set()
+    for number, line in enumerate(text.replace("\r\n", "\n").split("\n"), start=1):
+        form = _ENV_FILE_LINE.fullmatch(line)
+        not_read = ValueError(f"line {number} is not in a form that is read for them")
+        if form is None or not line.replace("\t", " ").isprintable():
+            raise not_read
+        if form["comment"]:
+            continue
+        if form["alone"]:
+            names.add(form["alone"])
+        for dollar in re.finditer(r"\$", line):
+            reference = _COMPOSE_REFERENCE.match(line, dollar.start())
+            if reference is None or not reference.group(1):
+                raise not_read
+            follows = line[reference.end() : reference.end() + 1]
+            if reference.group(0).startswith("${") and follows not in tuple("}:-?+"):
+                raise not_read
+            names.add(reference.group(1))
+    return names
 
 
 def _user_to_str(user: str | int | None) -> str | None:
@@ -588,7 +1148,9 @@ def _user_to_str(user: str | int | None) -> str | None:
     return str(user) if user is not None else None
 
 
-def _complete_main_service(main: ComposeService, harbor_task: HarborTask) -> None:
+def _complete_main_service(
+    main: ComposeService, harbor_task: HarborTask, *, escape_task_values: bool = True
+) -> None:
     """Fill in what Harbor's base compose overlay gives the ``main`` service.
 
     Harbor layers ``docker-compose-build.yaml`` (or ``-prebuilt.yaml`` when
@@ -628,7 +1190,11 @@ def _complete_main_service(main: ComposeService, harbor_task: HarborTask) -> Non
     if main.build is None:
         if docker_image:
             if not main.image:
-                main.image = docker_image
+                main.image = (
+                    _compose_literal(docker_image)
+                    if escape_task_values
+                    else docker_image
+                )
         elif not main.image or (
             "@" not in main.image and (environment_dir / "Dockerfile").exists()
         ):
@@ -981,7 +1547,7 @@ def _find_default_service(
 
 
 def _harbor_healthcheck_to_compose(
-    healthcheck: HealthcheckConfig,
+    healthcheck: HealthcheckConfig, *, escape: bool = True
 ) -> ComposeHealthcheck:
     """Map a Harbor ``[environment].healthcheck`` onto a compose healthcheck.
 
@@ -991,10 +1557,12 @@ def _harbor_healthcheck_to_compose(
     readiness on the healthcheck — so the agent no longer starts before the
     services it depends on are ready.
 
-    Harbor's ``command`` is a shell command string, hence ``CMD-SHELL``.
+    Harbor's ``command`` is a shell command string, hence ``CMD-SHELL``. With
+    ``escape`` it is written for Compose (see ``_compose_literal``).
     """
+    command = healthcheck.command
     return ComposeHealthcheck(
-        test=["CMD-SHELL", healthcheck.command],
+        test=["CMD-SHELL", _compose_literal(command) if escape else command],
         interval=_compose_duration(healthcheck.interval_sec),
         timeout=_compose_duration(healthcheck.timeout_sec),
         start_period=_compose_duration(healthcheck.start_period_sec),
@@ -1008,6 +1576,15 @@ def _harbor_healthcheck_to_compose(
         ),
         retries=healthcheck.retries,
     )
+
+
+def _compose_literal(text: str) -> str:
+    """A string as a compose value that Compose takes as written.
+
+    Compose substitutes a ``$`` reference in every value it is handed, from the
+    host environment, and ``$$`` is its escape for one ``$``.
+    """
+    return text.replace("$", "$$")
 
 
 def _compose_duration(seconds: float) -> str:
@@ -1025,7 +1602,7 @@ def _compose_duration(seconds: float) -> str:
 
 
 def _create_gpu_deploy_config(
-    gpus: int | None, gpu_types: list[str] | None
+    gpus: int | None, gpu_types: list[str] | None, *, escape: bool = True
 ) -> ComposeDeploy | None:
     """Create GPU deployment configuration for ComposeService.
 
@@ -1033,6 +1610,7 @@ def _create_gpu_deploy_config(
         gpus: Number of GPUs to reserve (None or 0 means no GPUs).
         gpu_types: List of acceptable GPU types (e.g., ['H100', 'A100']).
                    Stored in device options for informational purposes.
+        escape: Write the types for Compose (see ``_compose_literal``).
 
     Returns:
         ComposeDeploy configuration with GPU reservations, or None if no GPUs.
@@ -1043,7 +1621,8 @@ def _create_gpu_deploy_config(
     device_options = {}
     if gpu_types:
         # Store GPU types in options for potential use by sandbox providers
-        device_options["gpu_types"] = ",".join(gpu_types)
+        joined = ",".join(gpu_types)
+        device_options["gpu_types"] = _compose_literal(joined) if escape else joined
 
     device_reservation = ComposeDeviceReservation(
         count=gpus,
@@ -1065,6 +1644,11 @@ def _expand_compose_vars(
     memory_mb: int | None,
     main_image: Callable[[], str] | None = None,
     task_env: dict[str, str] | None = None,
+    *,
+    allow: frozenset[str] = frozenset(),
+    blank_host: bool = False,
+    withheld: set[str] | None = None,
+    escape_host_values: bool = True,
 ) -> str:
     """Expand ``${VAR}`` and ``${VAR:-default}`` references in a compose file value.
 
@@ -1084,6 +1668,16 @@ def _expand_compose_vars(
     the environment directory. It and ``task_env`` are derived here when not
     given; callers that already have them pass them in so neither is worked
     out a second time.
+
+    A variable that is none of the above is read from the host environment
+    only when ``allow`` names it. A reference to any other variable becomes
+    its ``:-default`` when it has one and is left as written when it has
+    none, for the caller to refuse. With ``blank_host``, ``_HOST_VALUE`` is
+    written in place of each value read from the host environment that is
+    not empty. With ``escape_host_values``, any other value read from the host
+    is written for Compose (see ``_compose_literal``).
+    ``withheld``, when given, gains each variable that is set in the host
+    environment, is not in ``allow``, and whose reference became its default.
     """
     if "${" not in text:
         return text
@@ -1107,12 +1701,19 @@ def _expand_compose_vars(
 
     verifier_env = harbor_task.config.verifier.env
     if "TEST_DIR" in verifier_env:
-        var_map["TEST_DIR"] = verifier_env["TEST_DIR"]
+        var_map["TEST_DIR"] = _verifier_test_dir(
+            verifier_env["TEST_DIR"],
+            allow,
+            blank_host=blank_host,
+            escape_host_values=escape_host_values,
+        )
     else:
         var_map["TEST_DIR"] = str(paths.tests_dir)
 
     if task_env is None:
-        task_env = _resolve_task_env(harbor_task)
+        task_env = _resolve_task_env(
+            harbor_task, allow, escape_host_values=escape_host_values
+        )
     for key, value in task_env.items():
         var_map.setdefault(key, value)
     if main_image is None:
@@ -1130,13 +1731,38 @@ def _expand_compose_vars(
             return main_image()
         if var_name in var_map:
             return var_map[var_name]
-        if var_name in os.environ:
-            return os.environ[var_name]
+        if var_name in allow and var_name in os.environ:
+            value = os.environ[var_name]
+            if blank_host and value:
+                return _HOST_VALUE
+            return _compose_literal(value) if escape_host_values else value
         if default is not None:
+            if withheld is not None and var_name not in allow:
+                if var_name in os.environ:
+                    withheld.add(var_name)
             return default
         return match.group(0)
 
     return re.sub(r"\$\$|\$\{([^}]+)}", _replace, text)
+
+
+def _verifier_test_dir(
+    written: str, allow: frozenset[str], *, blank_host: bool, escape_host_values: bool
+) -> str:
+    """What ``${TEST_DIR}`` in a compose file stands for when the task sets it.
+
+    ``[verifier].env`` may write ``TEST_DIR`` as a template. The compose file
+    gets the value the verifier gets: the host's for an allowed variable that
+    is set, written as ``_expand_compose_vars`` writes any host value, and
+    else the default. A template that has neither stays as written.
+    """
+    resolved, from_host, _, _ = resolve_env_templates({"TEST_DIR": written}, allow)
+    value = resolved.get("TEST_DIR", written)
+    if not from_host:
+        return value
+    if blank_host and value:
+        return _HOST_VALUE
+    return _compose_literal(value) if escape_host_values else value
 
 
 def _expand_in_tree(node: Any, expand: Callable[[str], str]) -> Any:

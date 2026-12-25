@@ -19,6 +19,7 @@ Task functions (like `aider_polyglot()`, `terminal_bench_2()`, etc.) accept the 
 | `override_memory_mb` | Override the memory (in MB) | `None` | `16384` | `16384` |
 | `override_gpus` | Override the number of GPUs | `None` | `1` | `1` |
 | `compose_allow` | Access a task's `docker-compose.yaml` may have beyond its own containers, by name, or `all` (see [Compose file access](datasets.qmd#compose-file-access)) | `None` | `["privileged", "devices"]` | `privileged,devices` |
+| `host_env_allow` | Host environment variables a task may read, by name (see [Host environment variables](tasks.qmd#host-environment-variables)) | `None` | `["OPENAI_API_KEY"]` | `OPENAI_API_KEY` |
 :::
 
 > **Resource limits:** When `task.toml` omits a resource field, inspect_harbor imposes **no limit** on it (no CPU cap, no GPU reservation, and — subject to the memory floor below — no memory cap), matching Harbor ≥0.17's own behavior. Explicit `task.toml` values are honored as-is, and `override_cpus`/`override_memory_mb`/`override_gpus` take precedence over both. The one exception is memory: inspect_harbor enforces a **6 GB floor** so an explicitly low `memory_mb` can't starve agent scaffolds — an explicit value below 6 GB is raised to 6 GB (an omitted value stays unlimited, which trivially satisfies the floor). Use `override_memory_mb` to set a value below the floor.
@@ -26,6 +27,8 @@ Task functions (like `aider_polyglot()`, `terminal_bench_2()`, etc.) accept the 
 > **Multi-service compose & DinD providers:** Resource overrides are applied only to the **default service** (selected by `x-default: true`, or a service named "default"/"main"; a compose file with none of these gets a `main` built from the task's Dockerfile or pulled from `[environment].docker_image`). Sidecar services run without explicit resource limits, within the sandbox's total capacity. For DinD-based sandbox providers (e.g. Daytona) that aggregate per-service resources to size the VM, you can control sandbox-level resources directly via the provider's compose extension (e.g. `x-daytona: { resources: { cpu: 4, memory: 8 } }`) in your `docker-compose.yaml`. See the [Daytona sandbox provider docs](https://github.com/meridianlabs-ai/inspect_sandboxes) for details.
 
 > **Multi-service compose on Modal:** inspect_harbor runs a task on Modal as a single sandbox, so a task whose `environment/docker-compose.yaml` runs more than one service (counting the `main` added to a file with no default service) is not supported on Modal and is refused at load when `sandbox_env_name="modal"`. A multi-service task also checks before the solver starts that each of its services has a sandbox, and the sample fails with an error naming the missing services and the sandboxes that did start otherwise. This covers a sandbox chosen after load, such as with `--sandbox`. On the Docker provider (and a provider built on its sandbox class), which checks the state of each service itself when the sample starts, a service without a sandbox does not fail the sample: this is the case for a service that runs to completion and exits with code 0, such as one that seeds data.
+
+> **Choosing the sandbox:** A task is converted when it loads, for the sandbox named in `sandbox_env_name`, so name the sandbox there. Choosing it after load, such as with `--sandbox`, does not convert the task again.
 
 ## Example
 

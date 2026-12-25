@@ -20,6 +20,7 @@ from inspect_harbor._harbor.hub import (
 from inspect_harbor._harbor.local import filter_entries, list_local_dataset_tasks
 from inspect_harbor._harbor.models import NetworkMode
 from inspect_harbor._harbor.registry import resolve_registry_dataset
+from inspect_harbor._harbor.sandbox_utils import host_env_names, parse_host_env_allow
 from inspect_harbor._harbor.scorer import harbor_scorer
 from inspect_harbor._harbor.setup import (
     ENVIRONMENT_SERVICES_METADATA_KEY,
@@ -67,6 +68,7 @@ def harbor(
     override_memory_mb: int | None = None,
     override_gpus: int | None = None,
     compose_allow: str | list[str] | None = None,
+    host_env_allow: str | list[str] | None = None,
 ) -> Task:
     """Harbor task loader for Inspect AI.
 
@@ -96,11 +98,20 @@ def harbor(
             and ``image-tags`` (a comma-separated string or a list), or ``all`` for
             every one of them. A task that asks for more than is allowed fails to
             load, and the error names what to add.
+        host_env_allow: The host environment variables a task may read, by name
+            (a comma-separated string or a list). A task reads one with ``${VAR}``
+            in ``[environment].env``, ``[verifier].env`` or ``[solution].env`` of
+            its ``task.toml``, or in its ``docker-compose.yaml``. A reference to a
+            variable that is not named here becomes its ``:-default`` when it has
+            one; any other reference to one stops the task, and the error names
+            what to add.
 
     Returns:
         Task: Configured Inspect AI task
     """
     allowed = parse_compose_allow(compose_allow)
+    host_env_allowed = parse_host_env_allow(host_env_allow)
+    host_env_withheld: set[str] = set()
     harbor_task_objects = load_harbor_tasks(
         path=path,
         task_git_url=task_git_url,
@@ -127,9 +138,18 @@ def harbor(
             override_gpus=override_gpus,
             compose_allow=allowed,
             sample_id=sid,
+            host_env_allow=host_env_allowed,
+            host_env_withheld=host_env_withheld,
         )
         for ht, sid in zip(harbor_task_objects, sample_ids, strict=True)
     ]
+    if host_env_withheld:
+        logger.warning(
+            "Set in the host environment and not named in host_env_allow: %s. "
+            "A task that asks for one of these with a `:-default` gets the "
+            "default.",
+            host_env_names(host_env_withheld),
+        )
 
     # We run a task on Modal as a single sandbox, so only one compose service
     # would start. Running without the other services would produce

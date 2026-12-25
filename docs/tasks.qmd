@@ -89,15 +89,75 @@ Harbor. Two differences are worth knowing about:
 `[environment].env` is set on the service the agent runs in, and wins over a
 value the task's `docker-compose.yaml` gives the same variable. A value written
 as `${VAR}` or `${VAR:-default}` is resolved from the host environment when the
-task is loaded; loading fails if `VAR` is unset and has no default. Two things
-are worth knowing about:
+task is loaded, if you allowed `VAR` (see [Host environment
+variables](#host-environment-variables)); loading fails if an allowed `VAR` is
+unset and has no default. Two things are worth knowing about:
 
 - The resolved values are part of the sample's sandbox configuration, which
   Inspect records in the eval log.
 - On the Docker sandbox, Compose substitutes the `$` references that remain in
   a value, and does not read `[environment].env` for them: `-j${THREADS:-4}`
   becomes `-j4` when `THREADS` is unset on the host, even if the task also sets
-  `THREADS`.
+  `THREADS`. Compose reads the host environment for these, so a task with such
+  a value loads only when `THREADS` is allowed.
+
+### Host environment variables
+
+A task can ask for a variable from the environment of the machine that runs
+the eval: with `${VAR}` or `${VAR:-default}` as a value in
+`[environment].env`, `[verifier].env` or `[solution].env`, or with a variable
+reference in its `docker-compose.yaml`. A task reads only the variables you
+name with the `host_env_allow` task parameter:
+
+```bash
+inspect eval inspect_harbor/<dataset> \
+  -T host_env_allow=OPENAI_API_KEY,OPENAI_BASE_URL \
+  --model anthropic/claude-sonnet-4-5
+```
+
+In Python, `host_env_allow` takes a list or the same comma-separated string.
+For a variable you did not name:
+
+- A table value written as `${VAR:-default}` becomes the default, whether
+  or not the host sets `VAR`. So does a `${VAR:-default}` reference in a
+  value of the compose file, unless `[environment].env` or inspect_harbor
+  sets `VAR` for that file (as with `${CONTEXT_DIR}`). When the host sets a
+  variable that a default stood in for, loading logs one warning that names
+  those variables.
+- A task with any other reference to it does not load. The error names the
+  variables and gives the whole `host_env_allow` value to pass; read the task
+  before you pass it. These are a table value written as `${VAR}`, a
+  reference in the compose file in any other form (`${VAR}`, `$VAR`,
+  `${VAR-default}`) or in a mapping key, an `environment` entry without a
+  value that Compose would fill in from the host, a `$` reference left inside
+  an `[environment].env` value, and a reference that a default leaves behind
+  in the compose file or in `[environment].env`, with or without a default of
+  its own (`${OTHER:-${VAR:-x}}` becomes `${VAR:-x}` when `OTHER` is not
+  allowed or not set).
+
+Compose sets `COMPOSE_PROJECT_NAME` itself, to the name of the project it
+runs, so `$COMPOSE_PROJECT_NAME` and `${COMPOSE_PROJECT_NAME}` in a compose
+file, or left inside an `[environment].env` value, read nothing from the host
+and need no naming.
+
+A file that a service names with `env_file` is held to the same list (the key
+itself needs `compose_allow=host-binds`). Compose fills such a file in from
+the host when the sandbox starts, so every reference in it needs its variable
+allowed, with or without a default, and so does a line that is a name alone.
+The check accepts less than Compose does: a task does not load when the
+file is not one of its own (a regular file under `environment/`, named from
+`${CONTEXT_DIR}` without `..` or a symbolic link), or when the file cannot
+be read line by line as `NAME=value`, a name alone, a comment or a blank
+line. The file is checked when the task loads, not again when the sandbox
+starts.
+
+`[solution].env` is read only by the `oracle` solver, so a variable it needs
+stops the sample when that solver runs, not the load.
+
+`inspect eval-retry` runs a task with the arguments stored in its log, so the
+log of an eval that was not given `host_env_allow` is retried without it. When
+its task needs a host variable, start a new eval with `host_env_allow`
+instead.
 
 ## LLM Judges in Verification
 
@@ -109,7 +169,7 @@ MODEL_NAME = "claude-haiku-4-5"
 ANTHROPIC_API_KEY = "${ANTHROPIC_API_KEY}"
 ```
 
-The verifier script (`tests/test.sh` or `test.bat`) uses these environment variables to call the LLM. Make sure to set the appropriate API key (e.g. `ANTHROPIC_API_KEY`) when running tasks with LLM judges.
+The verifier script (`tests/test.sh` or `test.bat`) uses these environment variables to call the LLM. When running tasks with LLM judges, set the appropriate API key (e.g. `ANTHROPIC_API_KEY`) and allow the task to read it (`-T host_env_allow=ANTHROPIC_API_KEY`, see [Host environment variables](#host-environment-variables)).
 
 A `[verifier.env]` value taken from the host environment with `${VAR}` is kept out of what the scorer writes to the eval log. This applies to `[verifier.env]` only, not to `[environment.env]` or `[solution.env]`. The transcript records the names of the script's `[verifier.env]` variables, not their values. Where the script's output, a reward file error or a `reward.json` metric name contains such a value, it is replaced with `[redacted: NAME]` in the transcript, the score explanation and the score metadata. This covers only the values the scorer knows, as it knows them: a value shorter than 8 characters is not replaced, and neither is one the script prints in another form (encoded, split across lines, or sent elsewhere). Write keys as `${VAR}` references, not literal values: the task's own configuration, literal values included, is stored in the sample metadata.
 
@@ -122,7 +182,7 @@ How such a value reaches the verifier script depends on the sandbox provider the
 | Daytona and E2B, multi-service (docker-in-docker) | Not delivered: the verifier script is not run and the sample fails with a `VerifierExecError`, because here inspect_harbor can pass the value only on a command line or in a file inside the sandbox's host machine. Set `INSPECT_HARBOR_ALLOW_EXPOSED_VERIFIER_ENV=1` to pass it through the exec environment anyway; one warning is logged per run. |
 | Any other provider | Standard input, with one warning per run naming the provider. |
 
-The multi-service check happens at scoring time, after the agent has run, because the provider is read from the running sandbox. A task whose `[verifier.env]` has no `${VAR}` value set on the host is not affected by any of this.
+The multi-service check happens at scoring time, after the agent has run, because the provider is read from the running sandbox. A task whose `[verifier.env]` has no `${VAR}` value that is allowed and set on the host is not affected by any of this.
 
 ## Verifier Errors
 

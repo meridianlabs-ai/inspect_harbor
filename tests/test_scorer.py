@@ -629,7 +629,11 @@ def test_resolve_env_vars_with_template(monkeypatch: pytest.MonkeyPatch):
         "MODEL_NAME": "${TEST_MODEL}",
     }
 
-    resolved = resolve_env_vars(env_dict)
+    resolved = resolve_env_vars(
+        env_dict,
+        allow=frozenset({"TEST_API_KEY", "TEST_MODEL"}),
+        table="[verifier].env",
+    )
 
     assert resolved["OPENAI_API_KEY"] == "sk-test-123"
     assert resolved["MODEL_NAME"] == "gpt-4"
@@ -643,7 +647,7 @@ def test_resolve_env_vars_with_literal():
         "TIMEOUT": "300",
     }
 
-    resolved = resolve_env_vars(env_dict)
+    resolved = resolve_env_vars(env_dict, allow=frozenset(), table="[verifier].env")
 
     assert resolved["OPENAI_API_KEY"] == "sk-literal-key"
     assert resolved["MODEL_NAME"] == "gpt-4o"
@@ -660,7 +664,9 @@ def test_resolve_env_vars_mixed(monkeypatch: pytest.MonkeyPatch):
         "TIMEOUT": "600",
     }
 
-    resolved = resolve_env_vars(env_dict)
+    resolved = resolve_env_vars(
+        env_dict, allow=frozenset({"TEST_KEY"}), table="[verifier].env"
+    )
 
     assert resolved["API_KEY"] == "secret-value"
     assert resolved["MODEL"] == "gpt-4o"
@@ -668,23 +674,25 @@ def test_resolve_env_vars_mixed(monkeypatch: pytest.MonkeyPatch):
 
 
 def test_resolve_env_vars_missing_variable():
-    """Test that missing environment variable raises ValueError."""
+    """Test that a missing allowed environment variable raises ValueError."""
     env_dict = {"API_KEY": "${NONEXISTENT_VAR}"}
 
     with pytest.raises(
         ValueError, match="Environment variable 'NONEXISTENT_VAR' not found"
     ):
-        resolve_env_vars(env_dict)
+        resolve_env_vars(
+            env_dict, allow=frozenset({"NONEXISTENT_VAR"}), table="[verifier].env"
+        )
 
 
 def test_resolve_env_vars_empty_dict():
     """Test resolving empty dictionary returns empty dictionary."""
-    resolved = resolve_env_vars({})
+    resolved = resolve_env_vars({}, allow=frozenset(), table="[verifier].env")
     assert resolved == {}
 
 
 def test_resolve_env_vars_default_syntax(monkeypatch: pytest.MonkeyPatch):
-    """``${VAR:-default}`` uses the host value when set, else the default."""
+    """An allowed ``${VAR:-default}`` uses the host value when set, else the default."""
     monkeypatch.setenv("SET_VAR", "from-host")
     monkeypatch.delenv("UNSET_VAR", raising=False)
 
@@ -693,7 +701,9 @@ def test_resolve_env_vars_default_syntax(monkeypatch: pytest.MonkeyPatch):
             "FROM_HOST": "${SET_VAR:-fallback}",
             "FROM_DEFAULT": "${UNSET_VAR:-fallback}",
             "EMPTY_DEFAULT": "${UNSET_VAR:-}",
-        }
+        },
+        allow=frozenset({"SET_VAR", "UNSET_VAR"}),
+        table="[verifier].env",
     )
 
     assert resolved["FROM_HOST"] == "from-host"
@@ -1347,6 +1357,8 @@ PLACEHOLDER = "[redacted: JUDGE_KEY]"
 # A value that ``repr`` and JSON both spell differently from the value itself.
 ESCAPED_KEY = 'sk-it\'s a "dummy"\\key-0123\x01456789'
 JUDGE_ENV = {"JUDGE_KEY": "${HOST_JUDGE_KEY}"}
+# The ``host_env_allow`` names a sample needs for ``JUDGE_ENV`` to read the host.
+JUDGE_ALLOW = ["HOST_JUDGE_KEY"]
 CLEANUP_CMDS = [
     ["rm", "-rf", "/tests"],
     ["rm", "-rf", "/logs/verifier"],
@@ -1475,6 +1487,7 @@ async def _score(
     connection: str | None = None,
     sandboxes: int = 1,
     run_id: str = "run-1",
+    host_env_allow: list[str] | None = None,
 ) -> Score | None:
     """Run the scorer against ``sandbox()`` as a sample sees it.
 
@@ -1483,6 +1496,8 @@ async def _score(
     would. The sample's own state is as Inspect keeps it: ``sandboxes``
     environments, and for the default one a stored connection of type
     ``connection`` (none when the provider gives no connection).
+    ``host_env_allow`` is the sample's ``host_env_allow`` metadata: the host
+    variables ``verifier_env`` may read (none when not given).
     """
     tests_dir = tmp_path / "tests"
     tests_dir.mkdir()
@@ -1493,6 +1508,8 @@ async def _score(
         "test_path": str(tests_dir / "test.sh"),
         "verifier_env": verifier_env or {},
     }
+    if host_env_allow is not None:
+        state.metadata["host_env_allow"] = host_env_allow
     proxy = SandboxEnvironmentProxy(fake)
     init_transcript(Transcript())
     with (
@@ -1626,7 +1643,12 @@ async def test_host_verifier_key_route_follows_the_provider(
     if route == "refused":
         with pytest.raises(VerifierExecError, match="was not run") as caught:
             await _score(
-                tmp_path, fake, JUDGE_ENV, connection=connection, sandboxes=sandboxes
+                tmp_path,
+                fake,
+                JUDGE_ENV,
+                connection=connection,
+                sandboxes=sandboxes,
+                host_env_allow=JUDGE_ALLOW,
             )
         assert ALLOW_EXPOSED in str(caught.value)
         assert HOST_KEY not in str(caught.value)
@@ -1635,7 +1657,12 @@ async def test_host_verifier_key_route_follows_the_provider(
         return
 
     score = await _score(
-        tmp_path, fake, JUDGE_ENV, connection=connection, sandboxes=sandboxes
+        tmp_path,
+        fake,
+        JUDGE_ENV,
+        connection=connection,
+        sandboxes=sandboxes,
+        host_env_allow=JUDGE_ALLOW,
     )
 
     # The script saw the value, by the one route chosen.
@@ -1680,7 +1707,9 @@ async def test_multi_service_refusal_can_be_overridden(
     for sample in ("a", "b"):
         (tmp_path / sample).mkdir()
         fake = fake_class(tmp_path / sample, PRINT_KEY)
-        score = await _score(tmp_path / sample, fake, JUDGE_ENV, sandboxes=2)
+        score = await _score(
+            tmp_path / sample, fake, JUDGE_ENV, sandboxes=2, host_env_allow=JUDGE_ALLOW
+        )
 
         assert score is not None and score.value == 1.0
         assert fake.test_call["input"] is None
@@ -1712,7 +1741,13 @@ async def test_unknown_provider_warning_is_given_once_per_run(
     for sample, run_id in (("a", "run-1"), ("b", "run-1"), ("c", "run-2")):
         (tmp_path / sample).mkdir()
         fake = _FakeSandbox(tmp_path / sample, PRINT_KEY)
-        await _score(tmp_path / sample, fake, JUDGE_ENV, run_id=run_id)
+        await _score(
+            tmp_path / sample,
+            fake,
+            JUDGE_ENV,
+            run_id=run_id,
+            host_env_allow=JUDGE_ALLOW,
+        )
 
     assert caplog.text.count("is not one inspect_harbor knows") == 2
 
@@ -1725,7 +1760,11 @@ async def test_env_route_accepts_a_name_a_shell_would_reject(
     fake = FAKE_DAYTONA(tmp_path)
 
     score = await _score(
-        tmp_path, fake, {"JUDGE-KEY": "${HOST_JUDGE_KEY}"}, connection="daytona"
+        tmp_path,
+        fake,
+        {"JUDGE-KEY": "${HOST_JUDGE_KEY}"},
+        connection="daytona",
+        host_env_allow=JUDGE_ALLOW,
     )
 
     assert score is not None and score.value == 1.0
@@ -1741,7 +1780,9 @@ async def test_env_route_exec_error_is_scrubbed(
     fake = FAKE_E2B(tmp_path, test_error=_ProviderError(f"exec failed: {HOST_KEY}"))
 
     with pytest.raises(VerifierExecError) as caught:
-        await _score(tmp_path, fake, JUDGE_ENV, connection="e2b")
+        await _score(
+            tmp_path, fake, JUDGE_ENV, connection="e2b", host_env_allow=JUDGE_ALLOW
+        )
 
     assert fake.test_call["env"]["JUDGE_KEY"] == HOST_KEY
     assert PLACEHOLDER in str(caught.value) and HOST_KEY not in str(caught.value)
@@ -1815,7 +1856,7 @@ async def test_host_verifier_key_reaches_only_the_test_script(
     monkeypatch.setenv("HOST_JUDGE_KEY", key)
 
     fake = _FakeSandbox(tmp_path, PRINT_KEY)
-    score = await _score(tmp_path, fake, JUDGE_ENV)
+    score = await _score(tmp_path, fake, JUDGE_ENV, host_env_allow=JUDGE_ALLOW)
 
     # The script saw the exact value and an empty standard input.
     assert fake.raw is not None
@@ -1883,7 +1924,7 @@ async def test_short_and_task_written_values_are_not_scrubbed(
         monkeypatch.setenv("HOST_JUDGE_KEY", host_value)
 
     fake = _FakeSandbox(tmp_path, PRINT_KEY)
-    score = await _score(tmp_path, fake, {"JUDGE_KEY": raw})
+    score = await _score(tmp_path, fake, {"JUDGE_KEY": raw}, host_env_allow=JUDGE_ALLOW)
 
     assert score is not None
     assert f"out {printed}\n" in (score.explanation or "")
@@ -1903,7 +1944,10 @@ def test_scrub_replaces_longest_value_first() -> None:
 
 
 def test_resolve_env_vars_with_sources(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Only a template that the host environment satisfied is a host value."""
+    """Only a template that the host environment satisfied is a host value.
+
+    Both variables are allowed.
+    """
     monkeypatch.setenv("HOST_JUDGE_KEY", HOST_KEY)
     monkeypatch.delenv("HOST_UNSET", raising=False)
 
@@ -1912,7 +1956,9 @@ def test_resolve_env_vars_with_sources(monkeypatch: pytest.MonkeyPatch) -> None:
             "A": "${HOST_JUDGE_KEY}",
             "B": "${HOST_UNSET:-fallback}",
             "C": "literal ${HOST_JUDGE_KEY}",
-        }
+        },
+        allow=frozenset({"HOST_JUDGE_KEY", "HOST_UNSET"}),
+        table="[verifier].env",
     )
 
     assert resolved == {
@@ -2044,7 +2090,7 @@ async def test_test_script_exec_error_is_scrubbed_and_unchained(
     fake = _FakeSandbox(tmp_path, test_error=error)
 
     with pytest.raises(Exception) as caught:
-        await _score(tmp_path, fake, JUDGE_ENV)
+        await _score(tmp_path, fake, JUDGE_ENV, host_env_allow=JUDGE_ALLOW)
 
     assert type(caught.value) is raised
     assert HOST_KEY not in str(caught.value)
@@ -2073,7 +2119,7 @@ async def test_host_values_need_sandbox_event_suppression(
 
     if host_value:
         with pytest.raises(VerifierExecError, match="suppression is unavailable"):
-            await _score(tmp_path, fake, JUDGE_ENV)
+            await _score(tmp_path, fake, JUDGE_ENV, host_env_allow=JUDGE_ALLOW)
         assert fake.test_call == {}
         assert not any(HOST_KEY in s for s in _recorded())
     else:
@@ -2142,7 +2188,7 @@ async def test_test_script_is_not_graded_without_its_host_variables(
     fake = _FakeSandbox(tmp_path, PRINT_KEY, drop_input=True)
 
     with pytest.raises(VerifierExecError, match="was not run"):
-        await _score(tmp_path, fake, JUDGE_ENV)
+        await _score(tmp_path, fake, JUDGE_ENV, host_env_allow=JUDGE_ALLOW)
 
     assert fake.raw is not None and fake.raw.stdout == ""
 
@@ -2155,7 +2201,12 @@ async def test_host_variable_needs_a_shell_name(
     fake = _FakeSandbox(tmp_path, PRINT_KEY)
 
     with pytest.raises(ValueError, match="valid shell variable name"):
-        await _score(tmp_path, fake, {"JUDGE-KEY; id": "${HOST_JUDGE_KEY}"})
+        await _score(
+            tmp_path,
+            fake,
+            {"JUDGE-KEY; id": "${HOST_JUDGE_KEY}"},
+            host_env_allow=JUDGE_ALLOW,
+        )
 
     assert fake.test_call == {}
 
@@ -2183,7 +2234,7 @@ async def test_unparsable_reward_file_error_is_scrubbed(
     fake = _FakeSandbox(tmp_path, rewards={path: content})
 
     with pytest.raises(VerifierOutputParseError) as caught:
-        await _score(tmp_path, fake, JUDGE_ENV)
+        await _score(tmp_path, fake, JUDGE_ENV, host_env_allow=JUDGE_ALLOW)
 
     assert HOST_KEY not in str(caught.value)
     assert len(str(caught.value)) < 300
@@ -2218,7 +2269,7 @@ async def test_reward_json_error_scrubs_a_key_that_repr_would_escape(
     fake = _FakeSandbox(tmp_path, rewards={REWARD_JSON: json.dumps(reward)})
 
     with pytest.raises(VerifierOutputParseError) as caught:
-        await _score(tmp_path, fake, JUDGE_ENV)
+        await _score(tmp_path, fake, JUDGE_ENV, host_env_allow=JUDGE_ALLOW)
 
     message = str(caught.value)
     assert PLACEHOLDER in message
@@ -2255,7 +2306,7 @@ async def test_reward_json_metric_name_is_scrubbed(
     monkeypatch.setenv("HOST_JUDGE_KEY", HOST_KEY)
     fake = _FakeSandbox(tmp_path, rewards={REWARD_JSON: json.dumps(reward)})
 
-    score = await _score(tmp_path, fake, JUDGE_ENV)
+    score = await _score(tmp_path, fake, JUDGE_ENV, host_env_allow=JUDGE_ALLOW)
 
     assert score is not None and score.value == value
     assert score.metadata == {"reward_dict": metadata}

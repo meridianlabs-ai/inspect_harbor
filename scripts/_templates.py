@@ -33,6 +33,7 @@ def {func_name}(
     override_memory_mb: int | None = None,
     override_gpus: int | None = None,
     compose_allow: str | list[str] | None = None,
+    host_env_allow: str | list[str] | None = None,
 ) -> Task:
     r"""{description}
 
@@ -51,6 +52,7 @@ def {func_name}(
         override_memory_mb=override_memory_mb,
         override_gpus=override_gpus,
         compose_allow=compose_allow,
+        host_env_allow=host_env_allow,
     )
 '''
 
