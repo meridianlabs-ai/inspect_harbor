@@ -4,12 +4,25 @@ import logging
 from collections.abc import Awaitable, Callable
 
 from inspect_ai.solver import Generate, Solver, TaskState, solver
-from inspect_ai.util import SandboxEnvironment, sandbox
+from inspect_ai.util import (
+    LimitExceededError,
+    SandboxEnvironment,
+    SandboxUnavailableError,
+    sandbox,
+)
 from inspect_ai.util._sandbox.context import sandbox_environments_context_var
 from inspect_ai.util._sandbox.docker.docker import DockerSandboxEnvironment
 from inspect_ai.util._sandbox.events import SandboxEnvironmentProxy
 
+from inspect_harbor._harbor.paths import EnvironmentPaths
+
 logger = logging.getLogger(__name__)
+
+# Creates the directory given as ``$1`` and opens it to every user.
+_WRITABLE_DIR_SCRIPT = 'mkdir -p -- "$1" && chmod 0777 -- "$1"'
+
+# The time limit, in seconds, given to each run of that script.
+_WRITABLE_DIR_TIMEOUT = 60
 
 ENVIRONMENT_SERVICES_METADATA_KEY = "environment_services"
 """Sample metadata key listing the services of a multi-service environment.
@@ -27,10 +40,10 @@ class EnvironmentServicesError(RuntimeError):
 def harbor_setup() -> Solver:
     """Solver that prepares and checks a sample's sandbox before the agent runs.
 
-    Attached through ``Task(setup=...)``, so it runs ahead of the task's
-    solver and of any solver that replaces it. Each step reads what it needs
-    from the sample's metadata and does nothing for samples it does not
-    apply to.
+    Attached to every task through ``Task(setup=...)``, so it runs ahead of
+    the task's solver and of any solver that replaces it. Each step reads
+    what it needs from the sample's metadata and does nothing for samples it
+    does not apply to.
     """
 
     async def solve(state: TaskState, generate: Generate) -> TaskState:  # noqa: ARG001
@@ -98,6 +111,42 @@ async def _check_environment_services(state: TaskState) -> None:
     )
 
 
+async def _create_agent_logs_dir(state: TaskState) -> None:  # noqa: ARG001
+    """Create ``/logs/agent``, writable by every user, before the solver runs.
+
+    Harbor gives a task this directory from the start, so an agent or a
+    solution script may write its logs there as whichever user it runs as.
+    The directory is created as the image's default user. Root is tried only
+    when that fails, because on some sandbox providers a user switch needs
+    ``sudo`` or ``su`` in the image. A sandbox where neither works still runs
+    the sample: a warning is logged, and the directory is then there only if
+    the image has it or the solver creates it.
+    """
+    agent_dir = str(EnvironmentPaths().agent_dir)
+    command = ["sh", "-c", _WRITABLE_DIR_SCRIPT, "sh", agent_dir]
+    failures: list[str] = []
+    for user in (None, "root"):
+        try:
+            result = await sandbox().exec(
+                command, user=user, timeout=_WRITABLE_DIR_TIMEOUT
+            )
+        except (LimitExceededError, SandboxUnavailableError):
+            raise
+        except Exception as e:  # a timeout, or a sandbox that cannot switch user
+            failures.append(f"{type(e).__name__}: {e}")
+            continue
+        if result.success:
+            return
+        failures.append(result.stderr.strip() or f"exit code {result.returncode}")
+    # Inspect puts the sample's id in front of the message.
+    logger.warning(
+        "Could not create %s in the sandbox before the solver runs, as the "
+        "image's default user (%s) or as root (%s)",
+        agent_dir,
+        *failures,
+    )
+
+
 def _is_docker_sandbox(environment: SandboxEnvironment) -> bool:
     """Whether a live sandbox is an instance of Inspect's Docker sandbox class.
 
@@ -111,4 +160,5 @@ def _is_docker_sandbox(environment: SandboxEnvironment) -> bool:
 # Steps run in order for every sample; add further setup steps here.
 _SETUP_STEPS: list[Callable[[TaskState], Awaitable[None]]] = [
     _check_environment_services,
+    _create_agent_logs_dir,
 ]
