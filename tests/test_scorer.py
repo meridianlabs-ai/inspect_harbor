@@ -818,13 +818,12 @@ async def test_harbor_scorer_empty_verifier_env(tmp_path: Path):
 
 @pytest.mark.asyncio
 async def test_harbor_scorer_runs_verifier_collect(tmp_path: Path) -> None:
-    """Separate-mode collect hooks run after log dirs, then the repo resets to base."""
+    """Collect hooks run after the log directories exist and before the test script."""
     tests_dir = tmp_path / "tests"
     tests_dir.mkdir()
     test_script = tests_dir / "test.sh"
     test_script.write_text("#!/bin/bash\necho 'test'", encoding="utf-8")
 
-    base_commit = "abc123"
     mock_state = Mock(spec=TaskState)
     mock_state.metadata = {
         "tests_dir": str(tests_dir),
@@ -832,9 +831,7 @@ async def test_harbor_scorer_runs_verifier_collect(tmp_path: Path) -> None:
         "verifier_timeout_sec": 60,
         "agent_user": "agent",
         "harbor_config": {
-            "metadata": {"base_commit_hash": base_commit},
             "verifier": {
-                "environment_mode": "separate",
                 "collect": [
                     {
                         "command": "git diff HEAD > /logs/artifacts/model.patch",
@@ -889,14 +886,7 @@ async def test_harbor_scorer_runs_verifier_collect(tmp_path: Path) -> None:
     assert exec_calls[3]["kwargs"]["user"] is None
     assert exec_calls[3]["kwargs"]["timeout"] == 120
     assert exec_calls[3]["kwargs"]["cwd"] is None
-    # Separate mode + base_commit_hash: reset to base after collecting, before test.sh
-    assert exec_calls[4]["cmd"] == [
-        "bash",
-        "-c",
-        f"cd /app && git config --global --add safe.directory '*' && "
-        f"git checkout -f {base_commit} && git clean -fd",
-    ]
-    assert cmds[5] == RUN_TEST
+    assert cmds[4] == RUN_TEST
 
 
 @pytest.mark.asyncio

@@ -1,0 +1,20 @@
+# Separate-mode fixture, case A: the verifier runs a prebuilt image that
+# already holds the tests. tests/manual/test_separate_verifier.py builds that
+# image from tests/ under the tag below before it runs this task. The one
+# artifact is a file, declared with a destination.
+[[artifacts]]
+source = "/app/answer.txt"
+destination = "answer.txt"
+
+[task]
+name = "harbor-test/separate-task-a"
+description = "Separate verifier from a prebuilt image"
+
+[verifier]
+timeout_sec = 60
+
+[verifier.environment]
+docker_image = "inspect-harbor-fixture/separate-case-a-verifier:local"
+
+[agent]
+timeout_sec = 120

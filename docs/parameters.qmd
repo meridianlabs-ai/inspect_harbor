@@ -27,6 +27,21 @@ Task functions (like `aider_polyglot()`, `terminal_bench_2()`, etc.) accept the 
 
 > **Multi-service compose on Modal:** inspect_harbor runs a task on Modal as a single sandbox, so a task whose `environment/docker-compose.yaml` runs more than one service (counting the `main` added to a file with no default service) is not supported on Modal and is refused at load when `sandbox_env_name="modal"`. A multi-service task also checks before the solver starts that each of its services has a sandbox, and the sample fails with an error naming the missing services and the sandboxes that did start otherwise. This covers a sandbox chosen after load, such as with `--sandbox`. On the Docker provider (and a provider built on its sandbox class), which checks the state of each service itself when the sample starts, a service without a sandbox does not fail the sample: this is the case for a service that runs to completion and exits with code 0, such as one that seeds data.
 
+## Separate verifier parameters
+
+The generic `inspect_harbor/harbor` task takes two more parameters, for tasks whose [verifier runs in its own sandbox](tasks.qmd#separate-verifiers):
+
+| Parameter | Description | Default |
+|-----------|-------------|---------|
+| `keep_verifier_sandbox` | Leave each verifier sandbox running after its scoring call and log how to attach to it. The sandboxes outlive the run only together with `--no-sandbox-cleanup` | `False` |
+| `max_artifact_bytes` | Cap on one artifact moved to the verifier, as an uncompressed archive | `104857600` (100 MiB) |
+
+One environment variable applies:
+
+| Variable | Effect |
+|----------|--------|
+| `INSPECT_HARBOR_ALLOW_UNENFORCED_ALLOWLIST=1` | Load a task whose separate verifier asks for a network allowlist that names hosts and whose environment refers to host variables. The allowlist is not enforced, so the verifier runs with open network access |
+
 ## Example
 
 Here's an example showing how to use multiple parameters together:

@@ -2,12 +2,15 @@
 
 import hashlib
 import logging
+import os
 from collections import Counter
 from pathlib import Path, PurePosixPath
 
 from inspect_ai import Task, task
 from inspect_ai._util._async import run_coroutine
+from inspect_ai.dataset import Sample
 
+from inspect_harbor._harbor.artifact_transfer import planned_skips
 from inspect_harbor._harbor.compose_policy import parse_compose_allow
 from inspect_harbor._harbor.converters import harbor_task_to_sample
 from inspect_harbor._harbor.git_tasks import GitTaskSpec, download_git_tasks
@@ -27,6 +30,20 @@ from inspect_harbor._harbor.setup import (
 )
 from inspect_harbor._harbor.solver import default_agent
 from inspect_harbor._harbor.task_dir import HarborTask
+from inspect_harbor._harbor.verifier_plan import (
+    ALLOW_UNENFORCED_ALLOWLIST_ENV_VAR,
+    REFUSAL_UNENFORCED_ALLOWLIST,
+    VERIFIER_PLAN_METADATA_KEY,
+    VerifierPlan,
+)
+from inspect_harbor._harbor.verifier_sandbox import (
+    SUPPORTED_PROVIDERS,
+    check_inspect_internals,
+    chown_refusal,
+    hardening_warning,
+    note_hardening_warned,
+    unapplied_hardening,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -67,6 +84,8 @@ def harbor(
     override_memory_mb: int | None = None,
     override_gpus: int | None = None,
     compose_allow: str | list[str] | None = None,
+    keep_verifier_sandbox: bool = False,
+    max_artifact_bytes: int | None = None,
 ) -> Task:
     """Harbor task loader for Inspect AI.
 
@@ -96,6 +115,13 @@ def harbor(
             and ``image-tags`` (a comma-separated string or a list), or ``all`` for
             every one of them. A task that asks for more than is allowed fails to
             load, and the error names what to add.
+        keep_verifier_sandbox: For tasks whose verifier runs in its own sandbox:
+            leave that sandbox running after each scoring call and log how to
+            attach to it. It outlives the run only together with
+            ``--no-sandbox-cleanup`` (default: False).
+        max_artifact_bytes: For tasks whose verifier runs in its own sandbox: cap
+            on one artifact moved to it, as an uncompressed archive (default:
+            100 MiB).
 
     Returns:
         Task: Configured Inspect AI task
@@ -142,15 +168,20 @@ def harbor(
             if ENVIRONMENT_SERVICES_METADATA_KEY in (sample.metadata or {})
         ]
         if multi_service:
-            raise NotImplementedError(
-                "Harbor task features not yet supported by inspect_harbor:\n  - "
-                "Tasks with more than one compose service are not supported on "
-                f"Modal (`environment/docker-compose.yaml`): {multi_service}"
+            raise UnsupportedTaskFeatureError(
+                [
+                    "Tasks with more than one compose service are not supported "
+                    f"on Modal (`environment/docker-compose.yaml`): {multi_service}"
+                ]
             )
+
+    has_separate_verifier = _check_separate_verifiers(
+        samples, sandbox_env_name, keep_verifier_sandbox
+    )
 
     # The setup solver is only attached when a sample needs it, so the plan
     # of every other task is unchanged.
-    needs_setup = any(
+    needs_setup = has_separate_verifier or any(
         ENVIRONMENT_SERVICES_METADATA_KEY in (s.metadata or {}) for s in samples
     )
 
@@ -158,7 +189,10 @@ def harbor(
         dataset=samples,
         setup=harbor_setup() if needs_setup else None,
         solver=default_agent(),
-        scorer=harbor_scorer(),
+        scorer=harbor_scorer(
+            keep_verifier_sandbox=keep_verifier_sandbox,
+            max_artifact_bytes=max_artifact_bytes,
+        ),
     )
 
 
@@ -356,9 +390,15 @@ def _build_harbor_tasks(
         # phases; inspect_ai has no way to change a sandbox's networking
         # after it is up, so each service keeps the networking it started
         # with throughout.
+        # A verifier that runs in its own sandbox starts with its policy.
+        phases = (
+            (t.config.agent,)
+            if t.config.verifier_runs_separately() is True
+            else (t.config.agent, t.config.verifier)
+        )
         if any(
             phase.network_mode is not None and phase.network_mode != env.network_mode
-            for phase in (t.config.agent, t.config.verifier)
+            for phase in phases
         ):
             phase_network.append(t.name)
 
@@ -389,8 +429,8 @@ def _build_harbor_tasks(
     if phase_network:
         degraded.append(
             "`[agent].network_mode`/`[verifier].network_mode` (per-phase network "
-            "policies cannot be applied to a running sandbox; each service "
-            "keeps the networking it started with through both phases): "
+            "policies cannot be applied to a running sandbox, which keeps the "
+            "networking it started with): "
             f"{phase_network}"
         )
     if degraded:
@@ -401,6 +441,131 @@ def _build_harbor_tasks(
         )
 
     return harbor_tasks
+
+
+def _check_separate_verifiers(
+    samples: list[Sample], sandbox_env_name: str, keep_verifier_sandbox: bool
+) -> bool:
+    """Refuse or warn about the separate-mode verifiers among ``samples``.
+
+    A separate-mode verifier runs in a sandbox of its own. This is the early
+    check; the scorer checks again against the provider the sample is
+    actually running on.
+
+    Args:
+        samples: The task's samples; a separate-mode one carries its verifier
+            plan in metadata.
+        sandbox_env_name: The provider the task is loaded for.
+        keep_verifier_sandbox: Whether verifier sandboxes are to be kept.
+
+    Returns:
+        Whether any sample's verifier runs separately.
+
+    Raises:
+        UnsupportedTaskFeatureError: When a verifier has a shape
+            inspect_harbor does not run, the provider cannot run separate
+            verifiers (at all, or beside a multi-service environment), or a verifier that asks for a network allowlist would
+            be given host values without the evaluator's opt-in.
+    """
+    plans = {
+        str(sample.id): VerifierPlan.model_validate(
+            sample.metadata[VERIFIER_PLAN_METADATA_KEY]
+        )
+        for sample in samples
+        if sample.metadata and VERIFIER_PLAN_METADATA_KEY in sample.metadata
+    }
+    if not plans:
+        return False
+    check_inspect_internals()
+
+    allow_unenforced = os.environ.get(ALLOW_UNENFORCED_ALLOWLIST_ENV_VAR) == "1"
+    refused: dict[str, list[str]] = {}
+    open_allowlist: list[str] = []
+    skipped: list[str] = []
+    for name, plan in plans.items():
+        for refusal in plan.refusals:
+            refused.setdefault(refusal, []).append(name)
+        if (no_chown := chown_refusal(plan, sandbox_env_name)) is not None:
+            refused.setdefault(no_chown, []).append(name)
+        if plan.unenforced_allowlist_host_vars and not allow_unenforced:
+            refused.setdefault(REFUSAL_UNENFORCED_ALLOWLIST, []).append(
+                f"{name} (host variables: "
+                f"{', '.join(plan.unenforced_allowlist_host_vars)})"
+            )
+        elif plan.allowlist_degraded:
+            open_allowlist.append(
+                f"{name} (allowed hosts: {', '.join(plan.allowed_hosts) or 'none'})"
+            )
+        for artifact, reason, redundant in planned_skips(plan.artifacts):
+            if reason is not None and not redundant:
+                skipped.append(f"{name}: {artifact.source} {reason}")
+
+    blocking = [
+        f"Separate verifier: {reason}: {names}" for reason, names in refused.items()
+    ]
+    policy = SUPPORTED_PROVIDERS.get(sandbox_env_name)
+    if policy is None:
+        blocking.append(
+            f"Separate verifiers are not supported on the {sandbox_env_name!r} "
+            f"sandbox provider (supported: {', '.join(SUPPORTED_PROVIDERS)}): "
+            f"{list(plans)}"
+        )
+    elif not policy.multi_service_agent:
+        # The verifier starts on the provider the sample is running on, and
+        # that cannot be told from a multi-service sandbox here. Refused now
+        # rather than at scoring, after the agent has run.
+        multi_service = [
+            str(sample.id)
+            for sample in samples
+            if str(sample.id) in plans
+            and ENVIRONMENT_SERVICES_METADATA_KEY in (sample.metadata or {})
+        ]
+        if multi_service:
+            blocking.append(
+                "Separate verifiers are not supported on the "
+                f"{sandbox_env_name!r} sandbox provider for a task whose "
+                "environment has more than one compose service "
+                f"(`environment/docker-compose.yaml`): {multi_service}"
+            )
+    if blocking:
+        raise UnsupportedTaskFeatureError(blocking)
+
+    unhardened = {
+        name: keys
+        for name, plan in plans.items()
+        if (keys := unapplied_hardening(plan, sandbox_env_name))
+    }
+    if unhardened:
+        logger.warning(
+            hardening_warning(
+                sandbox_env_name,
+                [f"{name} ({', '.join(keys)})" for name, keys in unhardened.items()],
+            )
+        )
+    note_hardening_warned(sandbox_env_name, plans, unhardened)
+    if open_allowlist:
+        logger.warning(
+            "A network allowlist cannot be enforced; these separate verifiers "
+            "run with open network access:\n  - %s",
+            "\n  - ".join(open_allowlist),
+        )
+    if skipped:
+        logger.warning(
+            "Artifacts that are not moved to the separate verifier:\n  - %s",
+            "\n  - ".join(skipped),
+        )
+    if keep_verifier_sandbox:
+        logger.warning(
+            "keep_verifier_sandbox is set: every scoring call leaves its "
+            "verifier sandbox running (%d samples have a separate verifier, "
+            "and a solver that scores more than once leaves one per call). "
+            "Inspect removes them at the end of the run unless the eval uses "
+            "--no-sandbox-cleanup; remove kept ones with `inspect sandbox "
+            "cleanup`. On Docker each has its own network, and Docker's "
+            "address pool limits how many networks can exist at once.",
+            len(plans),
+        )
+    return True
 
 
 def _normalize_paths(*paths: str | Path | None) -> tuple[Path | None, ...]:

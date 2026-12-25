@@ -1,4 +1,36 @@
-"""Scorer for Harbor tasks in Inspect AI."""
+"""Scorer for Harbor tasks in Inspect AI.
+
+A task is graded by its test script, which writes a reward file. Where the
+script runs depends on the task's verifier mode, as in Harbor:
+
+* **Shared** (the default): in the agent's sandbox. The tests are uploaded
+  to ``/tests`` after the agent has finished and removed afterwards.
+* **Separate**: in a fresh sandbox of its own, started for this one scoring
+  call on the provider the agent's sandbox runs on (see
+  ``verifier_sandbox``). ``[[verifier.collect]]`` hooks run in the agent's
+  sandbox, the verifier starts, the task's artifacts are moved into it one
+  at a time (see ``artifact_transfer``), the test script runs there and the
+  reward is read from there.
+
+Design notes, where inspect_harbor decides for itself:
+
+* A separate-mode task is never graded in the agent's sandbox. A sample
+  without a verifier plan, or with one in a format this version does not
+  know, is an error, as is a verifier that cannot be started.
+* The agent's sandbox is left running: mid-run scoring and later scorers
+  need it.
+* Every scoring call gets a new verifier sandbox, including the mid-run
+  calls a multi-attempt solver makes.
+* Anything the agent's sandbox does while artifacts are moved leaves the
+  sample gradable. When an artifact did not reach the verifier,
+  ``Score.metadata["evidence_incomplete"]`` is ``True`` and
+  ``Score.explanation`` opens with a line that says so; the details are in
+  ``Score.metadata["verifier"]``.
+* Host values reach the test script the same way in both modes: by the
+  route for the provider, scrubbed from output, errors and reward excerpts. Host values of
+  the verifier environment's own ``env`` are delivered to the test script
+  like ``[verifier].env`` and are not set on the verifier's container.
+"""
 
 import json
 import logging
@@ -8,7 +40,7 @@ import re
 import shlex
 from contextlib import AbstractContextManager, nullcontext
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 import anyio
 from inspect_ai.log import transcript
@@ -23,16 +55,44 @@ from inspect_ai.util import (
 )
 from inspect_ai.util._sandbox import SandboxTimeoutError
 
+from inspect_harbor._harbor.artifact_transfer import (
+    DEFAULT_MAX_ARTIFACT_BYTES,
+    ArtifactResult,
+    TransferLimits,
+    VerifierEnvironmentError,
+    describe_incomplete,
+    empty_verifier_dir,
+    prepare_log_dirs,
+    transfer_artifacts,
+    verifier_users,
+)
 from inspect_harbor._harbor.converters import _user_to_str
 from inspect_harbor._harbor.models import MAIN_SERVICE_NAME, TaskConfig
 from inspect_harbor._harbor.paths import EnvironmentPaths
 from inspect_harbor._harbor.sandbox_utils import (
+    active_run_id,
     cleanup_sandbox_directories,
     copy_directory_to_sandbox,
     live_provider_name,
     resolve_env_vars_with_sources,
     sample_sandbox_count,
     unwrap_sandbox,
+)
+from inspect_harbor._harbor.setup import create_artifacts_dir
+from inspect_harbor._harbor.verifier_plan import (
+    ALLOW_UNENFORCED_ALLOWLIST_ENV_VAR,
+    REFUSAL_UNENFORCED_ALLOWLIST,
+    VERIFIER_PLAN_METADATA_KEY,
+    VERIFIER_PLAN_VERSION,
+    VerifierPlan,
+)
+from inspect_harbor._harbor.verifier_sandbox import (
+    check_sample_provider,
+    chown_refusal,
+    hardening_warned,
+    hardening_warning,
+    unapplied_hardening,
+    verifier_sandbox,
 )
 
 logger = logging.getLogger(__name__)
@@ -124,21 +184,56 @@ class VerifierExecError(Exception):
 @scorer(metrics=[accuracy(), stderr()])
 def harbor_scorer(
     default_verifier_timeout_sec: int = 600,
+    keep_verifier_sandbox: bool = False,
+    max_artifact_bytes: int | None = None,
 ) -> Scorer:
     """Scorer for Harbor tasks.
 
-    Copies test files to the sandbox at scoring time (after agent submission),
-    runs the test script, reads the reward file to determine the score, and
-    cleans up scoring files to ensure a clean state for subsequent attempts.
+    Runs the task's test script at scoring time (after agent submission) and
+    reads the reward file to determine the score. A shared-mode task is
+    graded in the agent's sandbox: the tests are copied in and the scoring
+    files removed afterwards, for a clean state on subsequent attempts. A
+    separate-mode task is graded in a fresh verifier sandbox that receives
+    the task's artifacts.
 
     Args:
         default_verifier_timeout_sec: Default timeout if not in metadata. Defaults to 600s.
+        keep_verifier_sandbox: Leave each separate-mode verifier's sandbox
+            running after its scoring call and log how to attach to it.
+            Inspect still removes it at the end of the run unless the eval
+            runs with ``--no-sandbox-cleanup``.
+        max_artifact_bytes: Cap on one artifact moved to a separate-mode
+            verifier, as an uncompressed archive. Defaults to 100 MiB.
 
     Returns:
-        Scorer that copies tests, runs them, returns the score, and cleans up.
+        Scorer that runs the tests and returns the score.
     """
+    if max_artifact_bytes is not None and (
+        isinstance(max_artifact_bytes, bool)
+        or not isinstance(max_artifact_bytes, int)
+        or max_artifact_bytes <= 0
+    ):
+        raise ValueError(
+            "max_artifact_bytes must be a positive whole number of bytes, "
+            f"not {max_artifact_bytes!r}"
+        )
 
     async def score(state: TaskState, target: Target) -> Score:  # noqa: ARG001
+        plan = _verifier_plan(state.metadata)
+        if plan is not None:
+            return await _score_separate(
+                state,
+                plan,
+                keep=keep_verifier_sandbox,
+                limits=TransferLimits(
+                    max_bytes=(
+                        max_artifact_bytes
+                        if max_artifact_bytes is not None
+                        else DEFAULT_MAX_ARTIFACT_BYTES
+                    )
+                ),
+            )
+
         tests_dir = state.metadata.get("tests_dir")
         test_path = state.metadata.get("test_path")
 
@@ -271,6 +366,327 @@ async def _run_verifier(
     )
 
 
+async def _score_separate(
+    state: TaskState, plan: VerifierPlan, *, keep: bool, limits: TransferLimits
+) -> Score:
+    """Grade a separate-mode task in a fresh verifier sandbox.
+
+    Args:
+        state: Task state whose metadata describes the task.
+        plan: The task's verifier plan, resolved at load.
+        keep: Leave the verifier's sandbox running afterwards.
+        limits: Bounds on moving each artifact.
+
+    Returns:
+        The score. ``metadata["verifier"]`` says where the test script ran
+        and what happened to each artifact; ``metadata["evidence_incomplete"]``
+        says whether any artifact did not reach the verifier.
+
+    Raises:
+        UnsupportedProviderError: When the sample's sandbox provider cannot
+            run a separate verifier.
+        VerifierEnvironmentError: When the plan cannot be run, or the
+            verifier's sandbox cannot be prepared.
+        VerifierStartupError: When the verifier's sandbox does not start.
+        CopyTestsDirError: When the tests cannot be uploaded.
+    """
+    # The provider the sample is running on, not the one the task was loaded
+    # for: a sandbox set on the eval or the task replaces the sample's.
+    provider = check_sample_provider()
+    # Loading warns for the provider the task was loaded for. Said here for
+    # the provider the verifier starts on, once per task and run, when that
+    # is another one.
+    unapplied = unapplied_hardening(plan, provider)
+    task_name = str(state.sample_id)
+    if unapplied and not hardening_warned(provider, task_name):
+        _warn_once(
+            f"hardening:{provider}:{task_name}",
+            hardening_warning(provider, [f"{task_name} ({', '.join(unapplied)})"]),
+        )
+    # The second is checked at load for the provider the task was loaded for.
+    refusals = [*plan.refusals, *filter(None, [chown_refusal(plan, provider)])]
+    if refusals:
+        raise VerifierEnvironmentError(
+            "The task's separate verifier is not supported: " + "; ".join(refusals)
+        )
+    # Checked at load too; repeated for a sample that was not loaded by
+    # ``harbor()``, before any host value is read.
+    if (
+        plan.unenforced_allowlist_host_vars
+        and os.environ.get(ALLOW_UNENFORCED_ALLOWLIST_ENV_VAR) != "1"
+    ):
+        raise VerifierEnvironmentError(
+            f"The task's separate verifier is not run: {REFUSAL_UNENFORCED_ALLOWLIST} "
+            f"(host variables: {', '.join(plan.unenforced_allowlist_host_vars)})"
+        )
+
+    # Resolved before anything starts, so a missing host variable costs nothing.
+    script_env, script_host = resolve_env_vars_with_sources(plan.env_raw)
+    container_env, container_host = resolve_env_vars_with_sources(
+        plan.container_env_raw
+    )
+    # Values written in the task are set on the container. Host values are
+    # not: like [verifier].env ones they go to the test script on standard
+    # input, and [verifier].env wins where both name a variable.
+    host_env = {name: container_env[name] for name in sorted(container_host)}
+    # A default is not passed for a variable the task sets on the container,
+    # where it would replace the task's value.
+    env_vars = {
+        name: value
+        for name, value in _DEFAULT_VERIFIER_ENV.items()
+        if name not in container_env
+    }
+    for name, value in script_env.items():
+        if name in script_host:
+            host_env[name] = value
+            env_vars.pop(name, None)
+        else:
+            env_vars[name] = value
+            host_env.pop(name, None)
+    secrets = {
+        name: value
+        for name, value in host_env.items()
+        if len(value) >= _MIN_SECRET_LENGTH
+    }
+
+    tests_dir = state.metadata.get("tests_dir")
+    test_path = state.metadata.get("test_path")
+    container_test_path = (
+        _container_test_path(Path(tests_dir), Path(test_path))
+        if tests_dir and test_path
+        else str(EnvironmentPaths().tests_dir / "test.sh")
+    )
+    if not plan.tests_bundled and not (tests_dir and Path(tests_dir).is_dir()):
+        raise CopyTestsDirError(f"Tests directory not found: {tests_dir}")
+
+    async with span("verifier"):
+        # Hooks run in the agent's sandbox and are best-effort. They write
+        # to /logs/artifacts, which the agent may have removed.
+        harbor_config = state.metadata.get("harbor_config")
+        if harbor_config:
+            await create_artifacts_dir(state.metadata.get("task_name"))
+            await _run_verifier_collect(harbor_config)
+
+        async with verifier_sandbox(
+            plan,
+            provider=provider,
+            keep=keep,
+            sample_id=state.sample_id,
+            container_env={
+                name: value
+                for name, value in container_env.items()
+                if name not in container_host
+            },
+        ) as env:
+            # Preparing the sandbox may need root; the test script does not
+            # get it unless the task or the image says so.
+            # How host values reach the test script depends on the provider
+            # the verifier runs on. Decided before anything else is done in
+            # it, so a refusal leaves the test script unrun.
+            route = _host_env_route(env) if host_env else "stdin"
+            users = await verifier_users(env, plan.user)
+            await prepare_log_dirs(env, users)
+            async with span("artifact transfer"):
+                artifacts = await transfer_artifacts(
+                    sandbox(), env, plan.artifacts, limits, users
+                )
+            await empty_verifier_dir(env, users)
+            await _install_tests(
+                env, plan, tests_dir, container_test_path, users.housekeeping
+            )
+
+            script = shlex.quote(container_test_path)
+            result = await _run_test_script(
+                env,
+                f"if [ -x {script} ]; then {script}; else bash {script}; fi",
+                env_vars=env_vars,
+                host_env=host_env,
+                route=route,
+                user=plan.user,
+                timeout=int(plan.timeout_sec),
+                secrets=secrets,
+                cwd=plan.workdir,
+            )
+            reward_value, reward_dict = await _parse_reward_file(
+                result.returncode, secrets, env
+            )
+
+    return _separate_score(
+        plan, provider, artifacts, result, reward_value, reward_dict, secrets
+    )
+
+
+async def _install_tests(
+    env: SandboxEnvironment,
+    plan: VerifierPlan,
+    tests_dir: str | None,
+    container_test_path: str,
+    user: str | None,
+) -> None:
+    """Make sure the verifier has the tests and an executable test script.
+
+    An image that does not bundle the tests has ``tests/`` uploaded to
+    ``/tests``, written as ``user`` so that an image whose default user is
+    not root can receive them.
+
+    Raises:
+        CopyTestsDirError: When the tests cannot be uploaded.
+        VerifierEnvironmentError: When the sandbox cannot be prepared, or an
+            image that should bundle the test script does not.
+    """
+    script = shlex.quote(container_test_path)
+    if not plan.tests_bundled:
+        await _prepare(env, "rm -rf /tests && mkdir -p /tests", user)
+        try:
+            await copy_directory_to_sandbox(str(tests_dir), "/tests", env, user)
+        except LimitExceededError:
+            raise
+        except Exception as e:
+            raise CopyTestsDirError(
+                f"Failed to copy tests to the verifier sandbox: {e}"
+            ) from e
+        await _prepare(env, "chmod -R a+rX /tests", user)
+    else:
+        await _prepare(
+            env,
+            f"test -f {script}",
+            user,
+            failure=f"The verifier's image has no test script at {container_test_path}",
+        )
+    await _prepare(env, f"chmod +x {script} 2>/dev/null || true", user)
+
+
+async def _prepare(
+    env: SandboxEnvironment,
+    command: str,
+    user: str | None,
+    *,
+    failure: str | None = None,
+) -> None:
+    """Run a set-up command in the verifier's sandbox, raising if it fails."""
+    try:
+        result = await env.exec(["sh", "-c", command], user=user, timeout=300)
+    except LimitExceededError:
+        raise
+    except Exception as exc:
+        raise VerifierEnvironmentError(
+            f"Could not prepare the verifier sandbox (`{command}`): {exc}"
+        ) from exc
+    if result.returncode != 0:
+        raise VerifierEnvironmentError(
+            failure
+            or f"Could not prepare the verifier sandbox (`{command}` exited "
+            f"{result.returncode}): {result.stderr.strip()[-500:]}"
+        )
+
+
+def _separate_score(
+    plan: VerifierPlan,
+    provider: str,
+    artifacts: list[ArtifactResult],
+    result: ExecResult[str],
+    reward_value: float,
+    reward_dict: dict[str, Any] | None,
+    secrets: dict[str, str],
+) -> Score:
+    """Build the score of a separate-mode scoring call."""
+    incomplete = describe_incomplete(artifacts)
+    metadata: dict[str, Any] = {
+        "evidence_incomplete": incomplete is not None,
+        "verifier": {
+            "mode": "separate",
+            "provider": provider,
+            "image_source": plan.source.value,
+            "network": plan.network,
+            "network_mode": plan.network_mode.value,
+            "artifacts": [item.to_metadata() for item in artifacts],
+        },
+    }
+    if reward_dict:
+        metadata["reward_dict"] = reward_dict
+    explanation = (
+        f"Test exit code: {result.returncode}\n\n"
+        f"stdout:\n{_scrub(result.stdout, secrets)}\n\n"
+        f"stderr:\n{_scrub(result.stderr, secrets)}"
+    )
+    if incomplete is not None:
+        explanation = f"{incomplete}\n\n{explanation}"
+    return Score(
+        value=reward_value,
+        answer="PASS" if reward_value > 0 else "FAIL",
+        explanation=explanation,
+        metadata=metadata,
+    )
+
+
+def _verifier_plan(metadata: dict[str, Any]) -> VerifierPlan | None:
+    """The sample's verifier plan, or ``None`` for a shared-mode task.
+
+    Raises:
+        VerifierEnvironmentError: When the stored plan has a version this
+            code does not know or cannot be read, or the task's verifier
+            runs separately and the sample has no plan. Such a sample is
+            never graded in the agent's sandbox.
+    """
+    data = metadata.get(VERIFIER_PLAN_METADATA_KEY)
+    if data is None:
+        if _declares_separate_verifier(metadata.get("harbor_config")):
+            raise VerifierEnvironmentError(
+                "The task's verifier runs separately, but the sample has no "
+                f"verifier plan to start it from (metadata "
+                f"{VERIFIER_PLAN_METADATA_KEY!r}). Load the task with "
+                "inspect_harbor's task loader."
+            )
+        return None
+    version = data.get("version") if isinstance(data, dict) else None
+    if version != VERIFIER_PLAN_VERSION:
+        raise VerifierEnvironmentError(
+            f"The sample's verifier plan has version {version!r}; this version "
+            f"of inspect_harbor runs version {VERIFIER_PLAN_VERSION}. Load the "
+            "task again with the inspect_harbor that scores it."
+        )
+    try:
+        return VerifierPlan.model_validate(data)
+    except ValueError as exc:  # pydantic.ValidationError
+        raise VerifierEnvironmentError(
+            f"The sample's verifier plan cannot be read: {exc}"
+        ) from exc
+
+
+def _declares_separate_verifier(harbor_config: Any) -> bool:
+    """Whether a task config from sample metadata asks for a separate verifier.
+
+    A config that fails validation is judged by its raw keys: it asks for
+    one when ``verifier.environment_mode`` is ``"separate"`` or it has a
+    ``verifier.environment`` table.
+    """
+    if not isinstance(harbor_config, dict):
+        return False
+    raw = cast(dict[str, Any], harbor_config)
+    try:
+        config = TaskConfig.from_metadata(raw)
+    except ValueError:  # pydantic.ValidationError
+        verifier = raw.get("verifier")
+        if not isinstance(verifier, dict):
+            return False
+        verifier = cast(dict[str, Any], verifier)
+        return verifier.get("environment_mode") == "separate" or isinstance(
+            verifier.get("environment"), dict
+        )
+    return config.verifier_runs_separately() is True
+
+
+def _container_test_path(tests_dir: Path, test_path: Path) -> str:
+    """Where the test script is inside a sandbox, given its local paths."""
+    try:
+        relative_test_path = test_path.relative_to(tests_dir)
+    except ValueError as e:
+        raise CopyTestsDirError(
+            f"Test path {test_path} is not relative to tests directory {tests_dir}"
+        ) from e
+    return f"/tests/{relative_test_path}".replace("\\", "/")
+
+
 async def _run_test_script(
     env: SandboxEnvironment,
     command: str,
@@ -281,6 +697,7 @@ async def _run_test_script(
     user: str | None,
     timeout: int,
     secrets: dict[str, str],
+    cwd: str | None = None,
 ) -> ExecResult[str]:
     """Run the test script, keeping host values out of logs and the transcript.
 
@@ -304,6 +721,7 @@ async def _run_test_script(
         timeout: Time limit in seconds.
         secrets: Values to scrub from recorded output and error messages, by
             variable name.
+        cwd: Directory to run in, or None for the sandbox's default.
 
     Returns:
         The command's result, with its output as the script wrote it.
@@ -347,6 +765,10 @@ async def _run_test_script(
         "timeout": timeout,
         "env": dict.fromkeys(sorted({*env_vars, *host_env}), "[redacted]"),
     }
+    options: dict[str, Any] = {}
+    if cwd is not None:
+        record["cwd"] = cwd
+        options["cwd"] = cwd
     # A failure is raised after the ``except`` block has ended, so the new
     # exception does not carry the original one as its context.
     outcome: ExecResult[str] | Exception
@@ -354,7 +776,7 @@ async def _run_test_script(
     try:
         with no_events:
             outcome = await env.exec(
-                cmd, input=stdin, env=env_vars, user=user, timeout=timeout
+                cmd, input=stdin, env=env_vars, user=user, timeout=timeout, **options
             )
     except Exception as exc:
         transcript().info({**record, "error": type(exc).__name__}, source=_SOURCE)
@@ -509,13 +931,7 @@ def _is_docker_sandbox(provider: SandboxEnvironment) -> bool:
 
 def _warn_once(key: str, message: str) -> None:
     """Log ``message`` as a warning once per eval run, not once per sample."""
-    run_id: str | None = None
-    try:
-        from inspect_ai.log._samples import sample_active
-
-        run_id = getattr(sample_active(), "run_id", None)
-    except ImportError:
-        pass
+    run_id = active_run_id()
     if (run_id, key) not in _warned:
         _warned.add((run_id, key))
         logger.warning(message)
@@ -620,16 +1036,10 @@ def _tail(text: str) -> str:
 
 
 async def _run_verifier_collect(harbor_config: dict[str, Any]) -> None:
-    """Run ``[[verifier.collect]]`` hooks, then reset the repo in separate mode.
+    """Run ``[[verifier.collect]]`` hooks in the agent's sandbox.
 
     Mirrors Harbor: hooks run in the main service after the agent phase and are
-    best-effort (failures are logged, scoring continues). In ``separate``
-    verifier mode Harbor then verifies in a fresh container at the base commit;
-    everything here shares the agent's container, so we approximate that with
-    ``git checkout -f <base_commit_hash> && git clean -fd``. Without it, graders
-    such as DeepSWE's fail to apply ``model.patch`` over files the agent created.
-    Limits: build-time edits to tracked files survive only if the agent committed
-    them, and a multi-attempt solver sees the reset tree on its next attempt.
+    best-effort (failures are logged, scoring continues).
     """
     try:
         task_cfg = TaskConfig.from_metadata(harbor_config)
@@ -678,41 +1088,11 @@ async def _run_verifier_collect(harbor_config: dict[str, Any]) -> None:
                 result.stderr,
             )
 
-    # Only reset in separate mode; in shared mode Harbor verifies against the
-    # agent's environment, so wiping its work would grade the pristine base.
-    if not task_cfg.verifier_runs_separately():
-        return
-
-    base_commit = task_cfg.metadata.get("base_commit_hash")
-    if not base_commit:
-        return
-
-    # The agent may have committed as a non-root user, so mark the repo safe to
-    # avoid git's "dubious ownership" error when resetting as the default user.
-    reset_cmd = (
-        f"cd {shlex.quote(workdir or '/app')} && "
-        "git config --global --add safe.directory '*' && "
-        f"git checkout -f {shlex.quote(str(base_commit))} && git clean -fd"
-    )
-    try:
-        result = await sandbox().exec(["bash", "-c", reset_cmd], timeout=60)
-    except Exception as exc:
-        logger.warning(
-            "repo reset to base commit %r failed to run: %s", base_commit, exc
-        )
-        return
-    if result.returncode != 0:
-        logger.warning(
-            "repo reset to base commit %r exited %d\nstdout:\n%s\nstderr:\n%s",
-            base_commit,
-            result.returncode,
-            result.stdout,
-            result.stderr,
-        )
-
 
 async def _parse_reward_file(
-    exit_code: int, secrets: dict[str, str] | None = None
+    exit_code: int,
+    secrets: dict[str, str] | None = None,
+    env: SandboxEnvironment | None = None,
 ) -> tuple[float, dict[str, Any] | None]:
     """Parse the reward from ``reward.json`` or, failing that, ``reward.txt``.
 
@@ -725,6 +1105,7 @@ async def _parse_reward_file(
         exit_code: Test script exit code, for the not-found message.
         secrets: Values to scrub from error messages and metric names, by
             variable name.
+        env: Sandbox to read the files from. Defaults to the sample's sandbox.
 
     Returns:
         Tuple of (reward value as float, reward dict if from JSON else None).
@@ -739,7 +1120,8 @@ async def _parse_reward_file(
     secrets = secrets or {}
     reward_text_path = str(EnvironmentPaths().reward_text_path)
     reward_json_path = str(EnvironmentPaths().reward_json_path)
-    env = sandbox()
+    if env is None:
+        env = sandbox()
 
     record: dict[str, Any] = {"action": "read_reward", "file": None, "parsed": False}
     try:
