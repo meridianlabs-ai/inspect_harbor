@@ -418,6 +418,12 @@ camel-ai/seta-env:
   desc: 'SETA (Scaling Environments for Terminal Agents): CAMEL-AI''s verifiable terminal-agent tasks spanning software engineering, sysadmin, and DevOps for evaluating and RL-training agents.'
   title: SETA-Env
 
+chenyuan99/taxcalcbench:
+  categories: []
+
+chenyuan99/taxfront-skill:
+  categories: []
+
 chloe/tooluse-law:
   categories:
   - Law
@@ -560,15 +566,6 @@ featurebench/featurebench-modal:
   desc: FeatureBench's full task suite executed on Modal's cloud sandbox runner.
   function_name: featurebench_modal
   title: FeatureBench (Modal)
-
-frontier-harness-eval/frontier-harness-eval:
-  categories:
-  - Coding
-  - Assistants
-  function_name: frontier_harness_eval
-  title: FrontierHarness Eval
-  repo: https://github.com/frontier-harness-eval/eval
-  desc: 'FrontierHarness Eval: 62 tasks selected from Terminal-Bench (software engineering, systems, security and scientific computing) to compare coding-agent harnesses. Scores are not official Terminal-Bench results; frontier_harness_eval_lite is a 25-task subset.'
 
 frontier-harness-eval/frontier-harness-eval-lite:
   categories:
@@ -980,6 +977,18 @@ mmtb/multimedia-terminalbench:
   repo: https://github.com/mm-tbench/multimedia-terminal-bench
   title: MultiMedia-TerminalBench
 
+netbench/netbench-40:
+  categories: []
+
+netbench/netbench-cpu35:
+  categories: []
+
+netbench/netbench-gpu5:
+  categories: []
+
+netbench/netbench-tofino5:
+  categories: []
+
 nl2repobench/nl2repobench:
   categories:
   - Coding
@@ -1185,6 +1194,54 @@ rounakbende10/rh-swe-bench:
   - Coding
   title: RH SWE-bench
   repo: https://github.com/rounakbende10/rh-swe-bench
+
+rsi-bench/RSIBench:
+  categories: []
+
+rsi-bench/RSIBench-test:
+  categories: []
+
+rsi-bench/RSIBench-train:
+  categories: []
+
+rsi-bench/rsibench-crafted-swe:
+  categories: []
+
+rsi-bench/rsibench-crafted-swe-test:
+  categories: []
+
+rsi-bench/rsibench-crafted-swe-train:
+  categories: []
+
+rsi-bench/rsibench-environment-learning:
+  categories: []
+
+rsi-bench/rsibench-environment-learning-test:
+  categories: []
+
+rsi-bench/rsibench-environment-learning-train:
+  categories: []
+
+rsi-bench/rsibench-science:
+  categories: []
+
+rsi-bench/rsibench-science-test:
+  categories: []
+
+rsi-bench/rsibench-science-train:
+  categories: []
+
+rsi-bench/rsibench-terminal:
+  categories: []
+
+rsi-bench/rsibench-terminal-test:
+  categories: []
+
+rsi-bench/rsibench-terminal-train:
+  categories: []
+
+s51-probe-r72/csai-s132-pub-e38310:
+  categories: []
 
 satbench/satbench:
   categories:

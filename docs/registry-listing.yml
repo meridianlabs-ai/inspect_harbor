@@ -479,6 +479,20 @@
   version: latest
   categories:
   - Coding
+- title: chenyuan99/taxcalcbench
+  path: registry/chenyuan99_taxcalcbench.html
+  desc: TaxCalcBench TY2024. 51 synthetic U.S. federal returns from Column Tax, adapted for strict 19-line Form 1040 evaluation. Evaluation only. No training or RL.
+  desc_trunc: TaxCalcBench TY2024. 51 synthetic U.S. federal returns from Column Tax, adapted for strict 19-line…
+  task_function: chenyuan99_taxcalcbench
+  samples: 51
+  version: latest
+- title: chenyuan99/taxfront-skill
+  path: registry/chenyuan99_taxfront_skill.html
+  desc: Ten offline synthetic tasks for the TaxFront skill. Evaluate federal, self-employment and New Jersey estimates, audit discrepancies, missing inputs, privacy and worksheet conversion.
+  desc_trunc: Ten offline synthetic tasks for the TaxFront skill. Evaluate federal, self-employment and New Jerse…
+  task_function: chenyuan99_taxfront_skill
+  samples: 10
+  version: latest
 - title: chloe/tooluse-law
   path: registry/chloe_tooluse_law.html
   desc: Agent drafts Chinese legal opinions and other law-firm work products from client documents, graded by an LLM judge.
@@ -657,20 +671,10 @@
   version: latest
   categories:
   - Coding
-- title: frontier-harness-eval/frontier-harness-eval
-  path: registry/frontier_harness_eval.html
-  desc: 'FrontierHarness Eval: 62 tasks selected from Terminal-Bench (software engineering, systems, security and scientific computing) to compare coding-agent harnesses. Scores are not official Terminal-Bench results; frontier_harness_eval_lite is a 25-task subset.'
-  desc_trunc: 'FrontierHarness Eval: 62 tasks selected from Terminal-Bench (software engineering, systems, securit…'
-  task_function: frontier_harness_eval
-  samples: 62
-  version: latest
-  categories:
-  - Coding
-  - Assistants
 - title: frontier-harness-eval/frontier-harness-eval-lite
   path: registry/frontier_harness_eval_lite.html
-  desc: 'A 25-task subset of FrontierHarness Eval: Terminal-Bench software-engineering and system tasks (gRPC servers, package builds, data recovery, security fixes) used to compare coding-agent harnesses.'
-  desc_trunc: 'A 25-task subset of FrontierHarness Eval: Terminal-Bench software-engineering and system tasks (gRP…'
+  desc: '25 tasks from the first revision of FrontierHarness Eval: Terminal-Bench software-engineering and system tasks (gRPC servers, package builds, data recovery, security fixes) used to compare coding-agent harnesses.'
+  desc_trunc: '25 tasks from the first revision of FrontierHarness Eval: Terminal-Bench software-engineering and s…'
   task_function: frontier_harness_eval_lite
   samples: 25
   version: latest
@@ -856,6 +860,15 @@
   desc_trunc: 111 hard SWE-rebench leaderboard tasks from the July 2026 snapshot across Go, Java, Python, Rust, a…
   task_function: swe_rebench_07_2026
   samples: 111
+  version: latest
+  categories:
+  - Coding
+- title: ibragim-badertdinov/swe-rebench-11-2026
+  path: registry/swe_rebench_11_2026.html
+  desc: 100 repository-level tasks from the November 2026 SWE-rebench leaderboard snapshot.
+  desc_trunc: 100 repository-level tasks from the November 2026 SWE-rebench leaderboard snapshot.
+  task_function: swe_rebench_11_2026
+  samples: 100
   version: latest
   categories:
   - Coding
@@ -1158,6 +1171,34 @@
   categories:
   - Coding
   - Multimodal
+- title: netbench/netbench-40
+  path: registry/netbench_netbench_40.html
+  desc: 'NetBench 1.0 containerized benchmark suite: 40 real-systems networking tasks across 10 subdomains (35 CPU + 5 NVIDIA CUDA GPU).'
+  desc_trunc: 'NetBench 1.0 containerized benchmark suite: 40 real-systems networking tasks across 10 subdomains (…'
+  task_function: netbench_netbench_40
+  samples: 40
+  version: latest
+- title: netbench/netbench-cpu35
+  path: registry/netbench_netbench_cpu35.html
+  desc: 'NetBench 1.0 CPU-only track: 35 real-systems networking tasks across Linux netstack, eBPF/DPDK, P4_16/BMv2, and ns-3.'
+  desc_trunc: 'NetBench 1.0 CPU-only track: 35 real-systems networking tasks across Linux netstack, eBPF/DPDK, P4_…'
+  task_function: netbench_netbench_cpu35
+  samples: 35
+  version: latest
+- title: netbench/netbench-gpu5
+  path: registry/netbench_netbench_gpu5.html
+  desc: 'NetBench 1.0 NVIDIA GPU networking track: 5 real-systems tasks combining live Linux netns with CUDA GPU RDMA, collectives, KV-cache, and 5G MEC.'
+  desc_trunc: 'NetBench 1.0 NVIDIA GPU networking track: 5 real-systems tasks combining live Linux netns with CUDA…'
+  task_function: netbench_netbench_gpu5
+  samples: 5
+  version: latest
+- title: netbench/netbench-tofino5
+  path: registry/netbench_netbench_tofino5.html
+  desc: 'NetBench 1.0 hardware programmable switch track: 5 P4_16/TNA tasks compiled with Intel Barefoot SDE 9.6.0 and replayed on a physical Tofino 1 ASIC.'
+  desc_trunc: 'NetBench 1.0 hardware programmable switch track: 5 P4_16/TNA tasks compiled with Intel Barefoot SDE…'
+  task_function: netbench_netbench_tofino5
+  samples: 5
+  version: latest
 - title: nl2repobench/nl2repobench
   path: registry/nl2repobench.html
   desc: Agent generates a complete, installable Python library from a single natural-language requirements document, starting from an empty workspace.
@@ -1401,6 +1442,118 @@
   version: latest
   categories:
   - Coding
+- title: rsi-bench/RSIBench
+  path: registry/rsi_bench_rsibench.html
+  desc: Can AI agents improve their own harnesses? 100 verifier-backed tasks across Terminal, Environment Learning, SWE, and Science.
+  desc_trunc: Can AI agents improve their own harnesses? 100 verifier-backed tasks across Terminal, Environment L…
+  task_function: rsi_bench_rsibench
+  samples: 100
+  version: latest
+- title: rsi-bench/RSIBench-test
+  path: registry/rsi_bench_rsibench_test.html
+  desc: 'Frozen held-out test split of RSIBench: 50 tasks across Terminal (15), Environment Learning (15), SWE (8), and Science (12).'
+  desc_trunc: 'Frozen held-out test split of RSIBench: 50 tasks across Terminal (15), Environment Learning (15), S…'
+  task_function: rsi_bench_rsibench_test
+  samples: 50
+  version: latest
+- title: rsi-bench/RSIBench-train
+  path: registry/rsi_bench_rsibench_train.html
+  desc: 'Frozen training split of RSIBench: 50 tasks across Terminal (15), Environment Learning (15), SWE (8), and Science (12).'
+  desc_trunc: 'Frozen training split of RSIBench: 50 tasks across Terminal (15), Environment Learning (15), SWE (8…'
+  task_function: rsi_bench_rsibench_train
+  samples: 50
+  version: latest
+- title: rsi-bench/rsibench-crafted-swe
+  path: registry/rsi_bench_rsibench_crafted_swe.html
+  desc: 'RSIBench Software Engineering domain (16 tasks: 8 train, 8 test) drawn from DeepSWE with repository-disjoint splits.'
+  desc_trunc: 'RSIBench Software Engineering domain (16 tasks: 8 train, 8 test) drawn from DeepSWE with repository…'
+  task_function: rsi_bench_rsibench_crafted_swe
+  samples: 16
+  version: latest
+- title: rsi-bench/rsibench-crafted-swe-test
+  path: registry/rsi_bench_rsibench_crafted_swe_test.html
+  desc: Frozen held-out test split (8 tasks) of RSIBench Software Engineering (SWE) (DeepSWE).
+  desc_trunc: Frozen held-out test split (8 tasks) of RSIBench Software Engineering (SWE) (DeepSWE).
+  task_function: rsi_bench_rsibench_crafted_swe_test
+  samples: 8
+  version: latest
+- title: rsi-bench/rsibench-crafted-swe-train
+  path: registry/rsi_bench_rsibench_crafted_swe_train.html
+  desc: Frozen training split (8 tasks) of RSIBench Software Engineering (SWE) (DeepSWE).
+  desc_trunc: Frozen training split (8 tasks) of RSIBench Software Engineering (SWE) (DeepSWE).
+  task_function: rsi_bench_rsibench_crafted_swe_train
+  samples: 8
+  version: latest
+- title: rsi-bench/rsibench-environment-learning
+  path: registry/rsi_bench_rsibench_environment_learning.html
+  desc: 'RSIBench Environment Learning domain (30 tasks: 15 train, 15 test) adapted from EdgeBench to Harbor 1.4 separate verifiers.'
+  desc_trunc: 'RSIBench Environment Learning domain (30 tasks: 15 train, 15 test) adapted from EdgeBench to Harbor…'
+  task_function: rsi_bench_rsibench_environment_learning
+  samples: 30
+  version: latest
+- title: rsi-bench/rsibench-environment-learning-test
+  path: registry/rsi_bench_rsibench_environment_learning_test.html
+  desc: Frozen held-out test split (15 tasks) of RSIBench Environment Learning (EdgeBench).
+  desc_trunc: Frozen held-out test split (15 tasks) of RSIBench Environment Learning (EdgeBench).
+  task_function: rsi_bench_rsibench_environment_learning_test
+  samples: 15
+  version: latest
+- title: rsi-bench/rsibench-environment-learning-train
+  path: registry/rsi_bench_rsibench_environment_learning_train.html
+  desc: Frozen training split (15 tasks) of RSIBench Environment Learning (EdgeBench).
+  desc_trunc: Frozen training split (15 tasks) of RSIBench Environment Learning (EdgeBench).
+  task_function: rsi_bench_rsibench_environment_learning_train
+  samples: 15
+  version: latest
+- title: rsi-bench/rsibench-science
+  path: registry/rsi_bench_rsibench_science.html
+  desc: 'RSIBench Science domain (24 tasks: 12 train, 12 test) drawn from ScienceAgentBench.'
+  desc_trunc: 'RSIBench Science domain (24 tasks: 12 train, 12 test) drawn from ScienceAgentBench.'
+  task_function: rsi_bench_rsibench_science
+  samples: 24
+  version: latest
+- title: rsi-bench/rsibench-science-test
+  path: registry/rsi_bench_rsibench_science_test.html
+  desc: Frozen held-out test split (12 tasks) of RSIBench Science (ScienceAgentBench).
+  desc_trunc: Frozen held-out test split (12 tasks) of RSIBench Science (ScienceAgentBench).
+  task_function: rsi_bench_rsibench_science_test
+  samples: 12
+  version: latest
+- title: rsi-bench/rsibench-science-train
+  path: registry/rsi_bench_rsibench_science_train.html
+  desc: Frozen training split (12 tasks) of RSIBench Science (ScienceAgentBench).
+  desc_trunc: Frozen training split (12 tasks) of RSIBench Science (ScienceAgentBench).
+  task_function: rsi_bench_rsibench_science_train
+  samples: 12
+  version: latest
+- title: rsi-bench/rsibench-terminal
+  path: registry/rsi_bench_rsibench_terminal.html
+  desc: 'RSIBench Terminal domain (30 tasks: 15 train, 15 test) drawn from Terminal-Bench 2.1.'
+  desc_trunc: 'RSIBench Terminal domain (30 tasks: 15 train, 15 test) drawn from Terminal-Bench 2.1.'
+  task_function: rsi_bench_rsibench_terminal
+  samples: 30
+  version: latest
+- title: rsi-bench/rsibench-terminal-test
+  path: registry/rsi_bench_rsibench_terminal_test.html
+  desc: Frozen held-out test split (15 tasks) of RSIBench Terminal (Terminal-Bench 2.1).
+  desc_trunc: Frozen held-out test split (15 tasks) of RSIBench Terminal (Terminal-Bench 2.1).
+  task_function: rsi_bench_rsibench_terminal_test
+  samples: 15
+  version: latest
+- title: rsi-bench/rsibench-terminal-train
+  path: registry/rsi_bench_rsibench_terminal_train.html
+  desc: Frozen training split (15 tasks) of RSIBench Terminal (Terminal-Bench 2.1).
+  desc_trunc: Frozen training split (15 tasks) of RSIBench Terminal (Terminal-Bench 2.1).
+  task_function: rsi_bench_rsibench_terminal_train
+  samples: 15
+  version: latest
+- title: s51-probe-r72/csai-s132-pub-e38310
+  path: registry/s51_probe_r72_csai_s132_pub_e38310.html
+  desc: CSAI s132 public visibility fixture (self-authored).
+  desc_trunc: CSAI s132 public visibility fixture (self-authored).
+  task_function: s51_probe_r72_csai_s132_pub_e38310
+  samples: 0
+  version: latest
 - title: satbench/satbench
   path: registry/satbench.html
   desc: 'SATBench: logical-reasoning puzzles automatically generated from SAT formulas with adjustable difficulty, validated through both LLM and SAT-solver consistency checks.'
@@ -1536,6 +1689,15 @@
   version: latest
   categories:
   - Coding
+- title: skill2env/skill2env-mid
+  path: registry/skill2env_mid.html
+  desc: 4,983 skill2env tasks sized for mid-size models.
+  desc_trunc: 4,983 skill2env tasks sized for mid-size models.
+  task_function: skill2env_mid
+  samples: 4983
+  version: latest
+  categories:
+  - Coding
 - title: sldbench/sldbench
   path: registry/sldbench.html
   desc: 'SLDBench: first benchmark for scaling-law discovery — tasks curated from LLM training experiments where agents must autonomously fit and extrapolate scaling laws.'
@@ -1562,6 +1724,15 @@
   desc_trunc: 'Agentic dbt data-engineering benchmark: 103 real-world dbt tasks (analytics, dimensional modeling,…'
   task_function: snowflake_labs_data_eng_bench
   samples: 103
+  version: latest
+  categories:
+  - Coding
+- title: sregym/sregym-2.0
+  path: registry/sregym_2_0.html
+  desc: 'SREGym 2.0: diagnose and fix injected failures in live Kubernetes applications. Each task runs a Kubernetes cluster inside its container, so it loads only with compose_allow=capabilities,security-opt.'
+  desc_trunc: 'SREGym 2.0: diagnose and fix injected failures in live Kubernetes applications. Each task runs a Ku…'
+  task_function: sregym_2_0
+  samples: 16
   version: latest
   categories:
   - Coding

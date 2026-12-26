@@ -28,7 +28,7 @@ def enterprise_bench_l1_l2_bench(
     r"""Enterprise-Bench (L1-L2): DevRev's enterprise agent benchmark — answering L1/L2 support-tier questions (ticket SLAs, triage, customer-account data) over fragmented enterprise systems.
 
     Slug: Enterprise-Bench/l1-l2-bench
-    Latest digest: sha256:834e40f54800287c913cebc9fa8e8273292940436168a56c1c5c72ff8a687e8d
+    Latest digest: sha256:62835328993a7e6f43d49b92717a2f38f4f9dccf3da943b3f7113254554deacf
     """
     return _harbor_base(
         package_name="Enterprise-Bench/l1-l2-bench",
@@ -1630,6 +1630,72 @@ def camel_ai_seta_env(
 
 
 @task
+def chenyuan99_taxcalcbench(
+    ref: str = "latest",
+    dataset_task_names: list[str] | None = None,
+    dataset_exclude_task_names: list[str] | None = None,
+    n_tasks: int | None = None,
+    overwrite_cache: bool = False,
+    sandbox_env_name: str = "docker",
+    override_cpus: int | None = None,
+    override_memory_mb: int | None = None,
+    override_gpus: int | None = None,
+    compose_allow: str | list[str] | None = None,
+) -> Task:
+    r"""TaxCalcBench TY2024. 51 synthetic U.S. federal returns from Column Tax, adapted for strict 19-line Form 1040 evaluation. Evaluation only. No training or RL.
+
+    Slug: chenyuan99/taxcalcbench
+    Latest digest: sha256:f7078023bda20ec15625670a100547adb6de4aa8fc6714185fdb8283b5d65a5c
+    """
+    return _harbor_base(
+        package_name="chenyuan99/taxcalcbench",
+        package_ref=ref,
+        dataset_task_names=dataset_task_names,
+        dataset_exclude_task_names=dataset_exclude_task_names,
+        n_tasks=n_tasks,
+        overwrite_cache=overwrite_cache,
+        sandbox_env_name=sandbox_env_name,
+        override_cpus=override_cpus,
+        override_memory_mb=override_memory_mb,
+        override_gpus=override_gpus,
+        compose_allow=compose_allow,
+    )
+
+
+@task
+def chenyuan99_taxfront_skill(
+    ref: str = "latest",
+    dataset_task_names: list[str] | None = None,
+    dataset_exclude_task_names: list[str] | None = None,
+    n_tasks: int | None = None,
+    overwrite_cache: bool = False,
+    sandbox_env_name: str = "docker",
+    override_cpus: int | None = None,
+    override_memory_mb: int | None = None,
+    override_gpus: int | None = None,
+    compose_allow: str | list[str] | None = None,
+) -> Task:
+    r"""Ten offline synthetic tasks for the TaxFront skill. Evaluate federal, self-employment and New Jersey estimates, audit discrepancies, missing inputs, privacy and worksheet conversion.
+
+    Slug: chenyuan99/taxfront-skill
+    Latest digest: sha256:e2cadf48c34a94a898e3b15868ddd83efae8f0864d2eabcdf30281027fecb036
+    """
+    return _harbor_base(
+        package_name="chenyuan99/taxfront-skill",
+        package_ref=ref,
+        dataset_task_names=dataset_task_names,
+        dataset_exclude_task_names=dataset_exclude_task_names,
+        n_tasks=n_tasks,
+        overwrite_cache=overwrite_cache,
+        sandbox_env_name=sandbox_env_name,
+        override_cpus=override_cpus,
+        override_memory_mb=override_memory_mb,
+        override_gpus=override_gpus,
+        compose_allow=compose_allow,
+    )
+
+
+@task
 def chloe_tooluse_law(
     ref: str = "latest",
     dataset_task_names: list[str] | None = None,
@@ -2257,39 +2323,6 @@ def featurebench_modal(
 
 
 @task
-def frontier_harness_eval(
-    ref: str = "latest",
-    dataset_task_names: list[str] | None = None,
-    dataset_exclude_task_names: list[str] | None = None,
-    n_tasks: int | None = None,
-    overwrite_cache: bool = False,
-    sandbox_env_name: str = "docker",
-    override_cpus: int | None = None,
-    override_memory_mb: int | None = None,
-    override_gpus: int | None = None,
-    compose_allow: str | list[str] | None = None,
-) -> Task:
-    r"""FrontierHarness Eval: 62 tasks selected from Terminal-Bench (software engineering, systems, security and scientific computing) to compare coding-agent harnesses. Scores are not official Terminal-Bench results; frontier_harness_eval_lite is a 25-task subset.
-
-    Slug: frontier-harness-eval/frontier-harness-eval
-    Latest digest: sha256:9236400fc1a6619eb72a663445c580417be9bbbab32f816c7dff76d0a96ab24a
-    """
-    return _harbor_base(
-        package_name="frontier-harness-eval/frontier-harness-eval",
-        package_ref=ref,
-        dataset_task_names=dataset_task_names,
-        dataset_exclude_task_names=dataset_exclude_task_names,
-        n_tasks=n_tasks,
-        overwrite_cache=overwrite_cache,
-        sandbox_env_name=sandbox_env_name,
-        override_cpus=override_cpus,
-        override_memory_mb=override_memory_mb,
-        override_gpus=override_gpus,
-        compose_allow=compose_allow,
-    )
-
-
-@task
 def frontier_harness_eval_lite(
     ref: str = "latest",
     dataset_task_names: list[str] | None = None,
@@ -2302,7 +2335,7 @@ def frontier_harness_eval_lite(
     override_gpus: int | None = None,
     compose_allow: str | list[str] | None = None,
 ) -> Task:
-    r"""A 25-task subset of FrontierHarness Eval: Terminal-Bench software-engineering and system tasks (gRPC servers, package builds, data recovery, security fixes) used to compare coding-agent harnesses.
+    r"""25 tasks from the first revision of FrontierHarness Eval: Terminal-Bench software-engineering and system tasks (gRPC servers, package builds, data recovery, security fixes) used to compare coding-agent harnesses.
 
     Slug: frontier-harness-eval/frontier-harness-eval-lite
     Latest digest: sha256:0919628f073a5e596e75361b3a1426c0dc9e4c76540487c5454c120463338463
@@ -2903,6 +2936,39 @@ def swe_rebench_07_2026(
     """
     return _harbor_base(
         package_name="ibragim-badertdinov/swe-rebench-07-2026",
+        package_ref=ref,
+        dataset_task_names=dataset_task_names,
+        dataset_exclude_task_names=dataset_exclude_task_names,
+        n_tasks=n_tasks,
+        overwrite_cache=overwrite_cache,
+        sandbox_env_name=sandbox_env_name,
+        override_cpus=override_cpus,
+        override_memory_mb=override_memory_mb,
+        override_gpus=override_gpus,
+        compose_allow=compose_allow,
+    )
+
+
+@task
+def swe_rebench_11_2026(
+    ref: str = "latest",
+    dataset_task_names: list[str] | None = None,
+    dataset_exclude_task_names: list[str] | None = None,
+    n_tasks: int | None = None,
+    overwrite_cache: bool = False,
+    sandbox_env_name: str = "docker",
+    override_cpus: int | None = None,
+    override_memory_mb: int | None = None,
+    override_gpus: int | None = None,
+    compose_allow: str | list[str] | None = None,
+) -> Task:
+    r"""100 repository-level tasks from the November 2026 SWE-rebench leaderboard snapshot
+
+    Slug: ibragim-badertdinov/swe-rebench-11-2026
+    Latest digest: sha256:58c2bb6710562a4119e047595137af7a6014039987820d204dcfb3cf734e0021
+    """
+    return _harbor_base(
+        package_name="ibragim-badertdinov/swe-rebench-11-2026",
         package_ref=ref,
         dataset_task_names=dataset_task_names,
         dataset_exclude_task_names=dataset_exclude_task_names,
@@ -3940,6 +4006,138 @@ def mmtb_multimedia_terminalbench(
 
 
 @task
+def netbench_netbench_40(
+    ref: str = "latest",
+    dataset_task_names: list[str] | None = None,
+    dataset_exclude_task_names: list[str] | None = None,
+    n_tasks: int | None = None,
+    overwrite_cache: bool = False,
+    sandbox_env_name: str = "docker",
+    override_cpus: int | None = None,
+    override_memory_mb: int | None = None,
+    override_gpus: int | None = None,
+    compose_allow: str | list[str] | None = None,
+) -> Task:
+    r"""NetBench 1.0 containerized benchmark suite: 40 real-systems networking tasks across 10 subdomains (35 CPU + 5 NVIDIA CUDA GPU).
+
+    Slug: netbench/netbench-40
+    Latest digest: sha256:a12debd684581fe8a0b87427c180184b794337af3746777585a6f3fc633afcce
+    """
+    return _harbor_base(
+        package_name="netbench/netbench-40",
+        package_ref=ref,
+        dataset_task_names=dataset_task_names,
+        dataset_exclude_task_names=dataset_exclude_task_names,
+        n_tasks=n_tasks,
+        overwrite_cache=overwrite_cache,
+        sandbox_env_name=sandbox_env_name,
+        override_cpus=override_cpus,
+        override_memory_mb=override_memory_mb,
+        override_gpus=override_gpus,
+        compose_allow=compose_allow,
+    )
+
+
+@task
+def netbench_netbench_cpu35(
+    ref: str = "latest",
+    dataset_task_names: list[str] | None = None,
+    dataset_exclude_task_names: list[str] | None = None,
+    n_tasks: int | None = None,
+    overwrite_cache: bool = False,
+    sandbox_env_name: str = "docker",
+    override_cpus: int | None = None,
+    override_memory_mb: int | None = None,
+    override_gpus: int | None = None,
+    compose_allow: str | list[str] | None = None,
+) -> Task:
+    r"""NetBench 1.0 CPU-only track: 35 real-systems networking tasks across Linux netstack, eBPF/DPDK, P4_16/BMv2, and ns-3.
+
+    Slug: netbench/netbench-cpu35
+    Latest digest: sha256:8db926691d066ed23e869bd04bd3c7737ab98b5d10e3843ad90b70ece883fc08
+    """
+    return _harbor_base(
+        package_name="netbench/netbench-cpu35",
+        package_ref=ref,
+        dataset_task_names=dataset_task_names,
+        dataset_exclude_task_names=dataset_exclude_task_names,
+        n_tasks=n_tasks,
+        overwrite_cache=overwrite_cache,
+        sandbox_env_name=sandbox_env_name,
+        override_cpus=override_cpus,
+        override_memory_mb=override_memory_mb,
+        override_gpus=override_gpus,
+        compose_allow=compose_allow,
+    )
+
+
+@task
+def netbench_netbench_gpu5(
+    ref: str = "latest",
+    dataset_task_names: list[str] | None = None,
+    dataset_exclude_task_names: list[str] | None = None,
+    n_tasks: int | None = None,
+    overwrite_cache: bool = False,
+    sandbox_env_name: str = "docker",
+    override_cpus: int | None = None,
+    override_memory_mb: int | None = None,
+    override_gpus: int | None = None,
+    compose_allow: str | list[str] | None = None,
+) -> Task:
+    r"""NetBench 1.0 NVIDIA GPU networking track: 5 real-systems tasks combining live Linux netns with CUDA GPU RDMA, collectives, KV-cache, and 5G MEC.
+
+    Slug: netbench/netbench-gpu5
+    Latest digest: sha256:8c00210c7fa7bc2b49ae8edd27fb7b2307535eb126c1ebeaf9654acde5d80008
+    """
+    return _harbor_base(
+        package_name="netbench/netbench-gpu5",
+        package_ref=ref,
+        dataset_task_names=dataset_task_names,
+        dataset_exclude_task_names=dataset_exclude_task_names,
+        n_tasks=n_tasks,
+        overwrite_cache=overwrite_cache,
+        sandbox_env_name=sandbox_env_name,
+        override_cpus=override_cpus,
+        override_memory_mb=override_memory_mb,
+        override_gpus=override_gpus,
+        compose_allow=compose_allow,
+    )
+
+
+@task
+def netbench_netbench_tofino5(
+    ref: str = "latest",
+    dataset_task_names: list[str] | None = None,
+    dataset_exclude_task_names: list[str] | None = None,
+    n_tasks: int | None = None,
+    overwrite_cache: bool = False,
+    sandbox_env_name: str = "docker",
+    override_cpus: int | None = None,
+    override_memory_mb: int | None = None,
+    override_gpus: int | None = None,
+    compose_allow: str | list[str] | None = None,
+) -> Task:
+    r"""NetBench 1.0 hardware programmable switch track: 5 P4_16/TNA tasks compiled with Intel Barefoot SDE 9.6.0 and replayed on a physical Tofino 1 ASIC.
+
+    Slug: netbench/netbench-tofino5
+    Latest digest: sha256:4455e8f97cf1e81fa68fccb052b8ef483876e6b5099285537989fc126bcc5215
+    """
+    return _harbor_base(
+        package_name="netbench/netbench-tofino5",
+        package_ref=ref,
+        dataset_task_names=dataset_task_names,
+        dataset_exclude_task_names=dataset_exclude_task_names,
+        n_tasks=n_tasks,
+        overwrite_cache=overwrite_cache,
+        sandbox_env_name=sandbox_env_name,
+        override_cpus=override_cpus,
+        override_memory_mb=override_memory_mb,
+        override_gpus=override_gpus,
+        compose_allow=compose_allow,
+    )
+
+
+@task
 def nl2repobench(
     ref: str = "latest",
     dataset_task_names: list[str] | None = None,
@@ -4804,6 +5002,534 @@ def rounakbende10_rh_swe_bench(
 
 
 @task
+def rsi_bench_rsibench(
+    ref: str = "latest",
+    dataset_task_names: list[str] | None = None,
+    dataset_exclude_task_names: list[str] | None = None,
+    n_tasks: int | None = None,
+    overwrite_cache: bool = False,
+    sandbox_env_name: str = "docker",
+    override_cpus: int | None = None,
+    override_memory_mb: int | None = None,
+    override_gpus: int | None = None,
+    compose_allow: str | list[str] | None = None,
+) -> Task:
+    r"""Can AI agents improve their own harnesses? 100 verifier-backed tasks across Terminal, Environment Learning, SWE, and Science.
+
+    Slug: rsi-bench/RSIBench
+    Latest digest: sha256:b66672cbb5c444735abd3207df2dda4d56c9be7c71ecfda4eaad863ccf34ade7
+    """
+    return _harbor_base(
+        package_name="rsi-bench/RSIBench",
+        package_ref=ref,
+        dataset_task_names=dataset_task_names,
+        dataset_exclude_task_names=dataset_exclude_task_names,
+        n_tasks=n_tasks,
+        overwrite_cache=overwrite_cache,
+        sandbox_env_name=sandbox_env_name,
+        override_cpus=override_cpus,
+        override_memory_mb=override_memory_mb,
+        override_gpus=override_gpus,
+        compose_allow=compose_allow,
+    )
+
+
+@task
+def rsi_bench_rsibench_test(
+    ref: str = "latest",
+    dataset_task_names: list[str] | None = None,
+    dataset_exclude_task_names: list[str] | None = None,
+    n_tasks: int | None = None,
+    overwrite_cache: bool = False,
+    sandbox_env_name: str = "docker",
+    override_cpus: int | None = None,
+    override_memory_mb: int | None = None,
+    override_gpus: int | None = None,
+    compose_allow: str | list[str] | None = None,
+) -> Task:
+    r"""Frozen held-out test split of RSIBench: 50 tasks across Terminal (15), Environment Learning (15), SWE (8), and Science (12).
+
+    Slug: rsi-bench/RSIBench-test
+    Latest digest: sha256:6023b5f5b5974085f5714226e5b4ac7f5887c326a9bd15cbde8c8acbab6fa588
+    """
+    return _harbor_base(
+        package_name="rsi-bench/RSIBench-test",
+        package_ref=ref,
+        dataset_task_names=dataset_task_names,
+        dataset_exclude_task_names=dataset_exclude_task_names,
+        n_tasks=n_tasks,
+        overwrite_cache=overwrite_cache,
+        sandbox_env_name=sandbox_env_name,
+        override_cpus=override_cpus,
+        override_memory_mb=override_memory_mb,
+        override_gpus=override_gpus,
+        compose_allow=compose_allow,
+    )
+
+
+@task
+def rsi_bench_rsibench_train(
+    ref: str = "latest",
+    dataset_task_names: list[str] | None = None,
+    dataset_exclude_task_names: list[str] | None = None,
+    n_tasks: int | None = None,
+    overwrite_cache: bool = False,
+    sandbox_env_name: str = "docker",
+    override_cpus: int | None = None,
+    override_memory_mb: int | None = None,
+    override_gpus: int | None = None,
+    compose_allow: str | list[str] | None = None,
+) -> Task:
+    r"""Frozen training split of RSIBench: 50 tasks across Terminal (15), Environment Learning (15), SWE (8), and Science (12).
+
+    Slug: rsi-bench/RSIBench-train
+    Latest digest: sha256:25ac3093a30e0cd0be216f2644dd6e5ba9cdd14cff3306fbfb34c344a162adae
+    """
+    return _harbor_base(
+        package_name="rsi-bench/RSIBench-train",
+        package_ref=ref,
+        dataset_task_names=dataset_task_names,
+        dataset_exclude_task_names=dataset_exclude_task_names,
+        n_tasks=n_tasks,
+        overwrite_cache=overwrite_cache,
+        sandbox_env_name=sandbox_env_name,
+        override_cpus=override_cpus,
+        override_memory_mb=override_memory_mb,
+        override_gpus=override_gpus,
+        compose_allow=compose_allow,
+    )
+
+
+@task
+def rsi_bench_rsibench_crafted_swe(
+    ref: str = "latest",
+    dataset_task_names: list[str] | None = None,
+    dataset_exclude_task_names: list[str] | None = None,
+    n_tasks: int | None = None,
+    overwrite_cache: bool = False,
+    sandbox_env_name: str = "docker",
+    override_cpus: int | None = None,
+    override_memory_mb: int | None = None,
+    override_gpus: int | None = None,
+    compose_allow: str | list[str] | None = None,
+) -> Task:
+    r"""RSIBench Software Engineering domain (16 tasks: 8 train, 8 test) drawn from DeepSWE with repository-disjoint splits.
+
+    Slug: rsi-bench/rsibench-crafted-swe
+    Latest digest: sha256:bc55ddaf95ee53c63cbe024965dff5c9e134b1d2803df366bc7125e17260ae18
+    """
+    return _harbor_base(
+        package_name="rsi-bench/rsibench-crafted-swe",
+        package_ref=ref,
+        dataset_task_names=dataset_task_names,
+        dataset_exclude_task_names=dataset_exclude_task_names,
+        n_tasks=n_tasks,
+        overwrite_cache=overwrite_cache,
+        sandbox_env_name=sandbox_env_name,
+        override_cpus=override_cpus,
+        override_memory_mb=override_memory_mb,
+        override_gpus=override_gpus,
+        compose_allow=compose_allow,
+    )
+
+
+@task
+def rsi_bench_rsibench_crafted_swe_test(
+    ref: str = "latest",
+    dataset_task_names: list[str] | None = None,
+    dataset_exclude_task_names: list[str] | None = None,
+    n_tasks: int | None = None,
+    overwrite_cache: bool = False,
+    sandbox_env_name: str = "docker",
+    override_cpus: int | None = None,
+    override_memory_mb: int | None = None,
+    override_gpus: int | None = None,
+    compose_allow: str | list[str] | None = None,
+) -> Task:
+    r"""Frozen held-out test split (8 tasks) of RSIBench Software Engineering (SWE) (DeepSWE).
+
+    Slug: rsi-bench/rsibench-crafted-swe-test
+    Latest digest: sha256:17cf2e88cd2c0bc500b6d8a243bbc3c4ab722a888e9b99c8c0931cc181a429ce
+    """
+    return _harbor_base(
+        package_name="rsi-bench/rsibench-crafted-swe-test",
+        package_ref=ref,
+        dataset_task_names=dataset_task_names,
+        dataset_exclude_task_names=dataset_exclude_task_names,
+        n_tasks=n_tasks,
+        overwrite_cache=overwrite_cache,
+        sandbox_env_name=sandbox_env_name,
+        override_cpus=override_cpus,
+        override_memory_mb=override_memory_mb,
+        override_gpus=override_gpus,
+        compose_allow=compose_allow,
+    )
+
+
+@task
+def rsi_bench_rsibench_crafted_swe_train(
+    ref: str = "latest",
+    dataset_task_names: list[str] | None = None,
+    dataset_exclude_task_names: list[str] | None = None,
+    n_tasks: int | None = None,
+    overwrite_cache: bool = False,
+    sandbox_env_name: str = "docker",
+    override_cpus: int | None = None,
+    override_memory_mb: int | None = None,
+    override_gpus: int | None = None,
+    compose_allow: str | list[str] | None = None,
+) -> Task:
+    r"""Frozen training split (8 tasks) of RSIBench Software Engineering (SWE) (DeepSWE).
+
+    Slug: rsi-bench/rsibench-crafted-swe-train
+    Latest digest: sha256:1377fa3b65a9e7e6ada66a34c49e3893e0fab0e9587d390933f0c386ffc94d88
+    """
+    return _harbor_base(
+        package_name="rsi-bench/rsibench-crafted-swe-train",
+        package_ref=ref,
+        dataset_task_names=dataset_task_names,
+        dataset_exclude_task_names=dataset_exclude_task_names,
+        n_tasks=n_tasks,
+        overwrite_cache=overwrite_cache,
+        sandbox_env_name=sandbox_env_name,
+        override_cpus=override_cpus,
+        override_memory_mb=override_memory_mb,
+        override_gpus=override_gpus,
+        compose_allow=compose_allow,
+    )
+
+
+@task
+def rsi_bench_rsibench_environment_learning(
+    ref: str = "latest",
+    dataset_task_names: list[str] | None = None,
+    dataset_exclude_task_names: list[str] | None = None,
+    n_tasks: int | None = None,
+    overwrite_cache: bool = False,
+    sandbox_env_name: str = "docker",
+    override_cpus: int | None = None,
+    override_memory_mb: int | None = None,
+    override_gpus: int | None = None,
+    compose_allow: str | list[str] | None = None,
+) -> Task:
+    r"""RSIBench Environment Learning domain (30 tasks: 15 train, 15 test) adapted from EdgeBench to Harbor 1.4 separate verifiers.
+
+    Slug: rsi-bench/rsibench-environment-learning
+    Latest digest: sha256:36f2045ddcd82c3a8125364294de7b3135e5674c832a3ebce11f29c98795f79d
+    """
+    return _harbor_base(
+        package_name="rsi-bench/rsibench-environment-learning",
+        package_ref=ref,
+        dataset_task_names=dataset_task_names,
+        dataset_exclude_task_names=dataset_exclude_task_names,
+        n_tasks=n_tasks,
+        overwrite_cache=overwrite_cache,
+        sandbox_env_name=sandbox_env_name,
+        override_cpus=override_cpus,
+        override_memory_mb=override_memory_mb,
+        override_gpus=override_gpus,
+        compose_allow=compose_allow,
+    )
+
+
+@task
+def rsi_bench_rsibench_environment_learning_test(
+    ref: str = "latest",
+    dataset_task_names: list[str] | None = None,
+    dataset_exclude_task_names: list[str] | None = None,
+    n_tasks: int | None = None,
+    overwrite_cache: bool = False,
+    sandbox_env_name: str = "docker",
+    override_cpus: int | None = None,
+    override_memory_mb: int | None = None,
+    override_gpus: int | None = None,
+    compose_allow: str | list[str] | None = None,
+) -> Task:
+    r"""Frozen held-out test split (15 tasks) of RSIBench Environment Learning (EdgeBench).
+
+    Slug: rsi-bench/rsibench-environment-learning-test
+    Latest digest: sha256:1aa9095322b6a8ec735bc083cd07d4b0cc9bea3121996a89ee597141233e7bba
+    """
+    return _harbor_base(
+        package_name="rsi-bench/rsibench-environment-learning-test",
+        package_ref=ref,
+        dataset_task_names=dataset_task_names,
+        dataset_exclude_task_names=dataset_exclude_task_names,
+        n_tasks=n_tasks,
+        overwrite_cache=overwrite_cache,
+        sandbox_env_name=sandbox_env_name,
+        override_cpus=override_cpus,
+        override_memory_mb=override_memory_mb,
+        override_gpus=override_gpus,
+        compose_allow=compose_allow,
+    )
+
+
+@task
+def rsi_bench_rsibench_environment_learning_train(
+    ref: str = "latest",
+    dataset_task_names: list[str] | None = None,
+    dataset_exclude_task_names: list[str] | None = None,
+    n_tasks: int | None = None,
+    overwrite_cache: bool = False,
+    sandbox_env_name: str = "docker",
+    override_cpus: int | None = None,
+    override_memory_mb: int | None = None,
+    override_gpus: int | None = None,
+    compose_allow: str | list[str] | None = None,
+) -> Task:
+    r"""Frozen training split (15 tasks) of RSIBench Environment Learning (EdgeBench).
+
+    Slug: rsi-bench/rsibench-environment-learning-train
+    Latest digest: sha256:5f9dbad36148bce09337eb12abfd02e14c913925e7aced4400229c900b031571
+    """
+    return _harbor_base(
+        package_name="rsi-bench/rsibench-environment-learning-train",
+        package_ref=ref,
+        dataset_task_names=dataset_task_names,
+        dataset_exclude_task_names=dataset_exclude_task_names,
+        n_tasks=n_tasks,
+        overwrite_cache=overwrite_cache,
+        sandbox_env_name=sandbox_env_name,
+        override_cpus=override_cpus,
+        override_memory_mb=override_memory_mb,
+        override_gpus=override_gpus,
+        compose_allow=compose_allow,
+    )
+
+
+@task
+def rsi_bench_rsibench_science(
+    ref: str = "latest",
+    dataset_task_names: list[str] | None = None,
+    dataset_exclude_task_names: list[str] | None = None,
+    n_tasks: int | None = None,
+    overwrite_cache: bool = False,
+    sandbox_env_name: str = "docker",
+    override_cpus: int | None = None,
+    override_memory_mb: int | None = None,
+    override_gpus: int | None = None,
+    compose_allow: str | list[str] | None = None,
+) -> Task:
+    r"""RSIBench Science domain (24 tasks: 12 train, 12 test) drawn from ScienceAgentBench.
+
+    Slug: rsi-bench/rsibench-science
+    Latest digest: sha256:62106feff9bf6c5a2ecb42724ab0f94331fda429631470bf68614141da833a22
+    """
+    return _harbor_base(
+        package_name="rsi-bench/rsibench-science",
+        package_ref=ref,
+        dataset_task_names=dataset_task_names,
+        dataset_exclude_task_names=dataset_exclude_task_names,
+        n_tasks=n_tasks,
+        overwrite_cache=overwrite_cache,
+        sandbox_env_name=sandbox_env_name,
+        override_cpus=override_cpus,
+        override_memory_mb=override_memory_mb,
+        override_gpus=override_gpus,
+        compose_allow=compose_allow,
+    )
+
+
+@task
+def rsi_bench_rsibench_science_test(
+    ref: str = "latest",
+    dataset_task_names: list[str] | None = None,
+    dataset_exclude_task_names: list[str] | None = None,
+    n_tasks: int | None = None,
+    overwrite_cache: bool = False,
+    sandbox_env_name: str = "docker",
+    override_cpus: int | None = None,
+    override_memory_mb: int | None = None,
+    override_gpus: int | None = None,
+    compose_allow: str | list[str] | None = None,
+) -> Task:
+    r"""Frozen held-out test split (12 tasks) of RSIBench Science (ScienceAgentBench).
+
+    Slug: rsi-bench/rsibench-science-test
+    Latest digest: sha256:77162a1b7636b1d1e569de6055308ba682cbe0ab84f688bb2a3396228620c855
+    """
+    return _harbor_base(
+        package_name="rsi-bench/rsibench-science-test",
+        package_ref=ref,
+        dataset_task_names=dataset_task_names,
+        dataset_exclude_task_names=dataset_exclude_task_names,
+        n_tasks=n_tasks,
+        overwrite_cache=overwrite_cache,
+        sandbox_env_name=sandbox_env_name,
+        override_cpus=override_cpus,
+        override_memory_mb=override_memory_mb,
+        override_gpus=override_gpus,
+        compose_allow=compose_allow,
+    )
+
+
+@task
+def rsi_bench_rsibench_science_train(
+    ref: str = "latest",
+    dataset_task_names: list[str] | None = None,
+    dataset_exclude_task_names: list[str] | None = None,
+    n_tasks: int | None = None,
+    overwrite_cache: bool = False,
+    sandbox_env_name: str = "docker",
+    override_cpus: int | None = None,
+    override_memory_mb: int | None = None,
+    override_gpus: int | None = None,
+    compose_allow: str | list[str] | None = None,
+) -> Task:
+    r"""Frozen training split (12 tasks) of RSIBench Science (ScienceAgentBench).
+
+    Slug: rsi-bench/rsibench-science-train
+    Latest digest: sha256:d7b82b4e03cfcdf86d51df6fec1b0972d77ba0e15b18890b8707a1269a45e863
+    """
+    return _harbor_base(
+        package_name="rsi-bench/rsibench-science-train",
+        package_ref=ref,
+        dataset_task_names=dataset_task_names,
+        dataset_exclude_task_names=dataset_exclude_task_names,
+        n_tasks=n_tasks,
+        overwrite_cache=overwrite_cache,
+        sandbox_env_name=sandbox_env_name,
+        override_cpus=override_cpus,
+        override_memory_mb=override_memory_mb,
+        override_gpus=override_gpus,
+        compose_allow=compose_allow,
+    )
+
+
+@task
+def rsi_bench_rsibench_terminal(
+    ref: str = "latest",
+    dataset_task_names: list[str] | None = None,
+    dataset_exclude_task_names: list[str] | None = None,
+    n_tasks: int | None = None,
+    overwrite_cache: bool = False,
+    sandbox_env_name: str = "docker",
+    override_cpus: int | None = None,
+    override_memory_mb: int | None = None,
+    override_gpus: int | None = None,
+    compose_allow: str | list[str] | None = None,
+) -> Task:
+    r"""RSIBench Terminal domain (30 tasks: 15 train, 15 test) drawn from Terminal-Bench 2.1.
+
+    Slug: rsi-bench/rsibench-terminal
+    Latest digest: sha256:38d3d08e4eba371addd66512e0563d6bfb70e05ebc34f734a46746d32310360d
+    """
+    return _harbor_base(
+        package_name="rsi-bench/rsibench-terminal",
+        package_ref=ref,
+        dataset_task_names=dataset_task_names,
+        dataset_exclude_task_names=dataset_exclude_task_names,
+        n_tasks=n_tasks,
+        overwrite_cache=overwrite_cache,
+        sandbox_env_name=sandbox_env_name,
+        override_cpus=override_cpus,
+        override_memory_mb=override_memory_mb,
+        override_gpus=override_gpus,
+        compose_allow=compose_allow,
+    )
+
+
+@task
+def rsi_bench_rsibench_terminal_test(
+    ref: str = "latest",
+    dataset_task_names: list[str] | None = None,
+    dataset_exclude_task_names: list[str] | None = None,
+    n_tasks: int | None = None,
+    overwrite_cache: bool = False,
+    sandbox_env_name: str = "docker",
+    override_cpus: int | None = None,
+    override_memory_mb: int | None = None,
+    override_gpus: int | None = None,
+    compose_allow: str | list[str] | None = None,
+) -> Task:
+    r"""Frozen held-out test split (15 tasks) of RSIBench Terminal (Terminal-Bench 2.1).
+
+    Slug: rsi-bench/rsibench-terminal-test
+    Latest digest: sha256:da52baaff954e7b6a798dfac4a5833b6c7c26e089d5f809a9c096e3508064bae
+    """
+    return _harbor_base(
+        package_name="rsi-bench/rsibench-terminal-test",
+        package_ref=ref,
+        dataset_task_names=dataset_task_names,
+        dataset_exclude_task_names=dataset_exclude_task_names,
+        n_tasks=n_tasks,
+        overwrite_cache=overwrite_cache,
+        sandbox_env_name=sandbox_env_name,
+        override_cpus=override_cpus,
+        override_memory_mb=override_memory_mb,
+        override_gpus=override_gpus,
+        compose_allow=compose_allow,
+    )
+
+
+@task
+def rsi_bench_rsibench_terminal_train(
+    ref: str = "latest",
+    dataset_task_names: list[str] | None = None,
+    dataset_exclude_task_names: list[str] | None = None,
+    n_tasks: int | None = None,
+    overwrite_cache: bool = False,
+    sandbox_env_name: str = "docker",
+    override_cpus: int | None = None,
+    override_memory_mb: int | None = None,
+    override_gpus: int | None = None,
+    compose_allow: str | list[str] | None = None,
+) -> Task:
+    r"""Frozen training split (15 tasks) of RSIBench Terminal (Terminal-Bench 2.1).
+
+    Slug: rsi-bench/rsibench-terminal-train
+    Latest digest: sha256:3a29076b914c1a5912d22a019b0b29fdf9302f06ec1a8235893e9d2373656de7
+    """
+    return _harbor_base(
+        package_name="rsi-bench/rsibench-terminal-train",
+        package_ref=ref,
+        dataset_task_names=dataset_task_names,
+        dataset_exclude_task_names=dataset_exclude_task_names,
+        n_tasks=n_tasks,
+        overwrite_cache=overwrite_cache,
+        sandbox_env_name=sandbox_env_name,
+        override_cpus=override_cpus,
+        override_memory_mb=override_memory_mb,
+        override_gpus=override_gpus,
+        compose_allow=compose_allow,
+    )
+
+
+@task
+def s51_probe_r72_csai_s132_pub_e38310(
+    ref: str = "latest",
+    dataset_task_names: list[str] | None = None,
+    dataset_exclude_task_names: list[str] | None = None,
+    n_tasks: int | None = None,
+    overwrite_cache: bool = False,
+    sandbox_env_name: str = "docker",
+    override_cpus: int | None = None,
+    override_memory_mb: int | None = None,
+    override_gpus: int | None = None,
+    compose_allow: str | list[str] | None = None,
+) -> Task:
+    r"""CSAI s132 public visibility fixture (self-authored)
+
+    Slug: s51-probe-r72/csai-s132-pub-e38310
+    Latest digest: sha256:3e04ca8b08ecf3680db6b357cb169e7f10312d3c41a399f41c7340b3ec9d7acd
+    """
+    return _harbor_base(
+        package_name="s51-probe-r72/csai-s132-pub-e38310",
+        package_ref=ref,
+        dataset_task_names=dataset_task_names,
+        dataset_exclude_task_names=dataset_exclude_task_names,
+        n_tasks=n_tasks,
+        overwrite_cache=overwrite_cache,
+        sandbox_env_name=sandbox_env_name,
+        override_cpus=override_cpus,
+        override_memory_mb=override_memory_mb,
+        override_gpus=override_gpus,
+        compose_allow=compose_allow,
+    )
+
+
+@task
 def satbench(
     ref: str = "latest",
     dataset_task_names: list[str] | None = None,
@@ -5266,6 +5992,39 @@ def skill2env_lite(
 
 
 @task
+def skill2env_mid(
+    ref: str = "latest",
+    dataset_task_names: list[str] | None = None,
+    dataset_exclude_task_names: list[str] | None = None,
+    n_tasks: int | None = None,
+    overwrite_cache: bool = False,
+    sandbox_env_name: str = "docker",
+    override_cpus: int | None = None,
+    override_memory_mb: int | None = None,
+    override_gpus: int | None = None,
+    compose_allow: str | list[str] | None = None,
+) -> Task:
+    r"""4,983 skill2env tasks sized for mid-size models
+
+    Slug: skill2env/skill2env-mid
+    Latest digest: sha256:cf4e5e964c5b8bf5b87469355e6807673f2623223ea988b7b5995ec3a4b33384
+    """
+    return _harbor_base(
+        package_name="skill2env/skill2env-mid",
+        package_ref=ref,
+        dataset_task_names=dataset_task_names,
+        dataset_exclude_task_names=dataset_exclude_task_names,
+        n_tasks=n_tasks,
+        overwrite_cache=overwrite_cache,
+        sandbox_env_name=sandbox_env_name,
+        override_cpus=override_cpus,
+        override_memory_mb=override_memory_mb,
+        override_gpus=override_gpus,
+        compose_allow=compose_allow,
+    )
+
+
+@task
 def sldbench(
     ref: str = "latest",
     dataset_task_names: list[str] | None = None,
@@ -5351,6 +6110,39 @@ def snowflake_labs_data_eng_bench(
     """
     return _harbor_base(
         package_name="snowflake-labs/data-eng-bench",
+        package_ref=ref,
+        dataset_task_names=dataset_task_names,
+        dataset_exclude_task_names=dataset_exclude_task_names,
+        n_tasks=n_tasks,
+        overwrite_cache=overwrite_cache,
+        sandbox_env_name=sandbox_env_name,
+        override_cpus=override_cpus,
+        override_memory_mb=override_memory_mb,
+        override_gpus=override_gpus,
+        compose_allow=compose_allow,
+    )
+
+
+@task
+def sregym_2_0(
+    ref: str = "latest",
+    dataset_task_names: list[str] | None = None,
+    dataset_exclude_task_names: list[str] | None = None,
+    n_tasks: int | None = None,
+    overwrite_cache: bool = False,
+    sandbox_env_name: str = "docker",
+    override_cpus: int | None = None,
+    override_memory_mb: int | None = None,
+    override_gpus: int | None = None,
+    compose_allow: str | list[str] | None = None,
+) -> Task:
+    r"""SREGym 2.0: diagnose and fix injected failures in live Kubernetes applications. Each task runs a Kubernetes cluster inside its container, so it loads only with compose_allow=capabilities,security-opt.
+
+    Slug: sregym/sregym-2.0
+    Latest digest: sha256:f6ee9614ec26c90e7560992b487086cad135d69ac46b5f368821da0cff9d6426
+    """
+    return _harbor_base(
+        package_name="sregym/sregym-2.0",
         package_ref=ref,
         dataset_task_names=dataset_task_names,
         dataset_exclude_task_names=dataset_exclude_task_names,
