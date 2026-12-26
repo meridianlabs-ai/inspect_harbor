@@ -104,9 +104,11 @@ def harbor_to_compose_config(
 
     Raises:
         ValueError: The task's compose file asks for access that
-            ``compose_allow`` does not grant.
+            ``compose_allow`` does not grant, or the path of the environment
+            directory holds a ``$``.
     """
     env_dir = harbor_task.paths.environment_dir
+    _refuse_dollar_in_path(Path(env_dir))
     compose_yaml_path = env_dir / "docker-compose.yaml"
     env_config = harbor_task.config.environment
 
@@ -419,7 +421,11 @@ def environment_compose_config(
 
     Returns:
         ComposeConfig: A config with one ``default`` service.
+
+    Raises:
+        ValueError: The path of ``env_dir`` holds a ``$``.
     """
+    _refuse_dollar_in_path(env_dir)
     cpus, memory_mb, gpus = effective_resources(
         env_config, override_cpus, override_memory_mb, override_gpus
     )
@@ -512,6 +518,23 @@ def _image_name(harbor_task: HarborTask, service: str | None = None) -> str:
         harbor_task.config.environment.docker_image,
         service,
     )
+
+
+def _refuse_dollar_in_path(directory: Path) -> None:
+    """Stop when the path of an environment directory holds a ``$``.
+
+    The path is written into the compose config, where Compose reads a ``$``
+    as the start of a substitution, so Docker could be given another path.
+    It is not escaped as ``$$``: a sandbox provider that does not run Compose
+    would take both characters as they are.
+
+    Raises:
+        ValueError: The path holds a ``$``.
+    """
+    if "$" in str(directory):
+        raise ValueError(
+            f"The path of a task's directory must not contain '$': {str(directory)!r}"
+        )
 
 
 def _own_image(main_image: Callable[[], str]) -> str | None:
@@ -684,6 +707,10 @@ def _anchor_bind_sources(config: ComposeConfig, environment_dir: Path) -> None:
     left as written. On a Windows host a source that starts with ``/`` is
     handed to Docker as Compose hands it on, without a drive, cleaned as the
     policy cleaned it.
+
+    Raises:
+        ValueError: The environment directory's path holds a ``:`` that would
+            split a short-form mount in another place.
     """
     for service in config.services.values():
         if not service.volumes:
@@ -696,6 +723,11 @@ def _anchor_bind_sources(config: ComposeConfig, environment_dir: Path) -> None:
                 if rest and is_path and "$" not in source:
                     source = _anchor_bind_source(source, environment_dir)
                     mount = ":".join([source, *rest])
+                    if short_form_fields(mount) != [source, *rest]:
+                        raise ValueError(
+                            "A short-form mount cannot name a path that holds "
+                            f"a ':': {source!r}"
+                        )
             elif (
                 mount.type == "bind"
                 and mount.source

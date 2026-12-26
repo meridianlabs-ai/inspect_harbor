@@ -266,9 +266,12 @@ class _TaskPaths:
         """Whether a path resolves under the task.
 
         A path that still holds a ``$``, starts with ``~`` or cannot be
-        followed is not known here and does not count as inside.
+        followed is not known here and does not count as inside. The ``$``
+        may also come from the directory the path is read against.
         """
         if "$" in path or path.startswith("~"):
+            return False
+        if "$" in str(self.clean(path, base)):
             return False
         resolved = self.resolve(path, base)
         return resolved is not None and resolved.is_relative_to(self.root)

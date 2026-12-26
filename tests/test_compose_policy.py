@@ -19,6 +19,7 @@ from inspect_harbor._harbor.compose_policy import (
     parse_compose_allow,
 )
 from inspect_harbor._harbor.converters import harbor_to_compose_config
+from inspect_harbor._harbor.models import EnvironmentConfig
 from inspect_harbor._harbor.task import harbor
 from inspect_harbor._harbor.task_dir import HarborTask
 
@@ -1698,3 +1699,76 @@ def test_harbor_task_parameter_grants_access(task_dir: Path):
     assert len(harbor(path=task_dir, compose_allow="all").dataset) == 1
     with pytest.raises(ValueError, match="unknown grant"):
         harbor(path=task_dir, compose_allow="net-admin")
+
+
+@pytest.mark.parametrize("name", ["${X:+", "pkg.$on.1", "a$", "a$$b"])
+@pytest.mark.parametrize(
+    "service_yaml",
+    [
+        None,
+        "{}",
+        "build: ./}../outside",
+        "{image: a, volumes: ['./}../outside:/m:ro']}",
+        "{image: a, volumes: [{type: bind, source: './}../outside', target: /m,"
+        " read_only: true}]}",
+    ],
+)
+def test_task_directory_whose_path_holds_a_dollar_does_not_load(
+    tmp_path: Path, name: str, service_yaml: str | None
+) -> None:
+    """The path goes into the config, where Compose would expand it."""
+    task = tmp_path / name
+    shutil.copytree(OVERLAY_TASK, task)
+    compose = task / "environment" / "docker-compose.yaml"
+    (task / "environment" / "}.." / "outside").mkdir(parents=True)
+    if service_yaml is None:
+        compose.unlink()
+    else:
+        compose.write_text(
+            yaml.safe_dump({"services": {"main": yaml.safe_load(service_yaml)}}),
+            encoding="utf-8",
+        )
+    with pytest.raises(ValueError, match=r"must not contain '\$'"):
+        harbor_to_compose_config(HarborTask(task), compose_allow=frozenset(["all"]))
+
+
+def test_single_service_config_refuses_a_dollar_in_the_build_directory(
+    tmp_path: Path,
+) -> None:
+    """The config built without a compose file is held to the same rule."""
+    with pytest.raises(ValueError, match=r"must not contain '\$'"):
+        converters.environment_compose_config(
+            tmp_path / "a$b", EnvironmentConfig(), lambda: "tag", network="none"
+        )
+
+
+@pytest.mark.parametrize(
+    "service_yaml", ["build: ./sub", "{image: a, volumes: ['./sub:/m:ro']}"]
+)
+@pytest.mark.parametrize("name,expected", [("a$b", {"host-binds"}), ("ab", set())])
+def test_path_under_a_directory_with_a_dollar_is_not_inside_the_task(
+    tmp_path: Path, service_yaml: str, name: str, expected: set[str]
+) -> None:
+    """The policy judges the whole path that is handed on, not only the task's part."""
+    (tmp_path / name / "sub").mkdir(parents=True)
+    compose = yaml.safe_dump({"services": {"main": yaml.safe_load(service_yaml)}})
+    assert _grants(compose, tmp_path / name) == expected
+
+
+@pytest.mark.skipif(ON_WINDOWS, reason="a Windows file name cannot hold a ':'")
+@pytest.mark.parametrize("mount", ["./data:/m", "./data:/m:ro"])
+def test_short_form_mount_under_a_directory_with_a_colon_does_not_load(
+    tmp_path: Path, mount: str
+) -> None:
+    """Compose would split the mount at the directory's own ``:``."""
+    task = tmp_path / "a:"
+    shutil.copytree(OVERLAY_TASK, task)
+    (task / "environment" / "data").mkdir()
+    allow = frozenset(["host-binds", "image-tags"])
+    compose = yaml.safe_dump({"services": {"main": {"image": "a", "volumes": [mount]}}})
+    with pytest.raises(ValueError, match="short-form mount"):
+        harbor_to_compose_config(_write_compose(task, compose), compose_allow=allow)
+    config = harbor_to_compose_config(
+        _write_compose(task, "services: {main: {build: ./data}}")
+    )
+    assert config.services["main"].build == str(task / "environment" / "data")

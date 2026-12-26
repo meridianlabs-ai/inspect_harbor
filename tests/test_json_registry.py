@@ -6,7 +6,8 @@ from pathlib import Path, PurePosixPath
 
 import httpx
 import pytest
-from inspect_harbor._harbor.git_tasks import GitTaskSpec
+from helpers import make_task
+from inspect_harbor._harbor.git_tasks import GitTaskSpec, target_dir
 from inspect_harbor._harbor.registry import (
     DEFAULT_REGISTRY_URL,
     load_registry,
@@ -246,3 +247,36 @@ async def test_resolve_registry_dataset_uses_default_url() -> None:
     client, seen = _client(json.dumps(REGISTRY).encode())
     assert await resolve_registry_dataset("other@head", client=client) == []
     assert seen == [DEFAULT_REGISTRY_URL]
+
+
+@pytest.mark.parametrize(
+    "toml,expected", [("", "pkg.$on.1"), ('[task]\nname = "org/own"\n', "org/own")]
+)
+def test_registry_task_keeps_a_name_the_cache_directory_cannot_have(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, toml: str, expected: str
+) -> None:
+    """Filters use the registry's name, and so does a task that has none of its own."""
+    url = "https://example.invalid/org/repo"
+    tasks = [
+        {"name": name, "path": f"tasks/{name}", "git_url": url}
+        for name in ("pkg.$on.1", "plain")
+    ]
+    registry = tmp_path / "registry.json"
+    registry.write_text(
+        json.dumps([{"name": "d", "version": "1", "tasks": tasks}]), encoding="utf-8"
+    )
+    monkeypatch.setenv("INSPECT_HARBOR_CACHE_DIR", str(tmp_path / "cache"))
+
+    async def download(specs: list[GitTaskSpec], overwrite: bool) -> list[Path]:
+        return [
+            make_task(target_dir(spec).parent, toml, dirname=target_dir(spec).name)
+            for spec in specs
+        ]
+
+    monkeypatch.setattr("inspect_harbor._harbor.task.download_git_tasks", download)
+    [task] = load_harbor_tasks(
+        dataset_name_version="d@1",
+        registry_path=registry,
+        dataset_task_names=["pkg.$on.*"],
+    )
+    assert (task.name, task.task_dir.name) == (expected, "pkg._on.1")
