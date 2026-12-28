@@ -1022,7 +1022,7 @@ def test_failed_metadata_lookup_skips_new_dataset_and_stops_for_listed(
     older check stops the run first.
     """
     overrides_file = generator_outputs / "overrides.yml"
-    overrides_file.write_text(_LISTED_YML)
+    overrides_file.write_text(_LISTED_YML, encoding="utf-8")
     slugs = {("acme", "one"), ("acme", "two"), ("acme", "new")}
     monkeypatch.setattr(generate_tasks, "list_hub_slugs", lambda: slugs)
     transport = _hub_failing_for(failing)
@@ -1033,7 +1033,9 @@ def test_failed_metadata_lookup_skips_new_dataset_and_stops_for_listed(
 
     if error is None:
         generate_tasks.main()
-        functions = _functions((generator_outputs / "_tasks.py").read_text())
+        functions = _functions(
+            (generator_outputs / "_tasks.py").read_text(encoding="utf-8")
+        )
         assert set(functions) == {"acme_one", "two_bench"}
         assert "acme/new: HTTPStatusError" in capsys.readouterr().err
     else:
@@ -1041,7 +1043,7 @@ def test_failed_metadata_lookup_skips_new_dataset_and_stops_for_listed(
             generate_tasks.main()
         for output in ("_tasks.py", "listing.yml", "registry"):
             assert not (generator_outputs / output).exists()
-    assert overrides_file.read_text() == _LISTED_YML
+    assert overrides_file.read_text(encoding="utf-8") == _LISTED_YML
 
 
 @pytest.mark.parametrize("extra", [0, 1], ids=["at-limit", "over-limit"])
