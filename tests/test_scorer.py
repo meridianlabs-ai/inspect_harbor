@@ -4,6 +4,7 @@ import json
 import logging
 import math
 import os
+import shutil
 import subprocess
 import sys
 from collections.abc import Iterator
@@ -47,6 +48,7 @@ from inspect_harbor._harbor.scorer import (
     VerifierExecError,
     VerifierOutputParseError,
     _parse_reward_file,
+    _run_command,
     _run_test_script,
     _scrub,
     harbor_scorer,
@@ -55,9 +57,17 @@ from inspect_harbor._harbor.scorer import (
 REWARD_TXT = "/logs/verifier/reward.txt"
 REWARD_JSON = "/logs/verifier/reward.json"
 CHMOD_TEST = ["chmod", "+x", "/tests/test.sh"]
+# The command as text: a change to ``_run_command`` has to show up here.
 _RUN_BODY = (
-    "if [ -x /tests/test.sh ]; then /tests/test.sh; else bash /tests/test.sh; fi"
+    "if [ -x /tests/test.sh ]; then "
+    "IFS= read -r _inspect_harbor_first_line < /tests/test.sh; "
+    "case \"$_inspect_harbor_first_line\" in '#!'*) /tests/test.sh ;; "
+    "*) if command -v bash >/dev/null 2>&1; "
+    "then bash -c '\"$0\"' /tests/test.sh; else /tests/test.sh; fi ;; esac; "
+    "else bash /tests/test.sh; fi"
 )
+# Only bash runs this line; dash stops at ``[[``.
+_BASH_ONLY = '[[ -n "$BASH_VERSION" ]] && echo bash'
 # Without a [verifier].user the chmod rides in the same exec as the run.
 RUN_TEST = ["sh", "-c", f"chmod +x /tests/test.sh 2>/dev/null; {_RUN_BODY}"]
 # With one, the chmod is a separate root exec (CHMOD_TEST) like Harbor's.
@@ -1314,6 +1324,70 @@ async def test_harbor_scorer_passes_verifier_user(
             await scorer(mock_state, mock_target)
 
     assert test_exec_kwargs.get("user") == expected_user_kwarg
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or shutil.which("bash") is None,
+    reason="runs the command with a real sh and bash",
+)
+@pytest.mark.parametrize(
+    "lines,executable,expected",
+    [
+        pytest.param(
+            [f"#!{sys.executable}", 'print("the shebang chose")'],
+            True,
+            "the shebang chose",
+            id="shebang",
+        ),
+        pytest.param(
+            ["# a comment", "#!/bin/bash", _BASH_ONLY],
+            True,
+            "bash",
+            id="shebang-not-on-first-line",
+        ),
+        pytest.param([_BASH_ONLY], True, "bash", id="no-shebang"),
+        pytest.param(["#!/bin/sh", _BASH_ONLY], False, "bash", id="not-executable"),
+    ],
+)
+def test_run_command_picks_the_interpreter_harbor_would(
+    tmp_path: Path, lines: list[str], executable: bool, expected: str
+) -> None:
+    """A script the kernel cannot exec runs under bash, as it does under Harbor."""
+    script = tmp_path / "test.sh"
+    script.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+    script.chmod(0o755 if executable else 0o644)
+
+    result = subprocess.run(
+        ["sh", "-c", _run_command(str(script))],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.stdout.strip() == expected, result.stderr
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="runs the command with a real sh")
+def test_run_command_runs_under_sh_where_there_is_no_bash(tmp_path: Path) -> None:
+    """An image without bash still runs a script that has no shebang."""
+    script = tmp_path / "test.sh"
+    script.write_text("echo ok\n", encoding="utf-8", newline="\n")
+    script.chmod(0o755)
+    sh = shutil.which("sh")
+    assert sh is not None
+    # A PATH that holds nothing: ``sh`` finds no bash, as in such an image.
+    no_bash = tmp_path / "bin"
+    no_bash.mkdir()
+
+    result = subprocess.run(
+        [sh, "-c", _run_command(str(script))],
+        env={"PATH": str(no_bash)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert (result.returncode, result.stdout.strip()) == (0, "ok"), result.stderr
 
 
 @pytest.mark.parametrize(
