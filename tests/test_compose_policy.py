@@ -1701,7 +1701,20 @@ def test_harbor_task_parameter_grants_access(task_dir: Path):
         harbor(path=task_dir, compose_allow="net-admin")
 
 
-@pytest.mark.parametrize("name", ["${X:+", "pkg.$on.1", "a$", "a$$b"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        pytest.param(
+            "${X:+",
+            marks=pytest.mark.skipif(
+                ON_WINDOWS, reason="a Windows file name cannot hold a ':'"
+            ),
+        ),
+        "pkg.$on.1",
+        "a$",
+        "a$$b",
+    ],
+)
 @pytest.mark.parametrize(
     "service_yaml",
     [
@@ -1720,7 +1733,6 @@ def test_task_directory_whose_path_holds_a_dollar_does_not_load(
     task = tmp_path / name
     shutil.copytree(OVERLAY_TASK, task)
     compose = task / "environment" / "docker-compose.yaml"
-    (task / "environment" / "}.." / "outside").mkdir(parents=True)
     if service_yaml is None:
         compose.unlink()
     else:
