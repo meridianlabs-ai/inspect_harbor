@@ -561,15 +561,6 @@ featurebench/featurebench-modal:
   function_name: featurebench_modal
   title: FeatureBench (Modal)
 
-frontier-harness-eval/frontier-harness-eval:
-  categories:
-  - Coding
-  - Assistants
-  function_name: frontier_harness_eval
-  title: FrontierHarness Eval
-  repo: https://github.com/frontier-harness-eval/eval
-  desc: 'FrontierHarness Eval: 62 tasks selected from Terminal-Bench (software engineering, systems, security and scientific computing) to compare coding-agent harnesses. Scores are not official Terminal-Bench results; frontier_harness_eval_lite is a 25-task subset.'
-
 frontier-harness-eval/frontier-harness-eval-lite:
   categories:
   - Coding
