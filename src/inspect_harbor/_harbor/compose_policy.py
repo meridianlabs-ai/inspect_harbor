@@ -32,6 +32,12 @@ Design notes:
   (``C:\data``, ``C:/data``) is judged like any other path. Every other such
   source, and all of them on another host, is not one the check can follow,
   so it needs ``docker-socket`` and ``host-binds`` both.
+- Which characters outside ASCII are letters depends on the Unicode version,
+  and Compose's need not be this interpreter's. Where one of them stands alone
+  before a ``:`` in a short-form mount, the split is not taken as known, so
+  the mount needs both grants.
+- Compose ends a field of a short-form mount at a NUL as well as at a ``:``,
+  so a mount with a NUL in it needs both grants.
 - On a Windows host Compose hands a mount source that starts with ``/`` to
   Docker as written, so it names no file the check can look at. It is judged
   by its text: the Docker socket and the directories above it as on any
@@ -100,6 +106,7 @@ import json
 import logging
 import os
 import posixpath
+import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
@@ -180,6 +187,9 @@ _READ_ONLY_RECURSIVE = frozenset({"enabled", "disabled", "readonly"})
 _SHORT_PROPAGATION = frozenset(
     {"shared", "slave", "rshared", "rslave"}
 )  # short-form options other than the private modes
+# One character outside ASCII alone before a ``:`` in a short-form mount, which
+# Compose may read as a drive letter.
+_MAY_BE_DRIVE = re.compile(r"(?:^|:)[^\x00-\x7f]:")
 _INSIDE_NETWORK_MODES = frozenset({"", "bridge", "none", "default"})
 # What a GPU request may say (the NVIDIA runtime's capability names).
 _GPU_CAPABILITIES = frozenset({"gpu", "nvidia", "compute", "utility"})
@@ -767,6 +777,8 @@ def _mount_grants(
         if mount_type != "bind" or not isinstance(source, str):
             return ["host-binds"], ""
     elif isinstance(mount, str):
+        if "\0" in mount or _MAY_BE_DRIVE.search(mount):
+            return unknown, ""  # Compose may split it elsewhere
         fields = short_form_fields(mount)
         if len(fields) < 2:
             # A container path alone is an anonymous volume. With a ``$``
