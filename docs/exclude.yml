@@ -1008,3 +1008,62 @@
 - thinkymachines/honeypot
 - thinkymachines/safe-agent
 - thinkymachines/tml-simuser
+# Every task of these five datasets sets environment_mode = "separate"
+# for its verifier, which needs #187. Remove each once #187 lands and list
+# it with the values given:
+# - taxcalcbench: 51 federal tax returns (tax year 2024)
+#   -> [Finance, Professional], title TaxCalcBench (TY2024). The tasks come
+#   from https://github.com/column-tax/tax-calc-bench; the upload is from a
+#   personal account, so re-check provenance.
+# - taxcalcbench-ty25: 50 federal and state returns (tax year 2025)
+#   -> [Finance, Professional], title TaxCalcBench (TY2025). Same source
+#   and the same re-check.
+# - taxfront-skill: 10 tasks for one tax-filing tool, from the same
+#   account -> [Finance, Professional].
+# - protein-recovery-demo (18 tasks) and protein-recovery-pilot (30 tasks)
+#   -> [Biology, Science]. Their descriptions call them examples for
+#   testing the evaluation software and model integration.
+# Exact slugs.
+- chenyuan99/taxcalcbench
+- chenyuan99/taxcalcbench-ty25
+- chenyuan99/taxfront-skill
+- zhoubay/protein-recovery-demo
+- zhoubay/protein-recovery-pilot
+# These do not load. Revisit each when its reason is solved:
+# - diabetes-ward-v1: 3 long tasks on a simulated hospital ward
+#   -> [Medicine, Assistants], title Diabetes Ward, repo
+#   https://github.com/Axomatic-AI/diabetes-world. Its compose file fails
+#   with "Unknown field: 'logging'", and every task also has a separate
+#   verifier (#187).
+# - netbench-40 (40 networking tasks) and its two tracks netbench-cpu35
+#   (35) and netbench-gpu5 (5) -> [Coding], title NetBench, repo
+#   https://github.com/netbench-ai/netbench. Each fails with
+#   "Unknown field: 'sysctls'" on a compose file. 36 of the 40 tasks
+#   also need compose_allow grants: capabilities and security-opt, and
+#   devices for 28 of them.
+# - netbench-tofino5: 5 switch-programming tasks. It loads only when
+#   P4_RPC_URL and P4_RPC_TOKEN are both set on the host, and its
+#   description says the tasks are replayed on a physical switch.
+# Exact slugs.
+- axomatic/diabetes-ward-v1
+- netbench/netbench-40
+- netbench/netbench-cpu35
+- netbench/netbench-gpu5
+- netbench/netbench-tofino5
+# An upload with no tasks whose description calls it a "visibility
+# fixture"; same class as i17470/* and i3886org/*. Not a benchmark.
+- s51-probe-r72/*
+# The whole RSIBench account: 15 sets (maintainer decision, 2026-12-28).
+# RSIBench is 100 tasks in four domain sets, and each of those five also
+# has a -test and a -train split that together equal it.
+# - RSIBench: 46 of its 100 tasks have a separate verifier (#187).
+# - rsibench-crafted-swe (16 tasks) and rsibench-environment-learning
+#   (30 tasks): every task has a separate verifier.
+# - rsibench-terminal (30 tasks) and rsibench-science (24 tasks) load,
+#   but every instruction.md is byte-identical to one in
+#   terminal-bench/terminal-bench-2-1 or scienceagentbench/scienceagentbench,
+#   which are listed.
+# The publisher's GitHub org has no public repo. When #187 lands, re-check
+# provenance and consider listing RSIBench alone -> [Coding, Science],
+# title RSIBench.
+- rsi-bench/*
