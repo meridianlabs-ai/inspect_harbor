@@ -5,6 +5,7 @@ import logging
 import math
 import os
 import re
+import unicodedata
 from collections.abc import Callable
 from decimal import Decimal
 from pathlib import Path, PurePosixPath
@@ -76,6 +77,13 @@ _BIND_MOUNT_OPTIONS = frozenset(
     {"z", "Z", "shared", "slave", "private", "rshared", "rslave", "rprivate"}
 )
 
+# What an error about such a path says (see ``_build_reads_another_path``).
+_ANOTHER_BUILD_PATH = (
+    "Docker's build would read a path as another path: it, or a directory it "
+    "leads to, holds a template ('%{' or '${'), a character that is not in "
+    "Unicode's composed form or a byte that is not UTF-8"
+)
+
 
 def harbor_to_compose_config(
     harbor_task: HarborTask,
@@ -104,8 +112,9 @@ def harbor_to_compose_config(
 
     Raises:
         ValueError: The task's compose file asks for access that
-            ``compose_allow`` does not grant, or the path of the environment
-            directory holds a ``$``.
+            ``compose_allow`` does not grant, the path of the environment
+            directory holds a ``$``, or Docker's build would read a build
+            path as another one.
     """
     env_dir = harbor_task.paths.environment_dir
     _refuse_dollar_in_path(Path(env_dir))
@@ -179,7 +188,7 @@ def harbor_to_compose_config(
         # ``x-default`` service is the agent's, a service called ``main`` is
         # an ordinary sidecar and stays as written.
         _complete_main_service(default_service, harbor_task)
-    _anchor_build_contexts(compose_config, Path(env_dir))
+    _anchor_build_contexts(compose_config, Path(env_dir), harbor_task.name)
     if compose_dict:
         # A service with a build and a name of its own stores the build under
         # that name. ``main`` may have gained its build just above.
@@ -423,7 +432,8 @@ def environment_compose_config(
         ComposeConfig: A config with one ``default`` service.
 
     Raises:
-        ValueError: The path of ``env_dir`` holds a ``$``.
+        ValueError: The path of ``env_dir`` holds a ``$``, or Docker's build
+            would read it as another path.
     """
     _refuse_dollar_in_path(env_dir)
     cpus, memory_mb, gpus = effective_resources(
@@ -435,16 +445,15 @@ def environment_compose_config(
         if env_config.env and resolve_env
         else None
     )
+    builds = (env_dir / "Dockerfile").exists() and not env_config.docker_image
+    if builds and _build_reads_another_path(str(env_dir)):
+        raise ValueError(f"{_ANOTHER_BUILD_PATH}: {str(env_dir)!r}")
     service = ComposeService(
         # Use prebuilt image if specified, otherwise tag our build output
         # with a deterministic name derived from its content.
         image=env_config.docker_image or image_tag(),
         # Use Dockerfile if it exists and no prebuilt image specified
-        build=(
-            ComposeBuild(context=str(env_dir))
-            if (env_dir / "Dockerfile").exists() and not env_config.docker_image
-            else None
-        ),
+        build=ComposeBuild(context=str(env_dir)) if builds else None,
         cpus=cpus,
         mem_limit=f"{memory_mb}m" if memory_mb is not None else None,
         command="tail -f /dev/null",
@@ -535,6 +544,49 @@ def _refuse_dollar_in_path(directory: Path) -> None:
         raise ValueError(
             f"The path of a task's directory must not contain '$': {str(directory)!r}"
         )
+
+
+def _build_reads_another_path(path: str) -> bool:
+    """Whether Docker's build may open another path than the one it is given.
+
+    Compose follows the symlinks of the directory a Dockerfile is in and hands
+    the result to Buildx Bake, so the real path of each directory on the way
+    is held to the same rule as the path itself. Bake reads ``${`` as a
+    template too. In the path as given, a ``$`` is the policy's to judge.
+    """
+    if _bake_changes(path):
+        return True
+    if "$" in path or not os.path.isabs(path):
+        return False
+    for directory in (Path(path), *Path(path).parents):
+        try:
+            real = os.path.realpath(directory)
+        except (OSError, ValueError):
+            continue  # Docker cannot open it either
+        if "${" in real or _bake_changes(real):
+            return True
+    return False
+
+
+def _bake_changes(path: str) -> bool:
+    """Whether Buildx Bake, which Compose builds through, changes a path.
+
+    Bake reads ``%{`` as a template and puts a path in Unicode's composed form
+    (NFC). A character this Python does not know may have a composed form in
+    a newer Unicode version. A byte that is not UTF-8, which Python holds as a
+    lone surrogate, reaches Bake as U+FFFD. A path whose composed form opens
+    the same file is not another one, as on a file system that does not tell
+    the two forms apart.
+    """
+    if "%{" in path or any(unicodedata.category(c) in ("Cn", "Cs") for c in path):
+        return True
+    composed = unicodedata.normalize("NFC", path)
+    if composed == path:
+        return False
+    try:
+        return not os.path.samefile(composed, path)
+    except (OSError, ValueError):
+        return True
 
 
 def _own_image(main_image: Callable[[], str]) -> str | None:
@@ -664,7 +716,9 @@ def _complete_main_service(main: ComposeService, harbor_task: HarborTask) -> Non
             main.init = True
 
 
-def _anchor_build_contexts(config: ComposeConfig, environment_dir: Path) -> None:
+def _anchor_build_contexts(
+    config: ComposeConfig, environment_dir: Path, task_name: str
+) -> None:
     """Resolve relative build contexts against the task's environment directory.
 
     Harbor runs compose with the environment directory as the project
@@ -677,18 +731,34 @@ def _anchor_build_contexts(config: ComposeConfig, environment_dir: Path) -> None
     strings handed on are the ones the compose policy judged. URLs, ``git@``
     remotes, paths that start with ``~`` and paths that still hold a
     ``${VAR}`` are left as written.
+
+    Raises:
+        ValueError: Docker's build would read a path as another one. The path
+            is left out of the error: it may hold values from the host.
     """
-    for service in config.services.values():
+    for name, service in config.services.items():
+        paths: list[str] = []
         if isinstance(service.build, str):
             service.build = _anchor_build_context(service.build, environment_dir)
+            paths.append(service.build)
         elif service.build is not None:
             service.build.context = _anchor_build_context(
                 service.build.context or ".", environment_dir
             )
+            paths.append(service.build.context)
             dockerfile = service.build.dockerfile
             if dockerfile and "$" not in dockerfile and not dockerfile.startswith("~"):
                 # Read against the context, so cleaned but not anchored.
-                service.build.dockerfile = os.path.normpath(dockerfile)
+                dockerfile = service.build.dockerfile = os.path.normpath(dockerfile)
+            if dockerfile:
+                paths.append(
+                    os.path.normpath(os.path.join(service.build.context, dockerfile))
+                )
+        if any(_build_reads_another_path(path) for path in paths):
+            raise ValueError(
+                f"{task_name!r}: {_ANOTHER_BUILD_PATH}, in the `build` of "
+                f"service {name!r}"
+            )
 
 
 def _anchor_bind_sources(config: ComposeConfig, environment_dir: Path) -> None:
@@ -710,24 +780,31 @@ def _anchor_bind_sources(config: ComposeConfig, environment_dir: Path) -> None:
 
     Raises:
         ValueError: The environment directory's path holds a ``:`` that would
-            split a short-form mount in another place.
+            split a short-form mount in another place. The source is left out
+            of the error: it may hold values from the host.
     """
-    for service in config.services.values():
+    own_path = str(environment_dir)
+    own_path_splits = short_form_fields(f"{own_path}:/") != [own_path, "/"]
+    for name, service in config.services.items():
         if not service.volumes:
             continue
         anchored: list[str | ComposeVolumeMount] = []
         for mount in service.volumes:
             if isinstance(mount, str):
+                # ``${CONTEXT_DIR}`` is filled in by now, so a mount that used it
+                # is already split at the directory's own ``:``.
+                split_elsewhere = own_path_splits and own_path in mount
                 source, *rest = short_form_fields(mount)
                 is_path = source.startswith((".", "/")) or is_drive_path(source)
                 if rest and is_path and "$" not in source:
                     source = _anchor_bind_source(source, environment_dir)
                     mount = ":".join([source, *rest])
-                    if short_form_fields(mount) != [source, *rest]:
-                        raise ValueError(
-                            "A short-form mount cannot name a path that holds "
-                            f"a ':': {source!r}"
-                        )
+                    split_elsewhere |= short_form_fields(mount) != [source, *rest]
+                if split_elsewhere:
+                    raise ValueError(
+                        "A short-form mount cannot name a path that holds a "
+                        f"':', in the `volumes` of service {name!r}"
+                    )
             elif (
                 mount.type == "bind"
                 and mount.source

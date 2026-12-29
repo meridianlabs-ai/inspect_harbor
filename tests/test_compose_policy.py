@@ -1805,19 +1805,148 @@ def test_path_under_a_directory_with_a_dollar_is_not_inside_the_task(
 
 
 @pytest.mark.skipif(ON_WINDOWS, reason="a Windows file name cannot hold a ':'")
-@pytest.mark.parametrize("mount", ["./data:/m", "./data:/m:ro"])
+@pytest.mark.parametrize(
+    "mount",
+    [
+        "./data:/m",
+        "./data:/m:ro",
+        "${CONTEXT_DIR}/data:/m",
+        "${CONTEXT_DIR}/../environment/data:/m:ro",
+        "./${HOST_VALUE}:/m:ro",
+    ],
+)
 def test_short_form_mount_under_a_directory_with_a_colon_does_not_load(
-    tmp_path: Path, mount: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mount: str
 ) -> None:
     """Compose would split the mount at the directory's own ``:``."""
+    monkeypatch.setenv("HOST_VALUE", "value-from-the-host")
     task = tmp_path / "a:"
     shutil.copytree(OVERLAY_TASK, task)
     (task / "environment" / "data").mkdir()
     allow = frozenset(["host-binds", "image-tags"])
     compose = yaml.safe_dump({"services": {"main": {"image": "a", "volumes": [mount]}}})
-    with pytest.raises(ValueError, match="short-form mount"):
+    with pytest.raises(ValueError, match="short-form mount") as refused:
         harbor_to_compose_config(_write_compose(task, compose), compose_allow=allow)
+    assert "value-from-the-host" not in str(refused.value)
     config = harbor_to_compose_config(
         _write_compose(task, "services: {main: {build: ./data}}")
     )
     assert config.services["main"].build == str(task / "environment" / "data")
+
+
+_UP = "%{ if true }..%{ endif }"
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        f"./{_UP}/{_UP}/outside",
+        "./%%{x",
+        "./${HOST_VALUE}",
+        {"context": f"./{_UP}"},
+        {"context": ".", "dockerfile": f"{_UP}/Dockerfile"},
+        "./e\u0301",
+        {"context": ".", "dockerfile": "e\u0301"},
+        {"context": ".", "dockerfile": "$$x/%{x/Dockerfile"},
+        "./\u0378",
+    ],
+)
+def test_build_path_that_docker_would_read_as_another_does_not_load(
+    task_dir: Path, monkeypatch: pytest.MonkeyPatch, build: object
+) -> None:
+    """The build opens the path Bake makes of it, not the one that was judged."""
+    monkeypatch.setenv("HOST_VALUE", "%{value-from-the-host")
+    compose = yaml.safe_dump({"services": {"main": {"build": build}}})
+    task = _write_compose(task_dir, compose)
+    for allow in (frozenset[str](), parse_compose_allow("all")):
+        with pytest.raises(ValueError, match="as another path") as refused:
+            harbor_to_compose_config(task, compose_allow=allow)
+        assert "value-from-the-host" not in str(refused.value)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "%{x",
+        "${x",
+        "e\u0301",
+        pytest.param(
+            "\udcff",  # the byte 0xff
+            marks=pytest.mark.skipif(
+                sys.platform != "linux", reason="needs file names of any bytes"
+            ),
+        ),
+    ],
+)
+@pytest.mark.parametrize(
+    "build",
+    ["./link", {"context": ".", "dockerfile": "link/D"}, None],
+    ids=["context", "dockerfile", "environment"],
+)
+def test_link_to_a_directory_that_docker_would_read_as_another_does_not_load(
+    task_dir: Path, name: str, build: object
+) -> None:
+    """Compose hands the build the real path of the directory of a Dockerfile."""
+    environment = task_dir / "environment"
+    if build is None:
+        environment.rename(task_dir / name)
+        environment.symlink_to(task_dir / name)
+        (environment / "docker-compose.yaml").unlink(missing_ok=True)
+        task = HarborTask(task_dir)
+    else:
+        (environment / name).mkdir()
+        # The file is a link to a plain name, so only its directory shows it.
+        (environment / "file").write_text("FROM scratch\n", encoding="utf-8")
+        (environment / name / "D").symlink_to(environment / "file")
+        (environment / "link").symlink_to(environment / name)
+        compose = yaml.safe_dump({"services": {"main": {"build": build}}})
+        task = _write_compose(task_dir, compose)
+    with pytest.raises(ValueError, match="as another path"):
+        harbor_to_compose_config(task)
+
+
+def test_link_to_a_plain_directory_of_the_task_can_be_built(task_dir: Path) -> None:
+    """A symlink is no reason to refuse a build."""
+    environment = task_dir / "environment"
+    (environment / "link").symlink_to(environment / "data")
+    compose = yaml.safe_dump({"services": {"main": {"build": "./link"}}})
+    config = harbor_to_compose_config(_write_compose(task_dir, compose))
+    assert config.services["main"].build == str(environment / "link")
+
+
+@pytest.mark.parametrize("name", ["a%b", "a{b", "\u00e9"])
+def test_build_path_that_docker_reads_as_written_loads(
+    task_dir: Path, name: str
+) -> None:
+    """Only what Bake changes is refused."""
+    compose = yaml.safe_dump({"services": {"main": {"build": f"./{name}"}}})
+    config = harbor_to_compose_config(_write_compose(task_dir, compose))
+    assert config.services["main"].build == str(task_dir / "environment" / name)
+
+
+def test_decomposed_name_of_a_file_docker_also_finds_loads(task_dir: Path) -> None:
+    """As on a file system where both forms name one file."""
+    environment = task_dir / "environment"
+    (environment / "e\u0301").mkdir()
+    if not (environment / "\u00e9").exists():
+        (environment / "\u00e9").symlink_to(environment / "e\u0301")
+    compose = yaml.safe_dump({"services": {"main": {"build": "./e\u0301"}}})
+    assert harbor_to_compose_config(_write_compose(task_dir, compose))
+
+
+def test_build_directory_that_docker_would_read_as_another_does_not_load(
+    tmp_path: Path,
+) -> None:
+    """The task's own directory is held to it where an image is built from it."""
+    directory = tmp_path / "a%{b"
+    directory.mkdir()
+    (directory / "Dockerfile").write_text("FROM scratch\n", encoding="utf-8")
+
+    def convert(env_config: EnvironmentConfig) -> object:
+        return converters.environment_compose_config(
+            directory, env_config, lambda: "tag", network="none"
+        )
+
+    with pytest.raises(ValueError, match="as another path"):
+        convert(EnvironmentConfig())
+    assert convert(EnvironmentConfig(docker_image="python:3.12"))
