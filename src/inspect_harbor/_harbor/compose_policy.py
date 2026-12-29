@@ -66,6 +66,9 @@ Design notes:
 - A build context written as a URL or a ``git@`` remote is handed on as
   written. It is not a path the check can follow, so it is not known to stay
   inside the task and needs ``host-binds``.
+- Docker's build may read a build path as another one, so a path in the task
+  that is not plain (see ``is_plain_build_path``) is not known to stay inside
+  it and needs ``host-binds`` too.
 - Booleans are read as Inspect's compose model reads them, so ``privileged:
   "yes"`` is privileged.
 - The rules read mappings, lists, text, numbers, booleans, nulls and dates.
@@ -131,7 +134,8 @@ COMPOSE_GRANTS: dict[str, str] = {
     ),
     "host-binds": (
         "mounts of paths outside the task, writable mounts of the task's own "
-        "files, `env_file`, and build inputs outside the task"
+        "files, `env_file`, and build inputs outside the task or with a path "
+        "that Docker's build could read as another one"
     ),
     "external-resources": (
         "external networks and volumes, ones with a fixed `name` or "
@@ -203,6 +207,11 @@ _FILLED_IN = ", as the environment fills it in"
 _NOT_FOUND = ", source not found in the task"
 # Added to a mount whose source Compose has yet to fill in.
 _NOT_KNOWN = ", source not known while a `$` is left in it"
+# Added to a build with a path that Docker's build may read as another one.
+_MAY_CHANGE = (
+    ", a path in it is not plain ASCII or holds `%{` or `${`, so Docker's build "
+    "could read it as another path"
+)
 _DOCKER_SOCKETS = ("/var/run/docker.sock", "/run/docker.sock")
 # How much of a value a refusal quotes.
 _SHOWN_LENGTH = 120
@@ -267,6 +276,17 @@ class _TaskPaths:
         except (OSError, ValueError):
             return None
 
+    def build_keeps(self, path: Path) -> bool:
+        """Whether Docker's build opens a cleaned path as it is written.
+
+        Only the part inside the task is judged: the converter answers for
+        the path of the task itself.
+        """
+        for directory in (self.base.parent, self.root):
+            if path.is_relative_to(directory):
+                return is_plain_build_path(path.relative_to(directory))
+        return is_plain_build_path(path)
+
     def exists(self, path: str) -> bool:
         """Whether a path names something that is there now."""
         resolved = self.resolve(path)
@@ -285,6 +305,17 @@ class _TaskPaths:
             return False
         resolved = self.resolve(path, base)
         return resolved is not None and resolved.is_relative_to(self.root)
+
+
+def is_plain_build_path(path: Path) -> bool:
+    """Whether a path holds only what Docker's build is known to keep.
+
+    Compose builds through Buildx Bake, which reads ``%{`` and ``${`` as
+    templates and rewrites some characters outside ASCII.
+    """
+    text = str(path)
+    plain = text.isascii() and text.isprintable()
+    return plain and "%{" not in text and "${" not in text
 
 
 def parse_compose_allow(value: object) -> frozenset[str]:
@@ -638,8 +669,8 @@ def _service_refusals(
 ) -> list[Refusal]:
     found: list[Refusal] = []
 
-    def refuse(key: str, grant: str | None) -> None:
-        what = _as_written(key, shown, service[key])
+    def refuse(key: str, grant: str | None, note: str = "") -> None:
+        what = _as_written(key, shown, service[key]) + note
         found.append(Refusal(where, what, grant, name, key))
 
     for key in _UNSUPPORTED_SERVICE:
@@ -690,8 +721,9 @@ def _service_refusals(
         for key in _UNSUPPORTED_BUILD:
             if isinstance(build, Mapping) and key in build:
                 found.append(Refusal(where, f"`build.{key}`", None, name, "build"))
-        if _build_reads_outside_task(build, paths):
-            refuse("build", "host-binds")
+        note = _build_grant_note(build, paths)
+        if note is not None:
+            refuse("build", "host-binds", note)
 
     mounts = _listed(service.get("volumes"))
     shown_mounts = _listed(shown.get("volumes"))
@@ -737,20 +769,35 @@ def _as_written(key: str, shown: Mapping[str, Any], resolved: Any) -> str:
     return text + _FILLED_IN if _differs(shown[key], resolved) else text
 
 
-def _build_reads_outside_task(build: Any, paths: _TaskPaths) -> bool:
-    """Whether a build's context or Dockerfile is a host path outside the task."""
+def _build_grant_note(build: Any, paths: _TaskPaths) -> str | None:
+    """Whether a build may read a path outside the task.
+
+    Compose hands the build the context as written, and the Dockerfile as the
+    real path of its directory with the file's name as written.
+
+    Returns:
+        ``None`` when the build reads the task's own files. Otherwise what
+        the refusal adds: nothing for a path outside the task, or that
+        Docker's build could read a path in the task as another one.
+    """
     if isinstance(build, Mapping):
         context, dockerfile = build.get("context"), build.get("dockerfile")
     else:
         context, dockerfile = build, None
     context_text = _text(context) if context else "."
     if _is_url_context(context_text):
-        return True
+        return ""
     context_text = build_path_on_this_host(context_text)
     if not paths.inside(context_text):
-        return True
+        return ""
     context_dir = paths.clean(context_text)
-    return bool(dockerfile) and not paths.inside(_text(dockerfile), context_dir)
+    if dockerfile and not paths.inside(_text(dockerfile), context_dir):
+        return ""
+    given = paths.clean(_text(dockerfile or "Dockerfile"), context_dir)
+    followed = Path(os.path.realpath(given.parent)) / given.name
+    if all(paths.build_keeps(path) for path in (context_dir, given, followed)):
+        return None
+    return _MAY_CHANGE
 
 
 def _mount_grants(

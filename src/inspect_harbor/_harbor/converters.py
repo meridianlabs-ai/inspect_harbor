@@ -39,6 +39,7 @@ from inspect_harbor._harbor.compose_policy import (
     image_tag_refusal,
     is_docker_host_path,
     is_drive_path,
+    is_plain_build_path,
     short_form_fields,
 )
 from inspect_harbor._harbor.models import (
@@ -78,11 +79,11 @@ _BIND_MOUNT_OPTIONS = frozenset(
     {"z", "Z", "shared", "slave", "private", "rshared", "rslave", "rprivate"}
 )
 
-# What an error about such a path says (see ``_build_reads_another_path``).
+# What an error about such a directory says (see ``_refuse_rewritten_directory``).
 _ANOTHER_BUILD_PATH = (
-    "Docker's build could read a path as another path. A build path, and the "
-    "directory it leads to, may hold only printable ASCII characters inside the "
-    "task, and nowhere '%{', '${' or a character that Docker's build rewrites"
+    "Docker's build could read the path of the environment directory as another "
+    "path. It must not hold '%{', '${' or a character that Docker's build rewrites, "
+    "and a link in the task must lead to a name in printable ASCII"
 )
 # Buildx Bake inserts a character into a run of combining marks after this many.
 _MAX_COMBINING_MARKS = 30
@@ -116,8 +117,8 @@ def harbor_to_compose_config(
     Raises:
         ValueError: The task's compose file asks for access that
             ``compose_allow`` does not grant, the path of the environment
-            directory holds a ``$``, or Docker's build would read a build
-            path as another one.
+            directory holds a ``$``, or Docker's build would read the path
+            of a directory it builds from as another one.
     """
     env_dir = harbor_task.paths.environment_dir
     _refuse_dollar_in_path(Path(env_dir))
@@ -191,7 +192,7 @@ def harbor_to_compose_config(
         # ``x-default`` service is the agent's, a service called ``main`` is
         # an ordinary sidecar and stays as written.
         _complete_main_service(default_service, harbor_task)
-    _anchor_build_contexts(compose_config, Path(env_dir), harbor_task.name)
+    _anchor_build_contexts(compose_config, Path(env_dir))
     if compose_dict:
         # A service with a build and a name of its own stores the build under
         # that name. ``main`` may have gained its build just above.
@@ -449,8 +450,8 @@ def environment_compose_config(
         else None
     )
     builds = (env_dir / "Dockerfile").exists() and not env_config.docker_image
-    if builds and _build_reads_another_path(str(env_dir), None, env_dir):
-        raise ValueError(f"{_ANOTHER_BUILD_PATH}: {str(env_dir)!r}")
+    if builds:
+        _refuse_rewritten_directory(env_dir)
     service = ComposeService(
         # Use prebuilt image if specified, otherwise tag our build output
         # with a deterministic name derived from its content.
@@ -549,81 +550,44 @@ def _refuse_dollar_in_path(directory: Path) -> None:
         )
 
 
-def _build_reads_another_path(
-    context: str, dockerfile: str | None, environment_dir: Path
-) -> bool:
-    """Whether Docker's build may open another path than the one it is given.
+def _refuse_rewritten_directory(environment_dir: Path) -> None:
+    """Stop when Docker's build may read an environment directory as another one.
 
-    Compose builds through Buildx Bake, which changes some paths. Bake gets
-    the context as it is given, and the Dockerfile as the real path of its
-    directory with the file's name as given.
+    Compose hands the build a context as it is given, and a Dockerfile by the
+    real path of its directory. The runner chooses where the task is, so that
+    path may hold other languages and is refused only for what Bake is known
+    to change. The compose policy judges the paths in the task.
+
+    Raises:
+        ValueError: Bake may change the path or the real path.
     """
-    given = os.path.normpath(os.path.join(context, dockerfile or "Dockerfile"))
-    followed = _follow_dockerfile_directory(given)
-    # ``${`` is a template for Bake, as ``%{`` is. Compose makes one of ``$${``.
-    if "${" in (followed or "") or any(
-        "\0{" in path.replace("$$", "\0") for path in (context, given)
-    ):
-        return True
-    return any(
-        _bake_may_change(path, environment_dir)
-        for path in (context, given, followed)
-        if path is not None
-    )
-
-
-def _follow_dockerfile_directory(path: str) -> str | None:
-    """A Dockerfile's path as Compose hands it on, as far as it is known here.
-
-    Compose reads ``$$`` as ``$``. At a component with any other ``$`` the path
-    stops being known, and the real path of the directory before it is given.
-    """
-    known: list[str] = []
-    for part in Path(path).parts:
-        if "$" in part.replace("$$", ""):
-            directory, name = known, ""
-            break
-        known.append(part.replace("$$", "$"))
-    else:
-        directory, name = known[:-1], known[-1]
-    if not directory or not os.path.isabs(directory[0]):
-        return None
-    try:
-        return os.path.join(os.path.realpath(os.path.join(*directory)), name)
-    except (OSError, ValueError):
-        return None  # Docker cannot open it either
-
-
-def _bake_may_change(path: str, environment_dir: Path) -> bool:
-    """Whether Bake may change a path.
-
-    The part of a path inside the task, or inside the directory that its
-    ``environment/`` leads to, is the task's to choose, so it holds only
-    characters Bake is known to keep. The rest is the runner's, and is refused
-    only for what Bake is known to change.
-    """
-    for root in (environment_dir.parent, Path(os.path.realpath(environment_dir))):
-        if Path(path).is_relative_to(root):
-            inside = str(Path(path).relative_to(root))
-            if not (inside.isascii() and inside.isprintable()) or "%{" in inside:
-                return True
-            path = str(root)
-    return _bake_changes(path)
+    real = Path(os.path.realpath(environment_dir))
+    task_dir = environment_dir.parent
+    # A link inside the task leads to a name the task chose.
+    own_name = real.relative_to(task_dir) if real.is_relative_to(task_dir) else None
+    if own_name is not None and not is_plain_build_path(own_name):
+        raise ValueError(f"{_ANOTHER_BUILD_PATH}: {str(real)!r}")
+    for path in (str(environment_dir), str(real)):
+        if _bake_changes(path):
+            raise ValueError(f"{_ANOTHER_BUILD_PATH}: {path!r}")
 
 
 def _bake_changes(path: str) -> bool:
     """Whether Bake is known to change a path.
 
-    Bake reads ``%{`` as a template and puts a path in Unicode's composed form
-    (NFC), with two differences from Python's: it inserts a U+034F into a long
-    run of combining marks, and it can take a character above U+FFFF for
-    another one when a mark follows. A character this Python does not know may
-    have a composed form in a newer Unicode version. A byte that is not UTF-8,
-    which Python holds as a lone surrogate, reaches Bake as U+FFFD. A path
-    whose composed form opens the same file is not another one, as on a file
-    system that does not tell the two forms apart.
+    Compose builds through Buildx Bake, which reads ``%{`` and ``${`` as
+    templates and puts a path in Unicode's composed form (NFC), with two
+    differences from Python's: it inserts a U+034F into a long run of combining
+    marks, and it can take a character above U+FFFF for another one when a mark
+    follows. A character this Python does not know may have a composed form in
+    a newer Unicode version. A byte that is not UTF-8, which Python holds as a
+    lone surrogate, reaches Bake as U+FFFD. A path whose composed form opens
+    the same file is not another one, as on a file system that does not tell
+    the two forms apart.
     """
-    if "%{" in path or any(unicodedata.category(c) in ("Cn", "Cs") for c in path):
+    if "%{" in path or "${" in path:
+        return True
+    if any(unicodedata.category(c) in ("Cn", "Cs") for c in path):
         return True
     if any(a > "\uffff" and _combines(b) for a, b in itertools.pairwise(path)):
         return True
@@ -782,9 +746,7 @@ def _complete_main_service(main: ComposeService, harbor_task: HarborTask) -> Non
             main.init = True
 
 
-def _anchor_build_contexts(
-    config: ComposeConfig, environment_dir: Path, task_name: str
-) -> None:
+def _anchor_build_contexts(config: ComposeConfig, environment_dir: Path) -> None:
     """Resolve relative build contexts against the task's environment directory.
 
     Harbor runs compose with the environment directory as the project
@@ -799,10 +761,11 @@ def _anchor_build_contexts(
     ``${VAR}`` are left as written.
 
     Raises:
-        ValueError: Docker's build would read a path as another one. The path
-            is left out of the error: it may hold values from the host.
+        ValueError: A context or Dockerfile is in the task, and Docker's build
+            may read the environment directory's path as another one.
     """
-    for name, service in config.services.items():
+    own = (environment_dir.parent, os.path.realpath(environment_dir))
+    for service in config.services.values():
         if service.build is None:
             continue
         dockerfile: str | None = None
@@ -817,12 +780,11 @@ def _anchor_build_contexts(
             dockerfile = service.build.dockerfile
             if dockerfile and "$" not in dockerfile and not dockerfile.startswith("~"):
                 # Read against the context, so cleaned but not anchored.
-                dockerfile = service.build.dockerfile = os.path.normpath(dockerfile)
-        if _build_reads_another_path(context, dockerfile, environment_dir):
-            raise ValueError(
-                f"{task_name!r}: {_ANOTHER_BUILD_PATH}, in the `build` of "
-                f"service {name!r}"
-            )
+                service.build.dockerfile = os.path.normpath(dockerfile)
+        given = os.path.normpath(os.path.join(context, dockerfile or "Dockerfile"))
+        reads = (Path(context), Path(given))
+        if any(path.is_relative_to(directory) for path in reads for directory in own):
+            _refuse_rewritten_directory(environment_dir)
 
 
 def _anchor_bind_sources(
