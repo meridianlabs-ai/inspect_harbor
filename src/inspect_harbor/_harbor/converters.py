@@ -1,6 +1,7 @@
 """Converters for Harbor tasks to Inspect AI structures."""
 
 import functools
+import itertools
 import logging
 import math
 import os
@@ -79,10 +80,12 @@ _BIND_MOUNT_OPTIONS = frozenset(
 
 # What an error about such a path says (see ``_build_reads_another_path``).
 _ANOTHER_BUILD_PATH = (
-    "Docker's build would read a path as another path: it, or a directory it "
-    "leads to, holds a template ('%{' or '${'), a character that is not in "
-    "Unicode's composed form or a byte that is not UTF-8"
+    "Docker's build could read a path as another path. A build path, and the "
+    "directory it leads to, may hold only printable ASCII characters inside the "
+    "task, and nowhere '%{', '${' or a character that Docker's build rewrites"
 )
+# Buildx Bake inserts a character into a run of combining marks after this many.
+_MAX_COMBINING_MARKS = 30
 
 
 def harbor_to_compose_config(
@@ -295,7 +298,7 @@ def harbor_to_compose_config(
         )
     # After the log mounts are volumes: what is left with a relative source
     # is a path in the task.
-    _anchor_bind_sources(compose_config, Path(env_dir))
+    _anchor_bind_sources(compose_config, Path(env_dir), harbor_task.name)
 
     return compose_config
 
@@ -446,7 +449,7 @@ def environment_compose_config(
         else None
     )
     builds = (env_dir / "Dockerfile").exists() and not env_config.docker_image
-    if builds and _build_reads_another_path(str(env_dir)):
+    if builds and _build_reads_another_path(str(env_dir), None, env_dir):
         raise ValueError(f"{_ANOTHER_BUILD_PATH}: {str(env_dir)!r}")
     service = ComposeService(
         # Use prebuilt image if specified, otherwise tag our build output
@@ -546,40 +549,89 @@ def _refuse_dollar_in_path(directory: Path) -> None:
         )
 
 
-def _build_reads_another_path(path: str) -> bool:
+def _build_reads_another_path(
+    context: str, dockerfile: str | None, environment_dir: Path
+) -> bool:
     """Whether Docker's build may open another path than the one it is given.
 
-    Compose follows the symlinks of the directory a Dockerfile is in and hands
-    the result to Buildx Bake, so the real path of each directory on the way
-    is held to the same rule as the path itself. Bake reads ``${`` as a
-    template too. In the path as given, a ``$`` is the policy's to judge.
+    Compose builds through Buildx Bake, which changes some paths. Bake gets
+    the context as it is given, and the Dockerfile as the real path of its
+    directory with the file's name as given.
     """
-    if _bake_changes(path):
+    given = os.path.normpath(os.path.join(context, dockerfile or "Dockerfile"))
+    followed = _follow_dockerfile_directory(given)
+    # ``${`` is a template for Bake, as ``%{`` is. Compose makes one of ``$${``.
+    if "${" in (followed or "") or any(
+        "\0{" in path.replace("$$", "\0") for path in (context, given)
+    ):
         return True
-    if "$" in path or not os.path.isabs(path):
-        return False
-    for directory in (Path(path), *Path(path).parents):
-        try:
-            real = os.path.realpath(directory)
-        except (OSError, ValueError):
-            continue  # Docker cannot open it either
-        if "${" in real or _bake_changes(real):
-            return True
-    return False
+    return any(
+        _bake_may_change(path, environment_dir)
+        for path in (context, given, followed)
+        if path is not None
+    )
+
+
+def _follow_dockerfile_directory(path: str) -> str | None:
+    """A Dockerfile's path as Compose hands it on, as far as it is known here.
+
+    Compose reads ``$$`` as ``$``. At a component with any other ``$`` the path
+    stops being known, and the real path of the directory before it is given.
+    """
+    known: list[str] = []
+    for part in Path(path).parts:
+        if "$" in part.replace("$$", ""):
+            directory, name = known, ""
+            break
+        known.append(part.replace("$$", "$"))
+    else:
+        directory, name = known[:-1], known[-1]
+    if not directory or not os.path.isabs(directory[0]):
+        return None
+    try:
+        return os.path.join(os.path.realpath(os.path.join(*directory)), name)
+    except (OSError, ValueError):
+        return None  # Docker cannot open it either
+
+
+def _bake_may_change(path: str, environment_dir: Path) -> bool:
+    """Whether Bake may change a path.
+
+    The part of a path inside the task, or inside the directory that its
+    ``environment/`` leads to, is the task's to choose, so it holds only
+    characters Bake is known to keep. The rest is the runner's, and is refused
+    only for what Bake is known to change.
+    """
+    for root in (environment_dir.parent, Path(os.path.realpath(environment_dir))):
+        if Path(path).is_relative_to(root):
+            inside = str(Path(path).relative_to(root))
+            if not (inside.isascii() and inside.isprintable()) or "%{" in inside:
+                return True
+            path = str(root)
+    return _bake_changes(path)
 
 
 def _bake_changes(path: str) -> bool:
-    """Whether Buildx Bake, which Compose builds through, changes a path.
+    """Whether Bake is known to change a path.
 
     Bake reads ``%{`` as a template and puts a path in Unicode's composed form
-    (NFC). A character this Python does not know may have a composed form in
-    a newer Unicode version. A byte that is not UTF-8, which Python holds as a
-    lone surrogate, reaches Bake as U+FFFD. A path whose composed form opens
-    the same file is not another one, as on a file system that does not tell
-    the two forms apart.
+    (NFC), with two differences from Python's: it inserts a U+034F into a long
+    run of combining marks, and it can take a character above U+FFFF for
+    another one when a mark follows. A character this Python does not know may
+    have a composed form in a newer Unicode version. A byte that is not UTF-8,
+    which Python holds as a lone surrogate, reaches Bake as U+FFFD. A path
+    whose composed form opens the same file is not another one, as on a file
+    system that does not tell the two forms apart.
     """
     if "%{" in path or any(unicodedata.category(c) in ("Cn", "Cs") for c in path):
         return True
+    if any(a > "\uffff" and _combines(b) for a, b in itertools.pairwise(path)):
+        return True
+    marks = 0
+    for character in unicodedata.normalize("NFKD", path):
+        marks = marks + 1 if _combines(character) else 0
+        if marks > _MAX_COMBINING_MARKS:
+            return True
     composed = unicodedata.normalize("NFC", path)
     if composed == path:
         return False
@@ -587,6 +639,20 @@ def _bake_changes(path: str) -> bool:
         return not os.path.samefile(composed, path)
     except (OSError, ValueError):
         return True
+
+
+def _combines(character: str) -> bool:
+    """Whether a character may combine with the one before it.
+
+    The vowels and final consonants of Hangul do so as marks do. A variation
+    selector, as after an emoji, does not.
+    """
+    if "\ufe00" <= character <= "\ufe0f":
+        return False
+    return (
+        unicodedata.category(character).startswith("M")
+        or "\u1160" <= character <= "\u11ff"
+    )
 
 
 def _own_image(main_image: Callable[[], str]) -> str | None:
@@ -737,31 +803,31 @@ def _anchor_build_contexts(
             is left out of the error: it may hold values from the host.
     """
     for name, service in config.services.items():
-        paths: list[str] = []
+        if service.build is None:
+            continue
+        dockerfile: str | None = None
         if isinstance(service.build, str):
-            service.build = _anchor_build_context(service.build, environment_dir)
-            paths.append(service.build)
-        elif service.build is not None:
-            service.build.context = _anchor_build_context(
+            context = _anchor_build_context(service.build, environment_dir)
+            service.build = context
+        else:
+            context = _anchor_build_context(
                 service.build.context or ".", environment_dir
             )
-            paths.append(service.build.context)
+            service.build.context = context
             dockerfile = service.build.dockerfile
             if dockerfile and "$" not in dockerfile and not dockerfile.startswith("~"):
                 # Read against the context, so cleaned but not anchored.
                 dockerfile = service.build.dockerfile = os.path.normpath(dockerfile)
-            if dockerfile:
-                paths.append(
-                    os.path.normpath(os.path.join(service.build.context, dockerfile))
-                )
-        if any(_build_reads_another_path(path) for path in paths):
+        if _build_reads_another_path(context, dockerfile, environment_dir):
             raise ValueError(
                 f"{task_name!r}: {_ANOTHER_BUILD_PATH}, in the `build` of "
                 f"service {name!r}"
             )
 
 
-def _anchor_bind_sources(config: ComposeConfig, environment_dir: Path) -> None:
+def _anchor_bind_sources(
+    config: ComposeConfig, environment_dir: Path, task_name: str
+) -> None:
     """Resolve relative bind sources against the task's environment directory.
 
     A task mounts its own files with a relative source (``./setup.json``),
@@ -802,8 +868,8 @@ def _anchor_bind_sources(config: ComposeConfig, environment_dir: Path) -> None:
                     split_elsewhere |= short_form_fields(mount) != [source, *rest]
                 if split_elsewhere:
                     raise ValueError(
-                        "A short-form mount cannot name a path that holds a "
-                        f"':', in the `volumes` of service {name!r}"
+                        f"{task_name!r}: a short-form mount cannot name a path that "
+                        f"holds a ':', in the `volumes` of service {name!r}"
                     )
             elif (
                 mount.type == "bind"
