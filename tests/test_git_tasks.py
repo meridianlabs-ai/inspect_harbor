@@ -753,7 +753,7 @@ async def test_name_that_compose_would_expand_is_not_the_cache_directory(
     tmp_path: Path,
 ) -> None:
     """The cache path is free of Compose syntax, and the task keeps its name."""
-    name = "pkg.$on.${X-1}"
+    name = "pkg.$on.${X-1}.\u00e9"
     repo_dir = tmp_path / "repo"
     repo_dir.mkdir()
     _git("init", "-q", "-b", "main", cwd=repo_dir)
@@ -775,7 +775,7 @@ async def test_name_that_compose_would_expand_is_not_the_cache_directory(
         task_git_url=f"file://{repo_dir}",
     )
     assert task.name == name
-    assert task.task_dir.name == "pkg._on.__X-1_"
+    assert task.task_dir.name == "pkg._on.__X-1_._"
     assert task.instruction == "first"
 
 

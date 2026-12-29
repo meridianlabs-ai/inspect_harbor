@@ -645,9 +645,9 @@ def _combines(character: str) -> bool:
     """Whether a character may combine with the one before it.
 
     The vowels and final consonants of Hangul do so as marks do. A variation
-    selector, as after an emoji, does not.
+    selector, as after an emoji or an ideograph, does not.
     """
-    if "\ufe00" <= character <= "\ufe0f":
+    if "\ufe00" <= character <= "\ufe0f" or "\U000e0100" <= character <= "\U000e01ef":
         return False
     return (
         unicodedata.category(character).startswith("M")

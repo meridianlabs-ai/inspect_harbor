@@ -1946,6 +1946,7 @@ _COMPOSED, _DECOMPOSED = "\u00e9", "e\u0301"
         ("\U00011f01\u0301", False),
         ("\U0001f5c2\ufe0f\U0001f916", True),
         ("\u0939\u093f\u0928\u094d\u0926\u0940", True),
+        ("\U00020bb7\U000e0100", True),
         ("a%{b", False),
         ("\u0378", False),
         pytest.param(
