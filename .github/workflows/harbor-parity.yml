@@ -57,7 +57,7 @@ jobs:
         # LiteLLM tree (openai<3) that the adapter exists to avoid. An unlocked
         # install ignores the project's uv settings and its exclude-newer
         # window, so "latest" really is the newest stable release on PyPI.
-        uses: meridianlabs-ai/actions/install-python-dependencies@6fe6acfaeb946d22dd4fb673c744a3591eab0d91 # main
+        uses: meridianlabs-ai/actions/install-python-dependencies@888b8de00efe3afd755b66d88f6933635ce56e64 # main
         with:
           versions: unlocked
           python-version: ${{ matrix.python-version }}
