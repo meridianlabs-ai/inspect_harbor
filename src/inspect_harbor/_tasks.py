@@ -28,7 +28,7 @@ def enterprise_bench_l1_l2_bench(
     r"""Enterprise-Bench (L1-L2): DevRev's enterprise agent benchmark — answering L1/L2 support-tier questions (ticket SLAs, triage, customer-account data) over fragmented enterprise systems.
 
     Slug: Enterprise-Bench/l1-l2-bench
-    Latest digest: sha256:834e40f54800287c913cebc9fa8e8273292940436168a56c1c5c72ff8a687e8d
+    Latest digest: sha256:62835328993a7e6f43d49b92717a2f38f4f9dccf3da943b3f7113254554deacf
     """
     return _harbor_base(
         package_name="Enterprise-Bench/l1-l2-bench",
@@ -2257,39 +2257,6 @@ def featurebench_modal(
 
 
 @task
-def frontier_harness_eval(
-    ref: str = "latest",
-    dataset_task_names: list[str] | None = None,
-    dataset_exclude_task_names: list[str] | None = None,
-    n_tasks: int | None = None,
-    overwrite_cache: bool = False,
-    sandbox_env_name: str = "docker",
-    override_cpus: int | None = None,
-    override_memory_mb: int | None = None,
-    override_gpus: int | None = None,
-    compose_allow: str | list[str] | None = None,
-) -> Task:
-    r"""FrontierHarness Eval: 62 tasks selected from Terminal-Bench (software engineering, systems, security and scientific computing) to compare coding-agent harnesses. Scores are not official Terminal-Bench results; frontier_harness_eval_lite is a 25-task subset.
-
-    Slug: frontier-harness-eval/frontier-harness-eval
-    Latest digest: sha256:9236400fc1a6619eb72a663445c580417be9bbbab32f816c7dff76d0a96ab24a
-    """
-    return _harbor_base(
-        package_name="frontier-harness-eval/frontier-harness-eval",
-        package_ref=ref,
-        dataset_task_names=dataset_task_names,
-        dataset_exclude_task_names=dataset_exclude_task_names,
-        n_tasks=n_tasks,
-        overwrite_cache=overwrite_cache,
-        sandbox_env_name=sandbox_env_name,
-        override_cpus=override_cpus,
-        override_memory_mb=override_memory_mb,
-        override_gpus=override_gpus,
-        compose_allow=compose_allow,
-    )
-
-
-@task
 def frontier_harness_eval_lite(
     ref: str = "latest",
     dataset_task_names: list[str] | None = None,
@@ -2302,7 +2269,7 @@ def frontier_harness_eval_lite(
     override_gpus: int | None = None,
     compose_allow: str | list[str] | None = None,
 ) -> Task:
-    r"""A 25-task subset of FrontierHarness Eval: Terminal-Bench software-engineering and system tasks (gRPC servers, package builds, data recovery, security fixes) used to compare coding-agent harnesses.
+    r"""25 tasks from the first revision of FrontierHarness Eval: Terminal-Bench software-engineering and system tasks (gRPC servers, package builds, data recovery, security fixes) used to compare coding-agent harnesses.
 
     Slug: frontier-harness-eval/frontier-harness-eval-lite
     Latest digest: sha256:0919628f073a5e596e75361b3a1426c0dc9e4c76540487c5454c120463338463
@@ -2903,6 +2870,39 @@ def swe_rebench_07_2026(
     """
     return _harbor_base(
         package_name="ibragim-badertdinov/swe-rebench-07-2026",
+        package_ref=ref,
+        dataset_task_names=dataset_task_names,
+        dataset_exclude_task_names=dataset_exclude_task_names,
+        n_tasks=n_tasks,
+        overwrite_cache=overwrite_cache,
+        sandbox_env_name=sandbox_env_name,
+        override_cpus=override_cpus,
+        override_memory_mb=override_memory_mb,
+        override_gpus=override_gpus,
+        compose_allow=compose_allow,
+    )
+
+
+@task
+def swe_rebench_11_2026(
+    ref: str = "latest",
+    dataset_task_names: list[str] | None = None,
+    dataset_exclude_task_names: list[str] | None = None,
+    n_tasks: int | None = None,
+    overwrite_cache: bool = False,
+    sandbox_env_name: str = "docker",
+    override_cpus: int | None = None,
+    override_memory_mb: int | None = None,
+    override_gpus: int | None = None,
+    compose_allow: str | list[str] | None = None,
+) -> Task:
+    r"""100 repository-level tasks from the November 2026 SWE-rebench leaderboard snapshot
+
+    Slug: ibragim-badertdinov/swe-rebench-11-2026
+    Latest digest: sha256:58c2bb6710562a4119e047595137af7a6014039987820d204dcfb3cf734e0021
+    """
+    return _harbor_base(
+        package_name="ibragim-badertdinov/swe-rebench-11-2026",
         package_ref=ref,
         dataset_task_names=dataset_task_names,
         dataset_exclude_task_names=dataset_exclude_task_names,
@@ -5266,6 +5266,39 @@ def skill2env_lite(
 
 
 @task
+def skill2env_mid(
+    ref: str = "latest",
+    dataset_task_names: list[str] | None = None,
+    dataset_exclude_task_names: list[str] | None = None,
+    n_tasks: int | None = None,
+    overwrite_cache: bool = False,
+    sandbox_env_name: str = "docker",
+    override_cpus: int | None = None,
+    override_memory_mb: int | None = None,
+    override_gpus: int | None = None,
+    compose_allow: str | list[str] | None = None,
+) -> Task:
+    r"""4,983 skill2env tasks sized for mid-size models
+
+    Slug: skill2env/skill2env-mid
+    Latest digest: sha256:cf4e5e964c5b8bf5b87469355e6807673f2623223ea988b7b5995ec3a4b33384
+    """
+    return _harbor_base(
+        package_name="skill2env/skill2env-mid",
+        package_ref=ref,
+        dataset_task_names=dataset_task_names,
+        dataset_exclude_task_names=dataset_exclude_task_names,
+        n_tasks=n_tasks,
+        overwrite_cache=overwrite_cache,
+        sandbox_env_name=sandbox_env_name,
+        override_cpus=override_cpus,
+        override_memory_mb=override_memory_mb,
+        override_gpus=override_gpus,
+        compose_allow=compose_allow,
+    )
+
+
+@task
 def sldbench(
     ref: str = "latest",
     dataset_task_names: list[str] | None = None,
@@ -5351,6 +5384,39 @@ def snowflake_labs_data_eng_bench(
     """
     return _harbor_base(
         package_name="snowflake-labs/data-eng-bench",
+        package_ref=ref,
+        dataset_task_names=dataset_task_names,
+        dataset_exclude_task_names=dataset_exclude_task_names,
+        n_tasks=n_tasks,
+        overwrite_cache=overwrite_cache,
+        sandbox_env_name=sandbox_env_name,
+        override_cpus=override_cpus,
+        override_memory_mb=override_memory_mb,
+        override_gpus=override_gpus,
+        compose_allow=compose_allow,
+    )
+
+
+@task
+def sregym_2_0(
+    ref: str = "latest",
+    dataset_task_names: list[str] | None = None,
+    dataset_exclude_task_names: list[str] | None = None,
+    n_tasks: int | None = None,
+    overwrite_cache: bool = False,
+    sandbox_env_name: str = "docker",
+    override_cpus: int | None = None,
+    override_memory_mb: int | None = None,
+    override_gpus: int | None = None,
+    compose_allow: str | list[str] | None = None,
+) -> Task:
+    r"""SREGym 2.0: diagnose and fix injected failures in live Kubernetes applications. Each task runs a Kubernetes cluster inside its container, so it loads only with compose_allow=capabilities,security-opt.
+
+    Slug: sregym/sregym-2.0
+    Latest digest: sha256:f6ee9614ec26c90e7560992b487086cad135d69ac46b5f368821da0cff9d6426
+    """
+    return _harbor_base(
+        package_name="sregym/sregym-2.0",
         package_ref=ref,
         dataset_task_names=dataset_task_names,
         dataset_exclude_task_names=dataset_exclude_task_names,
