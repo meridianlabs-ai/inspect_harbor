@@ -67,8 +67,8 @@ Design notes:
   written. It is not a path the check can follow, so it is not known to stay
   inside the task and needs ``host-binds``.
 - Docker's build may read a build path as another one, so a path in the task
-  that is not plain (see ``is_plain_build_path``) is not known to stay inside
-  it and needs ``host-binds`` too.
+  of a form it may rewrite (see ``build_keeps_name``) is not known to
+  stay inside it and needs ``host-binds`` too.
 - Booleans are read as Inspect's compose model reads them, so ``privileged:
   "yes"`` is privileged.
 - The rules read mappings, lists, text, numbers, booleans, nulls and dates.
@@ -105,11 +105,13 @@ Design notes:
 - The check is the same for every task source and sandbox provider.
 """
 
+import itertools
 import json
 import logging
 import os
 import posixpath
 import re
+import unicodedata
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
@@ -209,9 +211,14 @@ _NOT_FOUND = ", source not found in the task"
 _NOT_KNOWN = ", source not known while a `$` is left in it"
 # Added to a build with a path that Docker's build may read as another one.
 _MAY_CHANGE = (
-    ", a path in it is not plain ASCII or holds `%{` or `${`, so Docker's build "
-    "could read it as another path"
+    ", a path in it holds `%{`, `${` or a character that Docker's build may "
+    "rewrite, so it could read it as another path"
 )
+# Unicode categories Docker's build is not known to keep: control characters,
+# unassigned ones, private use, and bytes that are not UTF-8.
+_NOT_KEPT = frozenset({"Cc", "Cn", "Co", "Cs"})
+# It inserts a character into a run of combining marks after this many.
+_MAX_COMBINING_MARKS = 30
 _DOCKER_SOCKETS = ("/var/run/docker.sock", "/run/docker.sock")
 # How much of a value a refusal quotes.
 _SHOWN_LENGTH = 120
@@ -277,15 +284,14 @@ class _TaskPaths:
             return None
 
     def build_keeps(self, path: Path) -> bool:
-        """Whether Docker's build opens a cleaned path as it is written.
+        """Whether Docker's build does not read a cleaned path as another one.
 
         Only the part inside the task is judged: the converter answers for
         the path of the task itself.
         """
-        for directory in (self.base.parent, self.root):
-            if path.is_relative_to(directory):
-                return is_plain_build_path(path.relative_to(directory))
-        return is_plain_build_path(path)
+        task_dir = self.base.parent
+        inside = path.relative_to(task_dir) if path.is_relative_to(task_dir) else path
+        return build_keeps_name(inside)
 
     def exists(self, path: str) -> bool:
         """Whether a path names something that is there now."""
@@ -307,15 +313,24 @@ class _TaskPaths:
         return resolved is not None and resolved.is_relative_to(self.root)
 
 
-def is_plain_build_path(path: Path) -> bool:
-    """Whether a path holds only what Docker's build is known to keep.
+def build_keeps_name(path: Path | str) -> bool:
+    """Whether a path is of a form that Docker's build does not read as another.
 
     Compose builds through Buildx Bake, which reads ``%{`` and ``${`` as
-    templates and rewrites some characters outside ASCII.
+    templates and puts text in Unicode's composed form (NFC). It inserts a
+    character into a long run of combining marks, and it can take a character
+    above U+FFFF for another one. So the path has to be composed already, hold
+    no such run, and hold only characters up to U+FFFF that are assigned and
+    are not control characters.
     """
     text = str(path)
-    plain = text.isascii() and text.isprintable()
-    return plain and "%{" not in text and "${" not in text
+    if "%{" in text or "${" in text or not unicodedata.is_normalized("NFC", text):
+        return False
+    if any(c > "\uffff" or unicodedata.category(c) in _NOT_KEPT for c in text):
+        return False
+    decomposed = unicodedata.normalize("NFKD", text)
+    runs = itertools.groupby(decomposed, _combines)
+    return all(len(list(run)) <= _MAX_COMBINING_MARKS for marks, run in runs if marks)
 
 
 def parse_compose_allow(value: object) -> frozenset[str]:
@@ -959,6 +974,17 @@ def _is_short_form_path(source: str) -> bool:
 def _is_windows_path(source: str) -> bool:
     """Whether Compose reads a source as a Windows drive or network path."""
     return source.startswith(r"\\") or (source[:1].isalpha() and source[1:2] == ":")
+
+
+def _combines(character: str) -> bool:
+    """Whether a character may combine with the one before it.
+
+    The vowels and final consonants of Hangul do so as marks do.
+    """
+    return (
+        unicodedata.category(character).startswith("M")
+        or "\u1160" <= character <= "\u11ff"
+    )
 
 
 def _is_url_context(context: str) -> bool:
