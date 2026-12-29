@@ -1067,3 +1067,23 @@
 # provenance and consider listing RSIBench alone -> [Coding, Science],
 # title RSIBench.
 - rsi-bench/*
+# From the nightly run of 2026-12-29 (maintainer decision, 2026-12-29):
+# - fresh-bugfix-sample: 10 bug-fix tasks from Go, Python and TypeScript
+#   repositories. It loads, and no task has a separate verifier. Excluded
+#   on provenance: the publisher's GitHub org was created on 2026-12-27
+#   and has one public repo. Re-check provenance before listing
+#   -> [Coding].
+# - robot-programs: 3 tasks in which the agent writes a Python program for
+#   a simulated robot station -> [Coding, Physics]. It does not load: its
+#   compose file sets a build `args` key, which the loader rejects, as for
+#   ternfield/workplace-jobs above. Every task also has a separate
+#   verifier (#187) and declares MCP servers.
+# Exact slugs.
+- safesightanalytics/fresh-bugfix-sample
+- ternfield/robot-programs
+# Published on 2026-12-29 after that run. All 35 tasks (flight control,
+# navigation and exploration) have a separate verifier, which needs #187.
+# Revisit once #187 lands -> [Coding, Physics], title FlightCode-Bench,
+# repo https://github.com/InfronAI/FlightBench.
+# Exact slug.
+- infronai/FlightCode-Bench
