@@ -155,12 +155,13 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$OUT"
-          # The branch's tip on GitHub, which the action fetched and built on.
-          old=$(git ls-remote origin "refs/heads/$BRANCH" | cut -f1)
-          new=$(git rev-parse -q --verify "refs/heads/$BRANCH" || true)
-          if [ -z "$new" ] || [ "$new" = "$old" ]; then
+          # The action pushes only when it made a commit.
+          new=$(git ls-remote .coverage-data.git "refs/heads/$BRANCH" | cut -f1)
+          if [ -z "$new" ]; then
             echo unchanged > "$OUT/status"
           else
+            # The tip the action built on. GitHub's may have moved on since.
+            old=$(git rev-parse -q --verify "$new^" || true)
             git bundle create "$OUT/data.bundle" "refs/heads/$BRANCH" ${old:+"^$old"}
             echo changed > "$OUT/status"
           fi
@@ -218,6 +219,13 @@ jobs:
           set -euo pipefail
           if [ "$(cat coverage-data/status)" != changed ]; then
             echo "The coverage data did not change."
+            exit 0
+          fi
+          # Give way if main already has a newer commit. Two runs close together
+          # could otherwise race, or the older one could finish last.
+          main=$(git ls-remote --exit-code "$ORIGIN" refs/heads/main | cut -f1)
+          if [ "$main" != "$GITHUB_SHA" ]; then
+            echo "::notice::Main has a newer commit, so this run does not update the coverage data."
             exit 0
           fi
           git init -q --bare data.git
