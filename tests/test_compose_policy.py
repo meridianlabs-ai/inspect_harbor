@@ -20,7 +20,7 @@ from inspect_harbor._harbor.compose_policy import (
 )
 from inspect_harbor._harbor.converters import harbor_to_compose_config
 from inspect_harbor._harbor.models import EnvironmentConfig
-from inspect_harbor._harbor.task import harbor
+from inspect_harbor._harbor.task import harbor, load_harbor_tasks
 from inspect_harbor._harbor.task_dir import HarborTask
 
 OVERLAY_TASK = Path(__file__).parent / "fixtures" / "overlay_task"
@@ -1856,6 +1856,7 @@ _NOT_KEPT = [
     "a%{b",
     _DECOMPOSED,
     "x" + "\u0301" * 31,
+    _COMPOSED + "\u0301" * 30,
     "x" + "\u102e" * 31,
     "x" + "\u1161" * 31,
     "x" + "\u3133" * 31,
@@ -1952,7 +1953,7 @@ def test_link_to_a_plain_directory_of_the_task_can_be_built(task_dir: Path) -> N
 def test_build_path_that_docker_reads_as_written_loads(
     task_dir: Path, name: str
 ) -> None:
-    """Only what Bake changes is refused."""
+    """Names in several languages need no grant."""
     compose = yaml.safe_dump({"services": {"main": {"build": f"./{name}"}}})
     config = harbor_to_compose_config(_write_compose(task_dir, compose))
     assert config.services["main"].build == str(task_dir / "environment" / name)
@@ -1989,22 +1990,19 @@ def test_name_of_a_task_directory_is_one_docker_keeps(
     assert harbor_to_compose_config(prebuilt)
 
 
-@pytest.mark.parametrize(
-    "name,loads",
-    [("\U0001e900\U0001e944", True), ("\U0001f916", True), ("a%{b", False)],
-)
-def test_directory_above_a_task_may_have_any_name_but_a_template(
-    tmp_path: Path, name: str, loads: bool
+def test_task_that_a_dataset_links_to_is_judged_by_its_whole_path(
+    tmp_path: Path,
 ) -> None:
-    """The runner chooses where a task is."""
-    task = tmp_path / name / "task"
+    """The dataset's author chose the names above it, and a sibling may lead outside."""
+    dataset = tmp_path / "dataset"
+    task = dataset / "more" / _DECOMPOSED / "task"
     shutil.copytree(OVERLAY_TASK, task)
-    harbor_task = _write_compose(task, "services: {main: {build: .}}")
-    if loads:
-        assert harbor_to_compose_config(harbor_task)
-    else:
+    _write_compose(task, "services: {main: {build: .}}")
+    (dataset / "task").symlink_to(task)
+    (loaded,) = load_harbor_tasks(path=dataset)
+    for allow in (frozenset[str](), parse_compose_allow("all")):
         with pytest.raises(ValueError, match="this directory's path"):
-            harbor_to_compose_config(harbor_task)
+            harbor_to_compose_config(loaded, compose_allow=allow)
 
 
 def test_task_directory_is_judged_when_a_build_enters_it_through_a_link(
@@ -2111,7 +2109,7 @@ def test_environment_that_links_to_a_name_in_the_task(
 @pytest.mark.parametrize(
     "where,leads_to,loads",
     [
-        ("\U0001f916", "b", True),
+        ("\U0001f916", "b", False),
         ("a", _COMPOSED, True),
         ("a%{b", "b", False),
         ("a", "a%{b", False),
@@ -2131,8 +2129,10 @@ def test_both_paths_of_a_linked_environment_are_judged(
     if loads:
         assert harbor_to_compose_config(harbor_task)
     else:
-        with pytest.raises(ValueError, match="this directory's path"):
+        with pytest.raises(ValueError, match="this directory's path") as refused:
             harbor_to_compose_config(harbor_task)
+        name = leads_to if where == "a" else where
+        assert f"/{name}/" in str(refused.value)
 
 
 @pytest.mark.parametrize(
@@ -2245,21 +2245,3 @@ def test_dockerfile_may_be_a_link_to_a_file_of_any_name(task_dir: Path) -> None:
     build = {"context": ".", "dockerfile": "D"}
     compose = yaml.safe_dump({"services": {"main": {"build": build}}})
     assert harbor_to_compose_config(_write_compose(task_dir, compose))
-
-
-def test_build_directory_that_docker_would_read_as_another_does_not_load(
-    tmp_path: Path,
-) -> None:
-    """The task's own directory is held to it where an image is built from it."""
-    directory = tmp_path / "a%{b"
-    directory.mkdir()
-    (directory / "Dockerfile").write_text("FROM scratch\n", encoding="utf-8")
-
-    def convert(env_config: EnvironmentConfig) -> object:
-        return converters.environment_compose_config(
-            directory, env_config, lambda: "tag", network="none"
-        )
-
-    with pytest.raises(ValueError, match="as another path"):
-        convert(EnvironmentConfig())
-    assert convert(EnvironmentConfig(docker_image="python:3.12"))

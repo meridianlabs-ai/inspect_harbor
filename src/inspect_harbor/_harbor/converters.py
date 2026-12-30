@@ -30,6 +30,7 @@ from inspect_ai.util._sandbox.compose import (
 from inspect_harbor._harbor.compose_policy import (
     Refusal,
     allows_everything,
+    build_keeps_directory,
     build_keeps_name,
     build_path_on_this_host,
     clean_docker_host_path,
@@ -433,8 +434,7 @@ def environment_compose_config(
         ComposeConfig: A config with one ``default`` service.
 
     Raises:
-        ValueError: The path of ``env_dir`` holds a ``$``, or Docker's build
-            would read it as another path.
+        ValueError: The path of ``env_dir`` holds a ``$``.
     """
     _refuse_dollar_in_path(env_dir)
     cpus, memory_mb, gpus = effective_resources(
@@ -447,8 +447,6 @@ def environment_compose_config(
         else None
     )
     builds = (env_dir / "Dockerfile").exists() and not env_config.docker_image
-    if builds:
-        _refuse_rewritten_directory(env_dir)
     service = ComposeService(
         # Use prebuilt image if specified, otherwise tag our build output
         # with a deterministic name derived from its content.
@@ -550,20 +548,16 @@ def _refuse_dollar_in_path(directory: Path) -> None:
 def _refuse_rewritten_directory(build_dir: Path) -> None:
     """Stop when Docker's build may read a directory of a task as another one.
 
-    Compose hands the build a context as it is given, and a Dockerfile by the
-    real path of its directory. The runner chooses the directories above the
-    task, so only a template is refused in their names. The name of the
-    task's own directory, and where a link leads, may be the choice of the
-    task's author. The compose policy judges the paths in the task.
+    The whole path is judged. Its names above the task may be the choice of
+    the task's author too: a local dataset can hold a link to a task.
 
     Raises:
         ValueError: The path, or the real path, may be read as another one.
     """
-    above = build_dir.parent.parent
-    for path in (build_dir, Path(os.path.realpath(build_dir))):
-        chosen = path.relative_to(above) if path.is_relative_to(above) else path
-        if "%{" in str(path) or not build_keeps_name(chosen):
-            raise ValueError(f"{_ANOTHER_BUILD_PATH}: {str(path)!r}")
+    if not build_keeps_directory(build_dir):
+        real = os.path.realpath(build_dir)
+        shown = real if build_keeps_name(build_dir) else str(build_dir)
+        raise ValueError(f"{_ANOTHER_BUILD_PATH}: {shown!r}")
 
 
 def _own_image(main_image: Callable[[], str]) -> str | None:

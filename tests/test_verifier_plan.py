@@ -20,6 +20,7 @@ from inspect_harbor._harbor.paths import environment_content_hash
 from inspect_harbor._harbor.task_dir import HarborTask
 from inspect_harbor._harbor.verifier_plan import (
     ALLOW_UNENFORCED_ALLOWLIST_ENV_VAR,
+    REFUSAL_BUILD_PATH,
     REFUSAL_CPUS,
     REFUSAL_MISSING_TEST_SCRIPT,
     REFUSAL_NO_IMAGE,
@@ -796,6 +797,21 @@ def test_refusals_are_recorded_not_raised(
     task = _task(tmp_path, toml, files=files, remove=remove)
     assert _plan(task).refusals == refusals
     # Nothing acts on refusals yet: the sample is still built.
+    assert harbor_task_to_sample(task).metadata is not None
+
+
+@pytest.mark.parametrize("name,kept", [("caf\u00e9", True), ("cafe\u0301", False)])
+@pytest.mark.parametrize("verifier_image", ["", 'docker_image = "python:3.12"\n'])
+def test_build_directory_docker_would_read_as_another_is_a_refusal(
+    tmp_path: Path, name: str, kept: bool, verifier_image: str
+) -> None:
+    """The task loads: its agent runs a prebuilt image, so only ``tests/`` is built."""
+    (tmp_path / name).mkdir()
+    toml = '[environment]\ndocker_image = "python:3.12"\n'
+    toml += f"[verifier.environment]\ncpus = 1\n{verifier_image}"
+    task = _task(tmp_path / name, toml, files={"tests/Dockerfile": "FROM scratch\n"})
+    expected = [] if kept or verifier_image else [REFUSAL_BUILD_PATH]
+    assert _plan(task).refusals == expected
     assert harbor_task_to_sample(task).metadata is not None
 
 

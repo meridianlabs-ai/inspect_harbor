@@ -283,16 +283,6 @@ class _TaskPaths:
         except (OSError, ValueError):
             return None
 
-    def build_keeps(self, path: Path) -> bool:
-        """Whether Docker's build does not read a cleaned path as another one.
-
-        Only the part inside the task is judged: the converter answers for
-        the path of the task itself.
-        """
-        task_dir = self.base.parent
-        inside = path.relative_to(task_dir) if path.is_relative_to(task_dir) else path
-        return build_keeps_name(inside)
-
     def exists(self, path: str) -> bool:
         """Whether a path names something that is there now."""
         resolved = self.resolve(path)
@@ -331,6 +321,15 @@ def build_keeps_name(path: Path | str) -> bool:
     decomposed = unicodedata.normalize("NFKD", text)
     runs = itertools.groupby(decomposed, _combines)
     return all(len(list(run)) <= _MAX_COMBINING_MARKS for marks, run in runs if marks)
+
+
+def build_keeps_directory(directory: Path) -> bool:
+    """Whether Docker's build does not read a directory as another one.
+
+    Compose hands the build a context as it is given, and a Dockerfile by the
+    real path of its directory.
+    """
+    return build_keeps_name(directory) and build_keeps_name(os.path.realpath(directory))
 
 
 def parse_compose_allow(value: object) -> frozenset[str]:
@@ -810,7 +809,7 @@ def _build_grant_note(build: Any, paths: _TaskPaths) -> str | None:
         return ""
     given = paths.clean(_text(dockerfile or "Dockerfile"), context_dir)
     followed = Path(os.path.realpath(given.parent)) / given.name
-    if all(paths.build_keeps(path) for path in (context_dir, given, followed)):
+    if all(build_keeps_name(path) for path in (context_dir, given, followed)):
         return None
     return _MAY_CHANGE
 

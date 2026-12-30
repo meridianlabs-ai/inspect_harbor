@@ -89,6 +89,7 @@ from typing import Any, Literal
 import yaml
 from pydantic import BaseModel, Field
 
+from inspect_harbor._harbor.compose_policy import build_keeps_directory
 from inspect_harbor._harbor.converters import (
     effective_resources,
     environment_compose_config,
@@ -133,6 +134,10 @@ REFUSAL_UNREADABLE_BUILD_DIR = (
     "tag the image"
 )
 """Prefix of the refusal; the stored entry ends with ``: <error>``."""
+REFUSAL_BUILD_PATH = (
+    "Docker's build could read the path of the directory the verifier's image is "
+    "built from as another path; rename the directory"
+)
 REFUSAL_CPUS = "the verifier environment's cpus value is too large to use"
 REFUSAL_NO_IMAGE = (
     "the verifier has no image to run: no docker_image is set and the "
@@ -426,6 +431,8 @@ def resolve_verifier_plan(
         refusals.append(REFUSAL_WINDOWS)
     if cpus_refused:
         refusals.append(REFUSAL_CPUS)
+    if builds_image and not build_keeps_directory(build_dir):
+        refusals.append(REFUSAL_BUILD_PATH)
     if tag_failure is not None:
         refusals.append(tag_failure)
     elif not service.image and compose_refusal is None:

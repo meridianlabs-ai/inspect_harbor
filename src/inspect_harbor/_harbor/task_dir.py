@@ -27,7 +27,8 @@ class HarborTask:
         task_dir: Absolute path to the task directory.
         paths: Conventional file locations inside ``task_dir``.
         config: The parsed ``task.toml``.
-        name: ``[task].name`` when present, else the directory name.
+        name: ``[task].name`` when present, else the directory name. A task
+            fetched from git keeps the name its directory has in the repository.
         instruction: Contents of ``instruction.md`` with canary lines removed
             (empty for multi-step tasks, which inspect_harbor does not run).
     """
