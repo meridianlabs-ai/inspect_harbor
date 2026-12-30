@@ -1815,19 +1815,25 @@ def test_path_under_a_directory_with_a_dollar_is_not_inside_the_task(
         "./${HOST_VALUE}:/m:ro",
     ],
 )
+@pytest.mark.parametrize("allow", [set(), {"host-binds", "image-tags"}])
 def test_short_form_mount_under_a_directory_with_a_colon_does_not_load(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mount: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mount: str, allow: set[str]
 ) -> None:
-    """Compose would split the mount at the directory's own ``:``."""
+    """Compose would split the mount at the directory's own ``:``.
+
+    No grant helps, so the error is the same without one and names none.
+    """
     monkeypatch.setenv("HOST_VALUE", "value-from-the-host")
     task = tmp_path / "a:"
     shutil.copytree(OVERLAY_TASK, task)
     (task / "environment" / "data").mkdir()
-    allow = frozenset(["host-binds", "image-tags"])
     compose = yaml.safe_dump({"services": {"main": {"image": "a", "volumes": [mount]}}})
     with pytest.raises(ValueError, match="overlay-task.*short-form mount") as refused:
-        harbor_to_compose_config(_write_compose(task, compose), compose_allow=allow)
+        harbor_to_compose_config(
+            _write_compose(task, compose), compose_allow=frozenset(allow)
+        )
     assert "value-from-the-host" not in str(refused.value)
+    assert "grant" not in str(refused.value)
     config = harbor_to_compose_config(
         _write_compose(task, "services: {main: {build: ./data}}")
     )
@@ -2139,6 +2145,21 @@ def test_build_path_that_enters_the_task_through_a_link_is_judged_whole(
     (task_dir.parent / name).symlink_to(task_dir / "environment")
     compose = yaml.safe_dump({"services": {"main": {"build": f"../../{name}"}}})
     assert _grants(compose, task_dir / "environment") == expected
+
+
+@pytest.mark.parametrize("build", ["../../link", "../link", "/${CONTEXT_DIR}"])
+def test_task_directory_is_judged_when_a_build_enters_it_by_another_path(
+    tmp_path: Path, build: str
+) -> None:
+    """The build is judged by where it leads, not by how it is written."""
+    task = tmp_path / _DECOMPOSED
+    shutil.copytree(OVERLAY_TASK, task)
+    for link in (tmp_path / "link", task / "link"):
+        link.symlink_to(task / "environment")
+    compose = yaml.safe_dump({"services": {"main": {"build": build}}})
+    harbor_task = _write_compose(task, compose)
+    with pytest.raises(ValueError, match="this directory's path"):
+        harbor_to_compose_config(harbor_task)
 
 
 @pytest.mark.parametrize(

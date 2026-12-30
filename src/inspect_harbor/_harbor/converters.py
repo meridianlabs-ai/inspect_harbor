@@ -219,6 +219,8 @@ def harbor_to_compose_config(
         compose_config,
         main=default_service if default_name == MAIN_SERVICE_NAME else None,
     )
+    # First, because no grant lifts it, and the policy would name one.
+    _refuse_split_mounts(compose_config, Path(env_dir), harbor_task.name)
     enforce_compose_policy(
         harbor_task.name, _handed_on(refusals, judged, compose_config), compose_allow
     )
@@ -294,7 +296,7 @@ def harbor_to_compose_config(
         )
     # After the log mounts are volumes: what is left with a relative source
     # is a path in the task.
-    _anchor_bind_sources(compose_config, Path(env_dir), harbor_task.name)
+    _anchor_bind_sources(compose_config, Path(env_dir))
 
     return compose_config
 
@@ -737,9 +739,35 @@ def _anchor_build_contexts(config: ComposeConfig, environment_dir: Path) -> None
             _refuse_rewritten_directory(environment_dir)
 
 
-def _anchor_bind_sources(
+def _refuse_split_mounts(
     config: ComposeConfig, environment_dir: Path, task_name: str
 ) -> None:
+    """Stop when Compose would split a short-form mount at a ``:`` in its path.
+
+    Raises:
+        ValueError: The environment directory's path holds a ``:`` that would
+            split a short-form mount in another place. The source is left out
+            of the error: it may hold values from the host.
+    """
+    own_path = str(environment_dir)
+    own_path_splits = short_form_fields(f"{own_path}:/") != [own_path, "/"]
+    for name, service in config.services.items():
+        for mount in service.volumes or []:
+            if not isinstance(mount, str):
+                continue
+            fields = _anchored_fields(mount, environment_dir)
+            # ``${CONTEXT_DIR}`` is filled in by now, so a mount that used it
+            # is already split at the directory's own ``:``.
+            if (own_path_splits and own_path in mount) or (
+                short_form_fields(":".join(fields)) != fields
+            ):
+                raise ValueError(
+                    f"{task_name!r}: a short-form mount cannot name a path that "
+                    f"holds a ':', in the `volumes` of service {name!r}"
+                )
+
+
+def _anchor_bind_sources(config: ComposeConfig, environment_dir: Path) -> None:
     """Resolve relative bind sources against the task's environment directory.
 
     A task mounts its own files with a relative source (``./setup.json``),
@@ -755,34 +783,14 @@ def _anchor_bind_sources(
     left as written. On a Windows host a source that starts with ``/`` is
     handed to Docker as Compose hands it on, without a drive, cleaned as the
     policy cleaned it.
-
-    Raises:
-        ValueError: The environment directory's path holds a ``:`` that would
-            split a short-form mount in another place. The source is left out
-            of the error: it may hold values from the host.
     """
-    own_path = str(environment_dir)
-    own_path_splits = short_form_fields(f"{own_path}:/") != [own_path, "/"]
-    for name, service in config.services.items():
+    for service in config.services.values():
         if not service.volumes:
             continue
         anchored: list[str | ComposeVolumeMount] = []
         for mount in service.volumes:
             if isinstance(mount, str):
-                # ``${CONTEXT_DIR}`` is filled in by now, so a mount that used it
-                # is already split at the directory's own ``:``.
-                split_elsewhere = own_path_splits and own_path in mount
-                source, *rest = short_form_fields(mount)
-                is_path = source.startswith((".", "/")) or is_drive_path(source)
-                if rest and is_path and "$" not in source:
-                    source = _anchor_bind_source(source, environment_dir)
-                    mount = ":".join([source, *rest])
-                    split_elsewhere |= short_form_fields(mount) != [source, *rest]
-                if split_elsewhere:
-                    raise ValueError(
-                        f"{task_name!r}: a short-form mount cannot name a path that "
-                        f"holds a ':', in the `volumes` of service {name!r}"
-                    )
+                mount = ":".join(_anchored_fields(mount, environment_dir))
             elif (
                 mount.type == "bind"
                 and mount.source
@@ -792,6 +800,15 @@ def _anchor_bind_sources(
                 mount.source = _anchor_bind_source(mount.source, environment_dir)
             anchored.append(mount)
         service.volumes = anchored
+
+
+def _anchored_fields(mount: str, environment_dir: Path) -> list[str]:
+    """The fields of a short-form mount, with a source that is a path anchored."""
+    source, *rest = short_form_fields(mount)
+    is_path = source.startswith((".", "/")) or is_drive_path(source)
+    if rest and is_path and "$" not in source:
+        source = _anchor_bind_source(source, environment_dir)
+    return [source, *rest]
 
 
 def _anchor_bind_source(source: str, environment_dir: Path) -> str:
