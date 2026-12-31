@@ -30,6 +30,22 @@ Task functions (like `aider_polyglot()`, `terminal_bench_2()`, etc.) accept the 
 
 > **Choosing the sandbox:** A task is converted when it loads, for the sandbox named in `sandbox_env_name`, so name the sandbox there. Choosing it after load, such as with `--sandbox`, does not convert the task again.
 
+## Separate verifier parameters
+
+The generic `inspect_harbor/harbor` task takes three more parameters, for tasks whose [verifier runs in its own sandbox](tasks.qmd#separate-verifiers):
+
+| Parameter | Description | Default |
+|-----------|-------------|---------|
+| `keep_verifier_sandbox` | Leave each verifier sandbox running after its scoring call and log how to attach to it. The sandboxes outlive the run only together with `--no-sandbox-cleanup` | `False` |
+| `max_artifact_bytes` | Cap on one artifact moved to the verifier, as an uncompressed archive | `104857600` (100 MiB) |
+| `max_artifact_members` | Cap on the files, directories and links of one artifact moved to the verifier, its own directory included | `20000` |
+
+One environment variable applies:
+
+| Variable | Effect |
+|----------|--------|
+| `INSPECT_HARBOR_ALLOW_UNENFORCED_ALLOWLIST=1` | Load a task whose separate verifier asks for a network allowlist that names hosts and whose environment refers to host variables. The allowlist is not enforced, so the verifier runs with open network access |
+
 ## Example
 
 Here's an example showing how to use multiple parameters together:

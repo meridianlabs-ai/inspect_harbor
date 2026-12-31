@@ -489,13 +489,41 @@ def harbor_task_to_sample(
     except HostEnvNotAllowedError as e:
         # Joined with the verifier's below, so one error names them all.
         host_reads = {where: set(names) for where, names in e.needed.items()}
+    # Imported here because verifier_plan builds its compose config with this
+    # module's helpers.
+    from inspect_harbor._harbor.verifier_plan import (
+        VERIFIER_ENVIRONMENT_ENV_TABLE,
+        VERIFIER_PLAN_METADATA_KEY,
+        resolve_verifier_plan,
+    )
+
+    verifier_plan = resolve_verifier_plan(
+        harbor_task,
+        override_cpus=override_cpus,
+        override_memory_mb=override_memory_mb,
+        override_gpus=override_gpus,
+        environment_image_tag=environment_image_tag,
+    )
+    # A separate verifier's container has an ``env`` table of its own when
+    # the task gives it an environment; otherwise it is ``[environment].env``,
+    # which is held to ``host_env_allow`` above.
+    verifier_container_env = (
+        verifier_plan.container_env_raw
+        if verifier_plan is not None
+        and harbor_task.config.verifier.environment is not None
+        else {}
+    )
     host_reads[_VERIFIER_TABLE] = set(
         resolve_env_templates(verifier_env, host_env_allow)[2].values()
+    )
+    host_reads[VERIFIER_ENVIRONMENT_ENV_TABLE] = set(
+        resolve_env_templates(verifier_container_env, host_env_allow)[2].values()
     )
     _refuse_host_reads(harbor_task.name, host_reads, host_env_allow)
     assert compose_config is not None
     if host_env_withheld is not None:
         host_env_withheld |= withheld_host_env(verifier_env, host_env_allow)
+        host_env_withheld |= withheld_host_env(verifier_container_env, host_env_allow)
         host_env_withheld |= withheld_host_env(solution_env, host_env_allow)
 
     metadata: dict[str, Any] = {
@@ -532,21 +560,6 @@ def harbor_task_to_sample(
         metadata["package_keywords"] = list(package_info.keywords)
         metadata["package_authors"] = [a.model_dump() for a in package_info.authors]
 
-    # Imported here because verifier_plan builds its compose config with this
-    # module's helpers.
-    from inspect_harbor._harbor.verifier_plan import (
-        VERIFIER_PLAN_METADATA_KEY,
-        resolve_verifier_plan,
-    )
-
-    verifier_plan = resolve_verifier_plan(
-        harbor_task,
-        override_cpus=override_cpus,
-        override_memory_mb=override_memory_mb,
-        override_gpus=override_gpus,
-        environment_image_tag=environment_image_tag,
-        escape_task_values=sandbox_env_name != "k8s",
-    )
     if verifier_plan is not None:
         metadata[VERIFIER_PLAN_METADATA_KEY] = verifier_plan.model_dump(mode="json")
 
