@@ -17,10 +17,12 @@ Design notes, where inspect_harbor decides for itself:
 * **The verifier is running before anything is read.** Artifacts are moved
   one at a time, each under one of ``MAX_CONCURRENT_TRANSFERS`` slots shared
   by the whole eval, and an artifact's bytes are released before the next is
-  read. Host memory therefore grows with the slots and the size of one
-  artifact, not with how many samples are being scored.
+  read. Host memory for archives therefore grows with the slots and the
+  size of one artifact, not with how many samples are being scored.
   That holds where the provider refuses a file over the limit as it reads
   it; one that checks the size first reads whole a file that grew since.
+  The names of the members a scoring call moved are kept until its last
+  entry, and counted against ``max_bytes``.
 * **Nothing the agent's sandbox does stops grading.** Whatever happens there
   (a missing path, a failing or slow ``tar``, a sandbox that no longer
   answers, an archive that is refused) marks that artifact as not transferred
@@ -42,7 +44,9 @@ Design notes, where inspect_harbor decides for itself:
   over a cap is refused whole: a repeated name, an absolute or ``..`` name,
   a member below something that is not a directory, a file shorter than its
   header says, a sparse file, an unreadable archive, too many members or
-  too many bytes. Every check is made before the verifier is touched.
+  too many bytes. So is an artifact whose member names take the names kept
+  for one scoring call over ``max_bytes``. Every check is made before the
+  verifier is touched.
 * **Sockets are not packed.** ``tar`` leaves a socket out of the archive it
   writes, so one never reaches ``rebuild_archive`` and is not counted.
 * **Kept links stay inside the artifact.** A symbolic link is kept when its
@@ -88,7 +92,11 @@ from inspect_ai.util import (
 
 from inspect_harbor._harbor.paths import EnvironmentPaths
 from inspect_harbor._harbor.sandbox_utils import exec_in_root_dir, write_file_as
-from inspect_harbor._harbor.verifier_plan import SKIP_CLAIM_CONFLICT, PlannedArtifact
+from inspect_harbor._harbor.verifier_plan import (
+    SKIP_CLAIM_CONFLICT,
+    PlannedArtifact,
+    path_is_at_or_inside,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -315,15 +323,20 @@ rm -rf -- "$1"
 """
 
 # Extracts the staged archive ``$1`` at ``$2`` without restoring owners
-# (``-o``, understood by every tar), removes it whatever happened, then makes
-# the restored tree ``$3`` readable by any user and owned by ``$4`` when set.
+# (``-o``, understood by every tar), removes it whatever happened, then hands
+# the restored tree ``$3`` to ``$4`` when set. No mode is widened afterwards:
+# the tree belongs to the user the test script runs as.
 _EXTRACT_SCRIPT = """\
 tar -x -o -f "$1" -C "$2"; status=$?
 rm -f -- "$1"
 [ "$status" -eq 0 ] || exit "$status"
-chmod -R a+rX -- "$3" || exit 1
 if [ -n "$4" ]; then chown -R -h "$4" -- "$3" || exit 1; fi
 """
+
+
+# What one member name kept for the end-of-transfer check is counted as, on
+# top of its length: the string and its places in the sets that hold it.
+_NAME_COST_BYTES = 400
 
 
 class VerifierEnvironmentError(RuntimeError):
@@ -410,7 +423,8 @@ class TransferLimits:
 
     Attributes:
         max_bytes: Cap on the archive as read, on the sum of its file sizes,
-            and on the rebuilt archive.
+            and on the rebuilt archive. Also the cap on what the member
+            names of all of one scoring call's artifacts count as.
         max_members: Cap on the members, directories they imply included.
         max_component_bytes: Longest single name in a path or link target.
         max_path_bytes: Longest restored path or link target.
@@ -621,7 +635,9 @@ async def transfer_artifacts(
     # Whether each entry counted as part of an earlier one was there when an
     # entry that contains it had just been put in place.
     arrived: dict[str, bool] = {}
-    start = PurePosixPath(workdir) if workdir is not None else None
+    # The names are kept until the last entry, and a task may list any
+    # number of entries: what they cost in all is capped like one archive.
+    names_cost = 0
     for artifact, skip_reason, redundant in planned:
         if skip_reason is not None:
             result = ArtifactResult(
@@ -640,20 +656,31 @@ async def transfer_artifacts(
                 for r in restored
             ):
                 await _clear_target(verifier, artifact.source, users)
-                if start is not None and (source == start or source in start.parents):
+                if workdir is not None and path_is_at_or_inside(
+                    workdir, artifact.source
+                ):
                     with suppress(VerifierEnvironmentError):
-                        await remake_directory(verifier, str(start), users)
+                        await remake_directory(verifier, workdir, users)
         else:
             source = PurePosixPath(artifact.source)
             # What an earlier artifact restored above this one came from the
             # agent's sandbox, and may stand in this one's way.
             below = next((r for r in restored if r in source.parents), None)
-            holds_start = start is not None and (
-                source == start or source in start.parents
+            holds_start = workdir is not None and path_is_at_or_inside(
+                workdir, artifact.source
             )
             result, brought = await _transfer_one(
-                agent, verifier, artifact, limits, users, below, holds_start
+                agent,
+                verifier,
+                artifact,
+                limits,
+                users,
+                below,
+                holds_start,
+                limits.max_bytes - names_cost,
             )
+            if brought is not None and result.transferred:
+                names_cost += _names_cost(brought, artifact.source)
             if brought is not None:
                 only_cleared = not result.transferred
                 # Its place was emptied first: whatever earlier entries had
@@ -1053,6 +1080,7 @@ async def _transfer_one(
     users: VerifierUsers,
     below: PurePosixPath | None = None,
     stage_first: bool = False,
+    names_budget: int | None = None,
 ) -> tuple[ArtifactResult, frozenset[str] | None]:
     """Move one artifact, holding a transfer slot from the first byte to the last.
 
@@ -1060,6 +1088,10 @@ async def _transfer_one(
     inside, if any. Its restored content is the agent's, so a target
     that cannot be made ready there is reported for this artifact and does
     not stop grading.
+
+    ``names_budget`` is what the names of this artifact's members may still
+    count as, by ``_names_cost``. An artifact over it is not transferred,
+    like one whose archive is over a cap.
 
     Returns:
         The result, and the names of the members now at the artifact's place
@@ -1072,6 +1104,20 @@ async def _transfer_one(
         archive, result = await _collect_one(
             agent, artifact.source, artifact.exclude, limits, deadline
         )
+        names: frozenset[str] = frozenset()
+        if archive is not None:
+            names = await anyio.to_thread.run_sync(_member_names, archive)
+            if (
+                names_budget is not None
+                and _names_cost(names, artifact.source) > names_budget
+            ):
+                archive = None
+                result = _not_transferred(
+                    result,
+                    "too_large",
+                    "the names of the members moved for this scoring call "
+                    f"take over {limits.max_bytes} bytes with this entry's",
+                )
         if archive is None:
             # The verifier's image may hold its own copy of the path. That
             # is not the agent's work and must not be graded as if it were
@@ -1106,7 +1152,21 @@ async def _transfer_one(
                 f"Restoring artifact {result.source} in the verifier sandbox did "
                 f"not finish within {_RESTORE_TIMEOUT_SEC} seconds"
             )
-        return result, await anyio.to_thread.run_sync(_member_names, archive)
+        return result, names
+
+
+def _name_cost(name: str) -> int:
+    """What a kept member name is counted as, in bytes.
+
+    A string with a character outside ASCII may take four bytes a character.
+    """
+    return len(name) * (1 if name.isascii() else 4) + _NAME_COST_BYTES
+
+
+def _names_cost(names: frozenset[str], source: str) -> int:
+    """What an artifact's member names and its own path are counted as."""
+    top = source.strip("/")
+    return sum(_name_cost(name) for name in names | {top})
 
 
 def _names_at(held: set[str], source: PurePosixPath) -> list[str]:

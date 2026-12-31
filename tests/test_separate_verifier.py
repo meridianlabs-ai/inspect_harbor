@@ -7,6 +7,7 @@ import json
 import logging
 import shutil
 import stat
+import sys
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, override
@@ -48,7 +49,11 @@ from inspect_harbor._harbor.sandbox_utils import (
 )
 from inspect_harbor._harbor.scorer import harbor_scorer
 from inspect_harbor._harbor.task import harbor
-from inspect_harbor._harbor.verifier_plan import ALLOW_UNENFORCED_ALLOWLIST_ENV_VAR
+from inspect_harbor._harbor.verifier_plan import (
+    ALLOW_UNENFORCED_ALLOWLIST_ENV_VAR,
+    REFUSAL_RELATIVE_ARTIFACT,
+    VERIFIER_PLAN_METADATA_KEY,
+)
 from inspect_harbor._harbor.verifier_sandbox import ProviderPolicy
 
 JUDGE_KEY = "sk-judge-0123456789abcdef"
@@ -167,6 +172,25 @@ def test_separate_task_is_graded_in_its_own_sandbox(
 def test_test_script_without_a_shebang_runs_under_bash(tmp_path: Path) -> None:
     """The separate verifier picks the interpreter as the shared one does."""
     script = PASS_IF_ANSWER_IS_42.replace("#!/bin/sh\n", "[[ -n $BASH_VERSION ]] && ")
+
+    log = _run(make_separate_task(tmp_path, test_sh=script), tmp_path)
+
+    assert _score(log).value == 1.0
+
+
+@NEEDS_POSIX_HOST
+def test_uploaded_test_script_runs_by_its_shebang(tmp_path: Path) -> None:
+    """An uploaded script arrives without the execute bit and is given it.
+
+    Left without, it would be handed to bash whatever its first line names.
+    """
+    script = (
+        f"#!{sys.executable}\n"
+        "import os\n"
+        'reward = os.environ["SANDBOX_ROOT"] + "/logs/verifier/reward.txt"\n'
+        'with open(reward, "w") as out:\n'
+        '    out.write("1")\n'
+    )
 
     log = _run(make_separate_task(tmp_path, test_sh=script), tmp_path)
 
@@ -609,10 +633,24 @@ def test_working_directory_that_is_not_one_line_is_not_used(
 
 
 @NEEDS_POSIX_HOST
+@pytest.mark.parametrize(
+    "workdir",
+    [
+        "/app/out",
+        "//app/out",
+        "/app/out/..",
+        "/app/out/",
+        "//app/./out",
+    ],
+)
 def test_file_left_at_the_working_directory_is_graded_and_marked(
-    tmp_path: Path,
+    tmp_path: Path, workdir: str
 ) -> None:
-    """The agent decides what is at an artifact's path, here not a directory."""
+    """The agent decides what is at an artifact's path, here not a directory.
+
+    Repeated slashes, ``.`` parts and a trailing slash do not change which
+    path the working directory is.
+    """
 
     @solver
     def leave_a_file() -> Solver:
@@ -621,15 +659,19 @@ def test_file_left_at_the_working_directory_is_graded_and_marked(
                 [
                     "sh",
                     "-c",
-                    'rm -rf "$SANDBOX_ROOT/app" && echo 42 > "$SANDBOX_ROOT/app"',
+                    'mkdir -p "$SANDBOX_ROOT/app" && echo 42 > "$SANDBOX_ROOT/app/out"',
                 ]
             )
             return state
 
         return solve
 
-    FakeProvider.workdir = "/app"
+    FakeProvider.workdir = workdir
     task_dir = make_separate_task(tmp_path)
+    toml = (task_dir / "task.toml").read_text(encoding="utf-8")
+    (task_dir / "task.toml").write_text(
+        toml.replace('["/app"]', '["/app/out"]'), encoding="utf-8"
+    )
 
     score = _score(_run(task_dir, tmp_path, agent=leave_a_file()))
 
@@ -637,10 +679,44 @@ def test_file_left_at_the_working_directory_is_graded_and_marked(
     assert score.metadata["evidence_incomplete"] is True
     assert score.explanation.splitlines()[0] == (
         "Evidence incomplete: the artifacts left no directory at the verifier's "
-        "working directory /app; the test script was started in /"
+        f"working directory {workdir}; the test script was started in /"
     )
     [verifier] = [box for name, _, box in FakeProvider.started if "verifier" in name]
-    assert verifier.path("/app").is_file()
+    assert verifier.path("/app/out").is_file()
+
+
+@NEEDS_POSIX_HOST
+@pytest.mark.parametrize("workdir", ["/app/work/../out", "//app/out/.."])
+def test_working_directory_with_dot_dot_is_not_read_as_an_artifact_path(
+    tmp_path: Path, workdir: str
+) -> None:
+    """Where ``..`` leads depends on links in the image, so it is not guessed."""
+
+    @solver
+    def leave_a_file() -> Solver:
+        async def solve(state: TaskState, generate: Generate) -> TaskState:
+            await sandbox().exec(
+                [
+                    "sh",
+                    "-c",
+                    'mkdir -p "$SANDBOX_ROOT/app" && echo 42 > "$SANDBOX_ROOT/app/out"',
+                ]
+            )
+            return state
+
+        return solve
+
+    FakeProvider.workdir = workdir
+    task_dir = make_separate_task(tmp_path)
+    toml = (task_dir / "task.toml").read_text(encoding="utf-8")
+    (task_dir / "task.toml").write_text(
+        toml.replace('["/app"]', '["/app/out"]'), encoding="utf-8"
+    )
+
+    log = _run(task_dir, tmp_path, agent=leave_a_file())
+
+    assert log.status == "error" and log.error is not None
+    assert "Could not make the directory" in log.error.message
 
 
 @NEEDS_POSIX_HOST
@@ -1232,24 +1308,50 @@ def test_scorer_holds_a_sample_not_loaded_here_to_its_own_allowed_variables(
 
 
 @NEEDS_POSIX_HOST
+@pytest.mark.parametrize(
+    ("stored_names", "table", "opt_in_at_scoring"),
+    [
+        (None, "verifier.env", None),
+        ([], "verifier.env", None),
+        (["ANOTHER_VARIABLE"], "verifier.env", None),
+        ([], "verifier.environment.env", None),
+        ([], "verifier.env", "true"),
+    ],
+)
 def test_scorer_repeats_the_allowlist_refusal_for_a_sample_not_loaded_here(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    stored_names: list[str] | None,
+    table: str,
+    opt_in_at_scoring: str | None,
 ) -> None:
-    """A task built while the opt-in was set is not graded once it is unset."""
+    """A task built while the opt-in was set is not graded once it is unset.
+
+    Nor is one whose stored list of host variables was changed since, in either
+    table, nor one scored with the opt-in set to something other than ``1``.
+    """
     monkeypatch.setenv("HOST_JUDGE_KEY", JUDGE_KEY)
     monkeypatch.setenv(ALLOW_UNENFORCED_ALLOWLIST_ENV_VAR, "1")
     task_dir = make_separate_task(
         tmp_path,
         toml=(
-            '[verifier.env]\nJUDGE_KEY = "${HOST_JUDGE_KEY}"\n'
             '[verifier.environment]\nnetwork_mode = "allowlist"\n'
             'allowed_hosts = ["api.example.com"]\n'
+            f'[{table}]\nJUDGE_KEY = "${{HOST_JUDGE_KEY}}"\n'
         ),
     )
     task = harbor(
         path=task_dir, sandbox_env_name=FAKE_PROVIDER, host_env_allow="HOST_JUDGE_KEY"
     )
-    monkeypatch.delenv(ALLOW_UNENFORCED_ALLOWLIST_ENV_VAR)
+    if opt_in_at_scoring is None:
+        monkeypatch.delenv(ALLOW_UNENFORCED_ALLOWLIST_ENV_VAR)
+    else:
+        monkeypatch.setenv(ALLOW_UNENFORCED_ALLOWLIST_ENV_VAR, opt_in_at_scoring)
+    if stored_names is not None:
+        for sample in task.dataset:
+            assert sample.metadata is not None
+            plan = sample.metadata[VERIFIER_PLAN_METADATA_KEY]
+            plan["unenforced_allowlist_host_vars"] = stored_names
 
     [log] = eval(
         task,
@@ -1261,8 +1363,103 @@ def test_scorer_repeats_the_allowlist_refusal_for_a_sample_not_loaded_here(
 
     assert log.status == "error" and log.error is not None
     assert ALLOW_UNENFORCED_ALLOWLIST_ENV_VAR in log.error.message
-    assert "HOST_JUDGE_KEY" in log.error.message
+    assert ("HOST_JUDGE_KEY" if stored_names is None else "JUDGE_KEY") in (
+        log.error.message
+    )
     assert JUDGE_KEY not in log.model_dump_json()
+    assert FakeProvider.verifiers() == []
+
+
+@NEEDS_POSIX_HOST
+def test_scorer_grades_an_unenforced_allowlist_with_the_opt_in_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With the opt-in the host value is read and the verifier is started.
+
+    The stored list of names is emptied, so that only the refusal on the
+    values that were read is asked.
+    """
+    monkeypatch.setenv("HOST_JUDGE_KEY", JUDGE_KEY)
+    monkeypatch.setenv(ALLOW_UNENFORCED_ALLOWLIST_ENV_VAR, "1")
+    task_dir = make_separate_task(
+        tmp_path,
+        toml=(
+            '[verifier.environment]\nnetwork_mode = "allowlist"\n'
+            'allowed_hosts = ["api.example.com"]\n'
+            '[verifier.env]\nJUDGE_KEY = "${HOST_JUDGE_KEY}"\n'
+        ),
+    )
+    task = harbor(
+        path=task_dir, sandbox_env_name=FAKE_PROVIDER, host_env_allow="HOST_JUDGE_KEY"
+    )
+    for sample in task.dataset:
+        assert sample.metadata is not None
+        sample.metadata[VERIFIER_PLAN_METADATA_KEY][
+            "unenforced_allowlist_host_vars"
+        ] = []
+
+    [log] = eval(
+        task,
+        model="mockllm/model",
+        solver=_write_answer("42"),
+        log_dir=str(tmp_path / "logs"),
+        display="none",
+    )
+
+    assert log.status == "success"
+    assert len(FakeProvider.verifiers()) == 1
+
+
+@NEEDS_POSIX_HOST
+@pytest.mark.parametrize("table", ["verifier.env", "verifier.environment.env"])
+def test_unenforced_allowlist_is_graded_when_its_host_variable_was_not_allowed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, table: str
+) -> None:
+    """A variable ``host_env_allow`` does not name is not read, so none can leave."""
+    monkeypatch.delenv(ALLOW_UNENFORCED_ALLOWLIST_ENV_VAR, raising=False)
+    monkeypatch.setenv("JUDGE_MODEL", "host-model-0123456789")
+    task_dir = make_separate_task(
+        tmp_path,
+        toml=(
+            '[verifier.environment]\nnetwork_mode = "allowlist"\n'
+            'allowed_hosts = ["api.example.com"]\n'
+            f'[{table}]\nJUDGE_MODEL = "${{JUDGE_MODEL:-gpt-4}}"\n'
+        ),
+        test_sh=(
+            "#!/bin/sh\n"
+            'echo "model=$JUDGE_MODEL"\n'
+            'echo 1 > "$SANDBOX_ROOT/logs/verifier/reward.txt"\n'
+        ),
+    )
+
+    log = _run(task_dir, tmp_path)
+
+    assert "model=gpt-4\n" in _score(log).explanation
+    assert "host-model-0123456789" not in log.model_dump_json()
+
+
+@NEEDS_POSIX_HOST
+def test_scorer_repeats_a_plan_refusal_for_a_sample_not_loaded_here(
+    tmp_path: Path,
+) -> None:
+    """A refusal stored with the plan stops scoring when loading did not see it."""
+    task = harbor(path=make_separate_task(tmp_path), sandbox_env_name=FAKE_PROVIDER)
+    for sample in task.dataset:
+        assert sample.metadata is not None
+        sample.metadata[VERIFIER_PLAN_METADATA_KEY]["refusals"] = [
+            REFUSAL_RELATIVE_ARTIFACT
+        ]
+
+    [log] = eval(
+        task,
+        model="mockllm/model",
+        solver=_write_answer("42"),
+        log_dir=str(tmp_path / "logs"),
+        display="none",
+    )
+
+    assert log.status == "error" and log.error is not None
+    assert f"is not supported: {REFUSAL_RELATIVE_ARTIFACT}" in log.error.message
     assert FakeProvider.verifiers() == []
 
 

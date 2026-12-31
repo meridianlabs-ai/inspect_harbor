@@ -39,6 +39,7 @@ from inspect_harbor._harbor.verifier_plan import (
     VERIFIER_PLAN_VERSION,
     VerifierImageSource,
     VerifierPlan,
+    path_is_at_or_inside,
     resolve_verifier_plan,
 )
 
@@ -1348,3 +1349,35 @@ def test_agent_build_directory_that_cannot_be_hashed_still_raises(
     assert plan.refusals == [REFUSAL_UNREADABLE_BUILD_DIR + ": a file is too large"]
     with pytest.raises(OverflowError):
         harbor_task_to_sample(task)
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("/app/out", True),
+        ("/app/out/sub", True),
+        ("/app/out/", True),
+        ("//app/out", True),
+        ("///app//out/./sub", True),
+        ("//app/./out", True),
+        ("/app/out/..", True),
+        ("/app/out/../other", True),
+        ("//app/out/..", False),
+        ("/app/work/../out", False),
+        ("/app/work/../out/..", False),
+        ("//app/./out/..", False),
+        ("/../app/out", False),
+        ("/app", False),
+        ("//app", False),
+        ("/app/outer", False),
+        ("app/out", False),
+        ("", False),
+    ],
+)
+def test_path_is_compared_with_an_artifact_without_reading_its_dot_dot_parts(
+    path: str, expected: bool
+) -> None:
+    """Slashes and ``.`` are passed over; a ``..`` path is taken as written."""
+    assert path_is_at_or_inside(path, "/app/out") is expected
+    assert path_is_at_or_inside("/out", "app/out") is False
+    assert path_is_at_or_inside("//out", "app/out") is False

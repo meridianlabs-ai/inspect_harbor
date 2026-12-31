@@ -274,6 +274,16 @@ async def test_build_failure_is_remembered_after_it_happens_twice(
     # Built twice, then the stored error without a third build.
     assert len(FakeProvider.builds) == 8
 
+    timing_out = _plan(tmp_path, dirname="timing-out")
+    FakeProvider.build_error = TimeoutError("the pull timed out")
+    for _ in range(3):
+        with pytest.raises(VerifierStartupError, match="the pull timed out"):
+            await _start(timing_out)
+    # A timeout the provider raises is not kept either: built each time.
+    FakeProvider.build_error = None
+    await _start(timing_out)
+    assert len(FakeProvider.builds) == 12
+
 
 @NEEDS_POSIX_HOST
 @pytest.mark.parametrize("fails", [False, True])
@@ -332,6 +342,20 @@ async def test_start_is_bounded_and_its_failure_is_an_error(
     with anyio.fail_after(10), pytest.raises(expected):
         await _start(plan)
     assert FakeProvider.cleaned == []
+
+
+@NEEDS_POSIX_HOST
+async def test_start_after_a_long_build_still_gets_a_second(tmp_path: Path) -> None:
+    """The sample that built the image is not left without time to start."""
+    plan = _plan(tmp_path, "[environment]\nbuild_timeout_sec = 0.6\n")
+    # The build leaves 0.2 seconds of the limit, less than the start takes.
+    FakeProvider.build_delay = 0.4
+    FakeProvider.start_delay = 0.4
+
+    with anyio.fail_after(10):
+        await _start(plan)
+
+    assert len(FakeProvider.started) == 1
 
 
 async def test_changed_build_directory_is_not_built(tmp_path: Path) -> None:

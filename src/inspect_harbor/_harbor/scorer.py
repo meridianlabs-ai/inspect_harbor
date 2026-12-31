@@ -40,7 +40,7 @@ import re
 import shlex
 from collections.abc import Sequence
 from contextlib import AbstractContextManager, nullcontext
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Any, Literal, cast
 
 import anyio
@@ -91,6 +91,7 @@ from inspect_harbor._harbor.verifier_plan import (
     VERIFIER_PLAN_VERSION,
     PlannedArtifact,
     VerifierPlan,
+    path_is_at_or_inside,
 )
 from inspect_harbor._harbor.verifier_sandbox import (
     check_sample_provider,
@@ -212,7 +213,8 @@ def harbor_scorer(
             Inspect still removes it at the end of the run unless the eval
             runs with ``--no-sandbox-cleanup``.
         max_artifact_bytes: Cap on one artifact moved to a separate-mode
-            verifier, as an uncompressed archive. Defaults to 100 MiB.
+            verifier, as an uncompressed archive, and on what the member names
+            of one scoring call's artifacts count as. Defaults to 100 MiB.
         max_artifact_members: Cap on the files, directories and links of one
             artifact moved to a separate-mode verifier. Defaults to 20,000.
 
@@ -468,18 +470,17 @@ async def _score_separate(
         )
     # Checked at load too; repeated for a sample that was not loaded by
     # ``harbor()``, before any host value is read.
-    if (
-        plan.unenforced_allowlist_host_vars
-        and os.environ.get(ALLOW_UNENFORCED_ALLOWLIST_ENV_VAR) != "1"
-    ):
+    # Only the host variables the person running the eval allowed are read,
+    # so only those count.
+    allow = host_env_allow_from_metadata(state.metadata)
+    host_vars = [v for v in plan.unenforced_allowlist_host_vars if v in allow]
+    if host_vars and os.environ.get(ALLOW_UNENFORCED_ALLOWLIST_ENV_VAR) != "1":
         raise VerifierEnvironmentError(
             f"The task's separate verifier is not run: {REFUSAL_UNENFORCED_ALLOWLIST} "
-            f"(host variables: {', '.join(plan.unenforced_allowlist_host_vars)})"
+            f"(host variables: {', '.join(host_vars)})"
         )
 
     # Resolved before anything starts, so a missing host variable costs nothing.
-    # Only the host variables the person running the eval allowed are read.
-    allow = host_env_allow_from_metadata(state.metadata)
     task = state.metadata.get("task_name")
     script_env, script_host = resolve_env_vars_with_sources(
         plan.env_raw, allow=allow, table="`[verifier].env`", task_name=task
@@ -490,6 +491,17 @@ async def _score_separate(
         table="the verifier environment's `env`",
         task_name=task,
     )
+    # The stored list of names is not relied on alone: no host value goes to
+    # a verifier whose allowlist is not enforced without the opt-in.
+    if (
+        plan.allowlist_degraded
+        and (read := sorted(script_host | container_host))
+        and os.environ.get(ALLOW_UNENFORCED_ALLOWLIST_ENV_VAR) != "1"
+    ):
+        raise VerifierEnvironmentError(
+            f"The task's separate verifier is not run: {REFUSAL_UNENFORCED_ALLOWLIST} "
+            f"(read from the host for: {', '.join(read)})"
+        )
     # Values written in the task are set on the container. Host values are
     # not: like [verifier].env ones they go to the test script by the
     # provider's route, and [verifier].env wins where both name a variable.
@@ -564,7 +576,7 @@ async def _score_separate(
             # Putting artifacts in place can remove the directory the image
             # starts commands in, and the one the test script starts in.
             # Each is made again if the artifacts did not bring it back.
-            image_dir = await _working_directory(env, None)
+            image_dir = await _working_directory(env)
             start_in = plan.workdir or image_dir
             await prepare_log_dirs(env, users)
             async with span("artifact transfer"):
@@ -661,29 +673,18 @@ async def _install_tests(
     await _prepare(env, f"chmod +x {script} 2>/dev/null || true", user)
 
 
-async def _working_directory(
-    env: SandboxEnvironment, configured: str | None
-) -> str | None:
-    """A working directory of the verifier, if it is there now.
+async def _working_directory(env: SandboxEnvironment) -> str | None:
+    """The directory the verifier's image starts commands in.
 
     Args:
         env: The verifier's sandbox, before anything was changed in it.
-        configured: The path to look for, or ``None`` for the directory the
-            image starts commands in.
 
     Returns:
-        Its path, or ``None`` when it does not exist, is ``/`` or cannot be
-        told.
+        Its path, or ``None`` when it is ``/`` or cannot be told.
     """
     try:
-        if configured is not None:
-            found = await exec_in_root_dir(
-                env, ["sh", "-c", '[ -d "$1" ]', "sh", configured], timeout=60
-            )
-            path = configured
-        else:
-            found = await env.exec(["sh", "-c", "pwd"], timeout=60)
-            path = found.stdout.removesuffix("\n")
+        found = await env.exec(["sh", "-c", "pwd"], timeout=60)
+        path = found.stdout.removesuffix("\n")
     except LimitExceededError:
         raise
     except Exception:
@@ -697,11 +698,7 @@ async def _working_directory(
 
 def _inside_an_artifact(path: str, artifacts: Sequence[PlannedArtifact]) -> bool:
     """Whether ``path`` is an artifact's own path or lies inside one."""
-    here = PurePosixPath(path)
-    return any(
-        (source := PurePosixPath(artifact.source)) == here or source in here.parents
-        for artifact in artifacts
-    )
+    return any(path_is_at_or_inside(path, artifact.source) for artifact in artifacts)
 
 
 async def _prepare(
