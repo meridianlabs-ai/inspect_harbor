@@ -1,0 +1,14 @@
+# Separate-mode fixture, case C: the verifier uses the agent's image, whose
+# default user is not root, and gets tests/ uploaded to /tests.
+artifacts = ["/app/work"]
+
+[task]
+name = "harbor-test/separate-task-c"
+description = "Separate verifier in the agent's image"
+
+[verifier]
+timeout_sec = 60
+environment_mode = "separate"
+
+[agent]
+timeout_sec = 120

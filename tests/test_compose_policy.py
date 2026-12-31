@@ -887,7 +887,7 @@ def test_refusal_quotes_the_file_and_not_what_substitution_filled_in(
     )
 
     with pytest.raises(ValueError) as raised:
-        harbor_to_compose_config(task)
+        harbor_to_compose_config(task, host_env_allow=frozenset({"HOST_VALUE"}))
 
     message = str(raised.value)
     # ``GREETING`` comes from the task's ``[environment].env``.
@@ -954,7 +954,12 @@ def test_refusal_says_when_a_mount_source_is_not_known(
     )
 
     with pytest.raises(ValueError, match="grant: host-binds") as raised:
-        harbor_to_compose_config(task)
+        harbor_to_compose_config(
+            task,
+            host_env_allow=frozenset(
+                {"UNSET_ROOT", "UNSET_MOUNT", "HOST_VALUE", "UNSET_SUFFIX"}
+            ),
+        )
 
     message = str(raised.value)
     assert (", source not known while a `$` is left in it (grant:" in message) is noted
@@ -1035,7 +1040,7 @@ def test_refusal_names_a_service_volume_or_network_as_the_file_wrote_it(
     task = _write_compose(task_dir, compose_yaml)
 
     with pytest.raises(ValueError) as raised:
-        harbor_to_compose_config(task)
+        harbor_to_compose_config(task, host_env_allow=frozenset({"HOST_VALUE"}))
 
     message = str(raised.value)
     assert "value-from-the-host" not in message
@@ -1188,10 +1193,14 @@ def test_refused_task_logs_nothing_the_environment_filled_in(
 
     with caplog.at_level("WARNING", logger="inspect_harbor._harbor.converters"):
         with pytest.raises(ValueError, match="grant: privileged"):
-            harbor_to_compose_config(task)
+            harbor_to_compose_config(task, host_env_allow=frozenset({"HOST_VALUE"}))
         assert "value-from-the-host" not in caplog.text
 
-        harbor_to_compose_config(task, compose_allow=frozenset({"privileged"}))
+        harbor_to_compose_config(
+            task,
+            compose_allow=frozenset({"privileged"}),
+            host_env_allow=frozenset({"HOST_VALUE"}),
+        )
         assert "dropping mount 'harbor-agent-logs/value-from-the-host'" in caplog.text
 
 
@@ -1229,11 +1238,12 @@ def test_host_environment_variable_is_not_a_grant(
     )
 
     monkeypatch.delenv("NETWORK_MODE", raising=False)
-    assert harbor_to_compose_config(task).services["main"].network_mode == "bridge"
+    config = harbor_to_compose_config(task, host_env_allow=frozenset({"NETWORK_MODE"}))
+    assert config.services["main"].network_mode == "bridge"
 
     monkeypatch.setenv("NETWORK_MODE", "host")
     with pytest.raises(ValueError, match="grant: host-namespaces"):
-        harbor_to_compose_config(task)
+        harbor_to_compose_config(task, host_env_allow=frozenset({"NETWORK_MODE"}))
 
 
 @pytest.mark.parametrize(
@@ -1285,9 +1295,13 @@ def test_unresolved_network_mode_is_judged_as_the_converter_hands_it_on(
 
     if handed_on is None:
         with pytest.raises(ValueError, match="grant: host-namespaces"):
-            harbor_to_compose_config(task)
+            harbor_to_compose_config(
+                task, host_env_allow=frozenset({"UNSET_NETWORK_MODE"})
+            )
     else:
-        config = harbor_to_compose_config(task)
+        config = harbor_to_compose_config(
+            task, host_env_allow=frozenset({"UNSET_NETWORK_MODE"})
+        )
         assert config.services["main"].network_mode == handed_on
 
 
@@ -1354,8 +1368,12 @@ def test_built_image_name_that_compose_would_finish_needs_a_grant(task_dir: Path
     )
 
     with pytest.raises(ValueError, match="grant: image-tags"):
-        harbor_to_compose_config(task)
-    config = harbor_to_compose_config(task, compose_allow=frozenset({"image-tags"}))
+        harbor_to_compose_config(task, host_env_allow=frozenset({"SUFFIX"}))
+    config = harbor_to_compose_config(
+        task,
+        compose_allow=frozenset({"image-tags"}),
+        host_env_allow=frozenset({"SUFFIX"}),
+    )
 
     assert (config.services["main"].image or "").endswith("$SUFFIX")
 
@@ -1661,7 +1679,9 @@ def test_paths_only_compose_can_finish_are_handed_on_as_written(task_dir: Path):
     )
 
     config = harbor_to_compose_config(
-        task, compose_allow=frozenset({"host-binds", "docker-socket"})
+        task,
+        compose_allow=frozenset({"host-binds", "docker-socket"}),
+        host_env_allow=frozenset({"UNSET_DIR", "UNSET_NAME"}),
     )
 
     mounts = config.services["main"].volumes or []
@@ -1830,7 +1850,9 @@ def test_short_form_mount_under_a_directory_with_a_colon_does_not_load(
     compose = yaml.safe_dump({"services": {"main": {"image": "a", "volumes": [mount]}}})
     with pytest.raises(ValueError, match="overlay-task.*short-form mount") as refused:
         harbor_to_compose_config(
-            _write_compose(task, compose), compose_allow=frozenset(allow)
+            _write_compose(task, compose),
+            compose_allow=frozenset(allow),
+            host_env_allow=frozenset({"HOST_VALUE"}),
         )
     assert "value-from-the-host" not in str(refused.value)
     assert "grant" not in str(refused.value)
@@ -1891,12 +1913,15 @@ def test_build_path_that_docker_may_read_as_another_needs_a_grant(
 ) -> None:
     """The build opens the path Bake makes of it, not the one that was judged."""
     monkeypatch.setenv("HOST_VALUE", "%{value-from-the-host")
+    host_env = frozenset({"HOST_VALUE"})
     compose = yaml.safe_dump({"services": {"main": {"build": build}}})
     task = _write_compose(task_dir, compose)
     with pytest.raises(ValueError, match=_ANOTHER_PATH) as refused:
-        harbor_to_compose_config(task)
+        harbor_to_compose_config(task, host_env_allow=host_env)
     assert "value-from-the-host" not in str(refused.value)
-    assert harbor_to_compose_config(task, compose_allow=frozenset(["host-binds"]))
+    assert harbor_to_compose_config(
+        task, compose_allow=frozenset(["host-binds"]), host_env_allow=host_env
+    )
 
 
 @pytest.mark.parametrize(
@@ -2031,11 +2056,14 @@ def test_build_path_that_cannot_be_followed_gets_the_policys_refusal(
     task_dir: Path, build: object
 ) -> None:
     """The error names the task and the grant."""
+    host_env = frozenset({"NOPE"})
     compose = yaml.safe_dump({"services": {"main": {"build": build}}})
     task = _write_compose(task_dir, compose)
     with pytest.raises(ValueError, match=r"task.*host-binds"):
-        harbor_to_compose_config(task)
-    assert harbor_to_compose_config(task, compose_allow=frozenset(["host-binds"]))
+        harbor_to_compose_config(task, host_env_allow=host_env)
+    assert harbor_to_compose_config(
+        task, compose_allow=frozenset(["host-binds"]), host_env_allow=host_env
+    )
 
 
 @pytest.mark.skipif(
@@ -2079,11 +2107,14 @@ def test_build_path_with_a_dollar_left_needs_the_grant(
     environment = task_dir / "environment"
     (environment / "%{x").mkdir()
     (environment / "link").symlink_to(environment / "%{x")
+    host_env = frozenset({"X"})
     compose = yaml.safe_dump({"services": {"main": {"build": build}}})
     task = _write_compose(task_dir, compose)
     with pytest.raises(ValueError, match="host-binds"):
-        harbor_to_compose_config(task)
-    assert harbor_to_compose_config(task, compose_allow=frozenset(["host-binds"]))
+        harbor_to_compose_config(task, host_env_allow=host_env)
+    assert harbor_to_compose_config(
+        task, compose_allow=frozenset(["host-binds"]), host_env_allow=host_env
+    )
 
 
 @pytest.mark.parametrize("name,loads", [("plain", True), (_DECOMPOSED, False)])

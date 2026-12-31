@@ -47,7 +47,7 @@ Inspect Harbor bridges Harbor tasks to the Inspect AI evaluation framework using
 | **solution/solve.sh / solve.bat** | [`Solver`](https://inspect.aisi.org.uk/solvers.html) (`oracle`) | Reference solution script executed by the Oracle solver for sanity checking |
 | **task.toml[task]** | [`Sample.metadata`](https://inspect.aisi.org.uk/datasets.html#dataset-samples) | Task name, description, authors, keywords |
 | **task.toml[metadata]** | [`Sample.metadata`](https://inspect.aisi.org.uk/datasets.html#dataset-samples) | Arbitrary custom fields (difficulty, category, tags) |
-| **task.toml[verifier]** | Scorer timeout/env vars | Timeout, env vars, and user for verifier execution |
+| **task.toml[verifier]** | Scorer timeout/env vars | Timeout, env vars, and user for verifier execution. A verifier in `separate` mode runs in its own sandbox; see [Separate Verifiers](#separate-verifiers) |
 | **task.toml[agent]** | Default agent and Oracle solver user | `user` is the user the default agent's tools and the Oracle solver's solution script run as (see [Agents and Solvers](agents.qmd#default-agent)). Agent `timeout_sec` is ignored. |
 | **task.toml[solution]** | Oracle solver env vars | Environment variables to set when running the solution script |
 | **task.toml[environment]** | [`SandboxEnvironmentSpec.config`](https://inspect.aisi.org.uk/sandboxing.html#sandbox-environments) | Docker image, target OS (`linux`/`windows`), resource specs (CPU, memory, storage, GPU, internet), MCP servers, healthchecks. Overwrites resource limits in `environment/docker-compose.yaml`. |
@@ -62,8 +62,9 @@ Loading a task that declares any of the below either raises or warns:
 | `[environment].os = "windows"` | **raise** |
 | `[environment].mcp_servers` | warn (not exposed to agent) |
 | `[environment].skills_dir` | warn (not copied to agent skills dir) |
+| A separate verifier in a shape that is not yet supported | **raise** (see [Separate Verifiers](#separate-verifiers)) |
 
-`[environment].build_timeout_sec`, `storage_mb` and `config.source` are ignored. `artifacts` entries are validated at load with the task format's path rules, so a task with a malformed entry does not load; nothing is collected from them.
+`[environment].storage_mb` and `config.source` are ignored. `[environment].build_timeout_sec` is used only for a [separate verifier](#separate-verifiers). `artifacts` entries are validated at load, so a task with a malformed entry does not load; they are moved only for a separate verifier.
 
 ### Healthchecks
 
@@ -89,15 +90,169 @@ Harbor. Two differences are worth knowing about:
 `[environment].env` is set on the service the agent runs in, and wins over a
 value the task's `docker-compose.yaml` gives the same variable. A value written
 as `${VAR}` or `${VAR:-default}` is resolved from the host environment when the
-task is loaded; loading fails if `VAR` is unset and has no default. Two things
-are worth knowing about:
+task is loaded, if you allowed `VAR` (see [Host environment
+variables](#host-environment-variables)); loading fails if an allowed `VAR` is
+unset and has no default. Two things are worth knowing about:
 
 - The resolved values are part of the sample's sandbox configuration, which
   Inspect records in the eval log.
 - On the Docker sandbox, Compose substitutes the `$` references that remain in
   a value, and does not read `[environment].env` for them: `-j${THREADS:-4}`
   becomes `-j4` when `THREADS` is unset on the host, even if the task also sets
-  `THREADS`.
+  `THREADS`. Compose reads the host environment for these, so a task with such
+  a value loads only when `THREADS` is allowed.
+
+### Host environment variables
+
+A task can ask for a variable from the environment of the machine that runs
+the eval: with `${VAR}` or `${VAR:-default}` as a value in
+`[environment].env`, `[verifier].env` or `[solution].env`, or with a variable
+reference in its `docker-compose.yaml`. A task reads only the variables you
+name with the `host_env_allow` task parameter:
+
+```bash
+inspect eval inspect_harbor/<dataset> \
+  -T host_env_allow=OPENAI_API_KEY,OPENAI_BASE_URL \
+  --model anthropic/claude-sonnet-4-5
+```
+
+In Python, `host_env_allow` takes a list or the same comma-separated string.
+The host's value of a variable you did not name is not used. What a task that
+asks for one gets depends on how it asks:
+
+- A table value written as `${VAR:-default}` becomes the default, whether
+  or not the host sets `VAR`. So does a `${VAR:-default}` reference in a
+  value of the compose file, unless `[environment].env` or inspect_harbor
+  sets `VAR` for that file (as with `${CONTEXT_DIR}`). When the host sets a
+  variable that a default stood in for, loading logs one warning that names
+  those variables.
+- A task does not load when it asks without a default (a table value
+  written as `${VAR}`; for `[solution].env` see below), or when Docker
+  Compose would fill the variable in from the host. Examples of the second
+  are a `$VAR` or `${VAR-default}` reference in the compose file, a `$`
+  reference inside a longer `[environment].env` value, a reference that a
+  default leaves behind (`${OTHER:-${VAR:-x}}` becomes `${VAR:-x}` when
+  `OTHER` is not allowed or not set), and an `environment` entry without a
+  value that Compose would fill in from the host. The error names the
+  variables and, for the names `host_env_allow` takes, gives the value to
+  pass; read the task before you pass it. A reference the error shows in
+  quotes cannot be allowed.
+
+`COMPOSE_PROJECT_NAME` is held to the list like any other variable.
+
+A file that a service names with `env_file` is held to the same list (the key
+itself needs `compose_allow=host-binds`). Compose fills such a file in from
+the host when the sandbox starts, so every reference in it needs its variable
+allowed, with or without a default, and so does a line that is a name alone.
+The check accepts less than Compose does: a task does not load when the
+file is not one of its own (a regular file under `environment/`, named from
+`${CONTEXT_DIR}` without `..` or a symbolic link), or when a line of the
+file is not in a form the check reads; the error gives the number of the
+line. Among the lines it does not read are `export NAME=value`, an unquoted
+value with a quote in it (`MSG=don't stop`), and a quoted value with a
+backslash in it or a comment after it. The file is checked when the task loads, not again
+when the sandbox starts.
+
+`[solution].env` is read only by the `oracle` solver, so a variable it needs
+stops the sample when that solver runs, not the load.
+
+`inspect eval-retry` runs a task with the arguments stored in its log, so the
+log of an eval that was not given `host_env_allow` is retried without it. When
+its task needs a host variable, start a new eval with `host_env_allow`
+instead.
+
+## Separate Verifiers
+
+A task can ask for its verifier to run apart from the agent, with `[verifier].environment_mode = "separate"` or a `[verifier.environment]` table. inspect_harbor then grades each scoring call in a fresh sandbox of its own, on the sandbox provider the agent's sandbox is running on:
+
+1. Before the agent starts, a setup step checks that the sandbox provider the sample is really running on can run the verifier, checks that the agent's image has `tar`, and creates `/logs/artifacts` (world-writable).
+2. At scoring, `[[verifier.collect]]` hooks run in the agent's sandbox.
+3. The verifier sandbox starts, under the limit of `[environment].build_timeout_sec`.
+4. The task's artifacts (`/logs/artifacts` plus the `artifacts` entries) are moved into it, one at a time, each restored at its source path.
+5. `tests/test.sh` runs there under `[verifier].timeout_sec`, and the reward is read from there. The script is given `TEST_DIR=/tests` unless `[verifier].env` or the verifier environment's `env` sets `TEST_DIR`; a `TEST_DIR` set only inside the verifier's image is replaced by `/tests`.
+6. The verifier sandbox is removed. One whose start timed out or was cancelled is removed at the end of the run.
+
+The tests, the grader's dependencies and the reward never enter the agent's sandbox, and a process the agent left running cannot reach the verifier. What the grader does with the artifacts is the task's design: a grader that executes a file the agent produced runs the agent's code.
+
+The verifier's image is the first of: `docker_image` in `[verifier.environment]` (the image holds the tests); a `Dockerfile` in `tests/`, built from `tests/` (the image holds the tests); the agent's image or `environment/` build (`tests/` is uploaded to `/tests`).
+
+### Supported and not yet supported
+
+Loading a task with a shape in the right-hand column raises `UnsupportedTaskFeatureError`, naming the reason and the tasks, except where the row says that loading warns.
+
+This changes what loads: a task with a separate verifier used to load on any sandbox provider and be graded in the agent's sandbox. It now loads only on the providers below, and is never graded in the agent's sandbox.
+
+| | Supported | Not yet supported |
+|---|---|---|
+| Sandbox provider | `docker`, `modal`, `daytona` | Any other provider. The provider is checked again against the sandbox the sample is running on, before the agent starts and at scoring |
+| Agent environment | An environment without a compose file. An environment with a compose file, when the verifier has an image of its own (`docker_image` or a `tests/Dockerfile`): one service on any supported provider, several on `docker` | Several compose services on `modal` or `daytona`. A verifier that uses the agent's image when the agent's environment has a compose file |
+| Where evidence comes from | Collect hooks and artifacts of the main service | A collect hook or artifact with a `service` other than main |
+| Verifier environment | A single container: a prebuilt `docker_image`, a `tests/Dockerfile`, or the agent's image | A `docker-compose.yaml` for the verifier. The exception: a compose file in `tests/` is honoured, over `[verifier.environment].docker_image` or the `tests/Dockerfile` beside it, when it only hardens the one `main` service (`network_mode: none`, `init`, `pids_limit`, `cap_drop`, `security_opt: no-new-privileges`) |
+| Container hardening | `pids_limit`, `cap_drop` and `security_opt` from a hardening compose file, on `docker`. A `cap_drop` of `ALL` or `CHOWN` together with a non-root `[verifier].user` is refused there: artifacts could not be given to that user. Together with a verifier image whose own default user is not root, and no `[verifier].user`, it is a sample error when the verifier starts, since only the running image tells who that user is | On `modal` and `daytona` these settings are not applied: the verifier runs without them and a warning says so, at load or, for a sandbox chosen after load, when the verifier starts (`network_mode: none` is applied on all three) |
+| Artifact paths | Absolute `source` paths | A relative `source` |
+| Operating system | Linux | `[verifier.environment].os = "windows"` |
+| Test script | `/tests/test.sh` in the verifier image, or `tests/test.sh` to upload | A verifier in the agent's image with no `tests/test.sh` |
+| Network | `public` (the verifier gets a network of its own) and `no-network` (no network) | An `allowlist` that names hosts is not enforced: the verifier runs with open network access and loading warns (one that names no host runs with no network). If such a verifier's environment also refers to host variables (`${VAR}` values), loading raises unless `INSPECT_HARBOR_ALLOW_UNENFORCED_ALLOWLIST=1` is set |
+| Steps | Single-step tasks | Multi-step tasks |
+| Users | `[verifier].user` and a verifier image whose default user is not root. On `daytona` both need `sudo` in the verifier's image | On `daytona`, a verifier image without `sudo` when its default user is not root (the sandbox cannot be prepared and the sample fails with a `VerifierEnvironmentError`) or when `[verifier].user` is set (the test script does not run and the sample fails with a `RewardFileNotFoundError`). Neither is checked at load. On `modal` the image's `USER` is not applied: the test script runs as root unless `[verifier].user` is set |
+
+A dataset that mixes supported and unsupported tasks loads once the unsupported ones are left out with `dataset_exclude_task_names`.
+
+### How inspect_harbor runs a separate verifier
+
+These are choices inspect_harbor makes for running on Inspect:
+
+- The agent's sandbox keeps running while the verifier grades. Scoring during a run and later scorers need it; nothing in it can reach the verifier.
+- Artifacts are read after the verifier has started, and are checked in memory on the host, never unpacked on its disk.
+- `/logs/verifier` is emptied before the test script runs, and an artifact that overlaps `/tests` or `/logs/verifier`, or is `/`, is not moved, so the reward is always the test script's own. A verifier image in which `/logs/verifier` is a symbolic link is a sample error.
+- `destination` is validated and used only to decide which of two entries that claim the same place is kept; the verifier receives every artifact at its `source` path. Of two entries where one lies inside the other, both are moved only when the places they claim do not overlap; an entry claims its `destination`, or its source path when it has none. When both are moved, they are restored in the order they are listed and a directory's place is emptied first, so a later entry removes what an earlier one put at its path: all of an earlier entry it contains or shares its source with, and the part of an earlier entry it lies inside. If the later entry does not bring all of those files and empty directories itself (it has an `exclude` that covers some, or it is itself not transferred and its place is cleared), the earlier entry is reported as not transferred. An entry that loses its `destination` to an earlier one is not moved, and what the verifier's image holds at its path is cleared when no artifact that was moved lies at, above or below that path.
+- The provider is the one the sample runs on, even when `--sandbox` or a task-level sandbox replaced the one the task was loaded for.
+- Host values of the verifier environment's `env` are given to the test script in the same way as `[verifier.env]` values (below) and are not set on the verifier's container.
+- Any other value of the verifier environment's `env` is set on the verifier's container exactly as the task wrote it. A task with an entry that cannot be set that way is refused when it loads: a name that is empty, contains `=` or ends in white space; a name or value that has a NUL character or is text that YAML cannot load, such as `=`, `<<` or `0000-00-00`; a name and value of 128 KiB or more; or entries of 1 MiB or more in all. A value of the form `${VAR}` or `${VAR:-default}` is read from the host. A value that does not both begin with `${` and end with `}` is literal text, and nothing in it is replaced.
+
+### Artifacts
+
+Each artifact is packed with `tar` in the agent's sandbox, read into host memory, rebuilt, and extracted with `tar` in the verifier. Both images need `tar`, and the agent image's must write the GNU or ustar format, as GNU tar and BusyBox tar do: an archive with pax headers is refused. An entry with `exclude` also needs a `tar` that accepts `--exclude`, which the BusyBox `tar` of the Debian and Ubuntu `busybox` packages does not; such an entry is then not transferred. A file that changes or goes away while it is packed does not stop the transfer, unless the image's `tar` stops reading there, as BusyBox tar does when a file gets shorter: that artifact is then not transferred. An agent that removed the image's working directory does not stop the transfer on `docker` and `daytona`; on `modal` the artifacts are then not transferred. Packing runs as the agent image's default user, and again as root when that user may not read a file or see the path. Root packs only a path with no symbolic link in the directories above it. When root is the second try, the default user's result stands for a path that has one; when the image's default user is root itself, or the image has no `id` to say who it is, such an artifact is not moved. In the verifier, a directory that is created to hold an artifact (the artifact's own directory, or the parent of a file artifact) is world-writable, so a test script running as any user can write there; a directory the verifier's image already has is not made world-writable.
+
+| Limit | Value |
+|---|---|
+| Archive size per artifact | 100 MiB (`max_artifact_bytes`) |
+| Archive members per artifact (files, directories and links, with the artifact's own directory) | 20,000 (`max_artifact_members`) |
+| One file or directory name | 255 bytes |
+| Restored path | 4,000 bytes |
+| Depth below the artifact | 100 |
+
+Some members are left out one by one, counted in the score's metadata and reported as incomplete evidence: a symbolic link that could lead out of the artifact, devices and other special files, and names over the limits. A symbolic link is kept when its target is relative, steps up (`..`) only before its first name, and does not step above the artifact's top directory, so `node_modules/.bin/tool -> ../tool/bin/run` arrives. Sockets are the exception to the count: they are not packed, so they do not arrive and are not reported. A hard link to a file of the same artifact that is itself transferred arrives as a second copy of that file, counted toward the size limit; a hard link to anything else is left out. An artifact whose own path is a symbolic link is not followed and not moved. An artifact is not moved at all when its archive, as packed or as rebuilt for the verifier, is over the size or member limit or is not a well-formed archive of that artifact.
+
+Restored files are owned by the user the test script runs as, with setuid, setgid and group/other write permission removed.
+
+What happens when something goes wrong depends on which side it happens:
+
+| Situation | Result |
+|---|---|
+| The source does not exist or cannot be seen, the archive is refused or too large, or the agent's sandbox fails or is too slow | That artifact is skipped and the sample is graded without it: what the verifier's image holds at that path is cleared (a directory is emptied and kept, anything else is removed) |
+| The verifier cannot be started, or an artifact cannot be restored in it | Sample error. The exception is an artifact whose place lies inside an earlier artifact and is taken by that artifact's content: it is skipped like the row above |
+| The test script times out, or writes no reward or an unreadable one | Sample error |
+
+Whenever an artifact did not reach the verifier, or reached it with members left out, or was removed there by a later entry, `Score.metadata["evidence_incomplete"]` is `true` and `Score.explanation` starts with a line that names it, with a count of the members left out for each reason. The same is done when the verifier's working directory is an artifact's path, or lies inside one, and the artifacts left something other than a directory there: the test script is then started in `/`. A working directory that is not in the verifier once the artifacts are in place is made. `Score.metadata["verifier"]["artifacts"]` lists every entry with its status. A transferred entry also has its file count and byte count, where they are not zero, and the SHA-256 of the archive that was extracted, where there was one.
+
+At most four artifacts are in transit at once across the whole eval, so host memory use is bounded by a small multiple of four times `max_artifact_bytes`, whatever `--max-samples` is. On `modal` and `daytona` the bound holds only for a packed file that no longer changes: the size is checked before the file is read, and a file that a process the agent left running makes longer in between is read whole before the artifact is refused.
+
+### Time and concurrency
+
+Starting the verifier is limited by `[environment].build_timeout_sec`, with at least one second left for the start once the image is built; the test script by `[verifier].timeout_sec`, and packing and reading each artifact by ten minutes. These are separate limits; none is derived from the sample's time limit. Inspect gives final scoring half the sample's `--time-limit` (and no limit without one), and exceeding it is a sample error. The wait for one of the eight verifier slots described below is inside that scoring limit, and so is the wait for one of the four transfer slots. When more than eight samples score at once, the ones that wait for a verifier slot can reach the limit before their test script has run: use `--max-samples` of 8 or less, or a longer `--time-limit`.
+
+A verifier sandbox does not count toward `--max-sandboxes`. At most eight are in use for scoring at once per provider, so a run that does not keep verifier sandboxes can have up to `max-sandboxes + 8` sandboxes, and one more for each verifier whose start timed out or was cancelled, which stays until the end of the run. A solver that scores more than once starts a new verifier for every scoring call. The agent's sandbox is not cleaned between scoring calls, so what an earlier call's collect hooks wrote to `/logs/artifacts` is still there for the next.
+
+On Docker, the verifier's image is built once per run and shared by the samples that use it; its build output appears in the terminal when the first sample is scored. A build that fails is tried once more, by the next sample that needs the image; after a second failure the error is reported for every later sample of the run without building again. A build that ran out of time is not counted.
+
+### Debugging a verifier
+
+Pass `-T keep_verifier_sandbox=true` together with `--no-sandbox-cleanup` to keep verifier sandboxes after the run. The command to attach to each is logged as a warning when it is kept, and `inspect sandbox cleanup` with the provider's name (for example `inspect sandbox cleanup docker`) removes them. On `docker`, Inspect also lists the kept sandboxes at the end of the run; on `modal` and `daytona` nothing lists them, so remove them when you are done. Without `--no-sandbox-cleanup` they are removed when the run ends. Every scoring call leaves one sandbox, and on Docker each has its own network, so keep them for small runs only.
+
+If a run is killed, verifier sandboxes may be left like any other sandbox; the same command removes those too.
+
+A separate verifier is started only by scoring that runs inside its own sample. Scoring a running sample from outside it, with `inspect ctl sample score` or `inspect ctl task score`, is an error for such a task and starts no verifier.
 
 ## LLM Judges in Verification
 
@@ -109,7 +264,7 @@ MODEL_NAME = "claude-haiku-4-5"
 ANTHROPIC_API_KEY = "${ANTHROPIC_API_KEY}"
 ```
 
-The verifier script (`tests/test.sh` or `test.bat`) uses these environment variables to call the LLM. Make sure to set the appropriate API key (e.g. `ANTHROPIC_API_KEY`) when running tasks with LLM judges.
+The verifier script (`tests/test.sh` or `test.bat`) uses these environment variables to call the LLM. When running tasks with LLM judges, set the appropriate API key (e.g. `ANTHROPIC_API_KEY`) and allow the task to read it (`-T host_env_allow=ANTHROPIC_API_KEY`, see [Host environment variables](#host-environment-variables)).
 
 A `[verifier.env]` value taken from the host environment with `${VAR}` is kept out of what the scorer writes to the eval log. This applies to `[verifier.env]` only, not to `[environment.env]` or `[solution.env]`. The transcript records the names of the script's `[verifier.env]` variables, not their values. Where the script's output, a reward file error or a `reward.json` metric name contains such a value, it is replaced with `[redacted: NAME]` in the transcript, the score explanation and the score metadata. This covers only the values the scorer knows, as it knows them: a value shorter than 8 characters is not replaced, and neither is one the script prints in another form (encoded, split across lines, or sent elsewhere). Write keys as `${VAR}` references, not literal values: the task's own configuration, literal values included, is stored in the sample metadata.
 
@@ -122,7 +277,9 @@ How such a value reaches the verifier script depends on the sandbox provider the
 | Daytona and E2B, multi-service (docker-in-docker) | Not delivered: the verifier script is not run and the sample fails with a `VerifierExecError`, because here inspect_harbor can pass the value only on a command line or in a file inside the sandbox's host machine. Set `INSPECT_HARBOR_ALLOW_EXPOSED_VERIFIER_ENV=1` to pass it through the exec environment anyway; one warning is logged per run. |
 | Any other provider | Standard input, with one warning per run naming the provider. |
 
-The multi-service check happens at scoring time, after the agent has run, because the provider is read from the running sandbox. A task whose `[verifier.env]` has no `${VAR}` value set on the host is not affected by any of this.
+The multi-service check happens at scoring time, after the agent has run, because the provider is read from the running sandbox. A task whose `[verifier.env]` has no `${VAR}` value that is allowed and set on the host is not affected by any of this.
+
+The same holds for a [separate verifier](#separate-verifiers), where the delivery is chosen for the provider the verifier's own sandbox runs on. A separate verifier that asks for `network_mode = "allowlist"` and names hosts runs with open network access, because the allowlist is not enforced. If such a verifier's environment also refers to host variables, the task is refused at load and again at scoring; set `INSPECT_HARBOR_ALLOW_UNENFORCED_ALLOWLIST=1` to run it anyway. The `env` table of a separate verifier's own environment (`[verifier.environment].env`) is held to `host_env_allow` as `[verifier].env` is: a task that asks there for a variable you did not name does not load when it asks with `${VAR}`, and gets the default when it asks with `${VAR:-default}`.
 
 ## Verifier Errors
 

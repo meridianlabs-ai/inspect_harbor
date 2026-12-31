@@ -568,10 +568,10 @@ def test_default_agent_tool_call_runs_as_the_agent_user(
     assert _commands_as(marker) == [expected]
 
 
-def test_default_agent_without_an_agent_user_asks_the_sandbox_nothing(
+def test_default_agent_without_an_agent_user_runs_no_user_check(
     recording_sandbox: type[RecordingSandbox], tmp_path: Path
 ) -> None:
-    """A task that names no agent user gets no command of ours in its sandbox."""
+    """A task that names no agent user gets no user check in its sandbox."""
     _run(tmp_path, "", tool="bash", arguments={"command": "echo from-the-model"})
 
     probes = [
