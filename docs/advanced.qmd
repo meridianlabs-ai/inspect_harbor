@@ -112,7 +112,8 @@ inspect eval inspect_harbor/harbor \
 ## Cache Management
 
 Downloaded tasks are cached locally in `~/.cache/inspect_harbor/tasks/` (set
-`INSPECT_HARBOR_CACHE_DIR` to relocate it, to a path without a `$`). Hub tasks are stored by content
+`INSPECT_HARBOR_CACHE_DIR` to relocate it; the new path has to be one that
+[tasks load from](datasets.qmd#compose-file-access)). Hub tasks are stored by content
 digest, so a pinned dataset is downloaded once; tasks loaded from git without
 a pinned commit are refreshed on every run. To force a fresh download:
 

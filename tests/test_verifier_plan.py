@@ -819,18 +819,29 @@ def test_refusals_are_recorded_not_raised(
 
 
 @pytest.mark.parametrize("name,kept", [("caf\u00e9", True), ("cafe\u0301", False)])
+@pytest.mark.parametrize("linked", [False, True])
 @pytest.mark.parametrize("verifier_image", ["", 'docker_image = "python:3.12"\n'])
 def test_build_directory_docker_would_read_as_another_is_a_refusal(
-    tmp_path: Path, name: str, kept: bool, verifier_image: str
+    tmp_path: Path, name: str, kept: bool, linked: bool, verifier_image: str
 ) -> None:
-    """The task loads: its agent runs a prebuilt image, so only ``tests/`` is built."""
-    (tmp_path / name).mkdir()
+    """The refusal is stored with the sample, which ``harbor()`` reads it from.
+
+    The task converts: its agent runs a prebuilt image, so only ``tests/`` is
+    built. The name is that of the directory above the task, or of one in the task
+    that ``tests/`` links to.
+    """
+    parent = tmp_path / ("parent" if linked else name)
+    parent.mkdir()
     toml = '[environment]\ndocker_image = "python:3.12"\n'
     toml += f"[verifier.environment]\ncpus = 1\n{verifier_image}"
-    task = _task(tmp_path / name, toml, files={"tests/Dockerfile": "FROM scratch\n"})
+    task = _task(parent, toml, files={"tests/Dockerfile": "FROM scratch\n"})
+    if linked:
+        (task.task_dir / "tests").rename(task.task_dir / name)
+        (task.task_dir / "tests").symlink_to(task.task_dir / name)
+    metadata = harbor_task_to_sample(task).metadata
+    assert metadata is not None
     expected = [] if kept or verifier_image else [REFUSAL_BUILD_PATH]
-    assert _plan(task).refusals == expected
-    assert harbor_task_to_sample(task).metadata is not None
+    assert metadata["verifier_plan"]["refusals"] == expected
 
 
 @pytest.mark.parametrize(

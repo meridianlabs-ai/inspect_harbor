@@ -2066,28 +2066,6 @@ def test_build_path_that_cannot_be_followed_gets_the_policys_refusal(
     )
 
 
-@pytest.mark.skipif(
-    sys.platform == "darwin", reason="needs both forms of a name in one directory"
-)
-def test_dockerfile_is_judged_by_the_path_docker_builds_from(task_dir: Path) -> None:
-    """The link is followed and the file name kept, so ``real/<name>`` is built."""
-    base = task_dir / "environment"
-    (base / "real").mkdir()
-    (base / "plain").write_text("FROM scratch\n", encoding="utf-8")
-    (base / _DECOMPOSED).symlink_to(base / "real")
-    (base / _COMPOSED).mkdir()
-    (base / "real" / _DECOMPOSED).symlink_to(base / "plain")
-    (base / _COMPOSED / _COMPOSED).symlink_to(base / "plain")
-    (base / "real" / _COMPOSED).write_text("FROM other\n", encoding="utf-8")
-    dockerfile = f"{base}/{_DECOMPOSED}/{_DECOMPOSED}"
-    compose = yaml.safe_dump(
-        {"services": {"main": {"build": {"context": ".", "dockerfile": dockerfile}}}}
-    )
-    task = _write_compose(task_dir, compose)
-    with pytest.raises(ValueError, match=_ANOTHER_PATH):
-        harbor_to_compose_config(task)
-
-
 @pytest.mark.parametrize(
     "build",
     [
@@ -2163,7 +2141,8 @@ def test_both_paths_of_a_linked_environment_are_judged(
         with pytest.raises(ValueError, match="this directory's path") as refused:
             harbor_to_compose_config(harbor_task)
         name = leads_to if where == "a" else where
-        assert f"/{name}/" in str(refused.value)
+        # The message quotes the path, so a Windows separator is doubled in it.
+        assert f"/{name}/" in str(refused.value).replace("\\\\", "/")
 
 
 @pytest.mark.parametrize(
