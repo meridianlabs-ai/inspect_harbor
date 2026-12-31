@@ -3,8 +3,9 @@
 A task is graded by its test script, which writes a reward file. Where the
 script runs depends on the task's verifier mode, as in Harbor:
 
-* **Shared** (the default): in the agent's sandbox. The tests are uploaded
-  to ``/tests`` after the agent has finished and removed afterwards.
+* **Shared** (the default): in the agent's sandbox. ``/tests`` is cleared
+  and the tests are uploaded to it after the agent has finished, and they
+  are removed afterwards.
 * **Separate**: in a fresh sandbox of its own, started for this one scoring
   call on the provider the agent's sandbox runs on (see
   ``verifier_sandbox``). ``[[verifier.collect]]`` hooks run in the agent's
@@ -51,12 +52,14 @@ from inspect_ai.util import (
     ExecResult,
     LimitExceededError,
     SandboxEnvironment,
+    SandboxUnavailableError,
     sandbox,
     span,
 )
 from inspect_ai.util._sandbox import SandboxTimeoutError
 
 from inspect_harbor._harbor.artifact_transfer import (
+    _CLEAR_SCRIPT,
     DEFAULT_MAX_ARTIFACT_BYTES,
     MAX_MEMBERS,
     ArtifactResult,
@@ -125,6 +128,8 @@ _ERROR_EXCERPT_CHARS = 200
 # Clean-up after a failed or cancelled scoring run is bounded, so the run's
 # error is reported even when the sandbox has stopped answering.
 _CLEANUP_TIMEOUT_SEC = 30
+# The time limit, in seconds, given to clearing ``/tests``.
+_CLEAR_TESTS_TIMEOUT_SEC = 300
 _SCORING_DIRS = ("/tests", "/logs/verifier", "/logs/artifacts")
 
 _SOURCE = "harbor_scorer"
@@ -300,13 +305,9 @@ async def _run_verifier(
         The score, with the test script's scrubbed output as its explanation.
 
     Raises:
-        CopyTestsDirError: When the tests cannot be uploaded.
+        CopyTestsDirError: When the task has no test script, or the tests
+            cannot be uploaded to an empty ``/tests``.
     """
-    try:
-        await copy_directory_to_sandbox(tests_dir, "/tests")
-    except Exception as e:
-        raise CopyTestsDirError(f"Failed to copy tests to sandbox: {e}") from e
-
     try:
         relative_test_path = test_path.relative_to(tests_dir)
         container_test_path = f"/tests/{relative_test_path}".replace("\\", "/")
@@ -314,6 +315,15 @@ async def _run_verifier(
         raise CopyTestsDirError(
             f"Test path {test_path} is not relative to tests directory {tests_dir}"
         ) from e
+    # Loading does not check this for every task (``disable_verification``).
+    if not test_path.is_file():
+        raise CopyTestsDirError(f"Test script not found: {test_path}")
+
+    await _clear_tests_dir()
+    try:
+        await copy_directory_to_sandbox(tests_dir, "/tests")
+    except Exception as e:
+        raise CopyTestsDirError(f"Failed to copy tests to sandbox: {e}") from e
 
     # Create Harbor's standard log directories. Harbor bind-mounts
     # /logs/artifacts and chmods it world-writable so collect hooks running
@@ -387,6 +397,33 @@ async def _run_verifier(
         ),
         metadata={"reward_dict": reward_dict} if reward_dict else None,
     )
+
+
+async def _clear_tests_dir() -> None:
+    """Clear ``/tests`` in the agent's sandbox, so it holds only the task's tests.
+
+    Done as the image's default user and never retried as root: the agent
+    decides what is at ``/tests``, so it could choose when root runs there.
+
+    Raises:
+        CopyTestsDirError: When it cannot be cleared.
+    """
+    doing = "clear /tests in the sandbox before uploading the tests"
+    try:
+        result = await exec_in_root_dir(
+            sandbox(),
+            ["sh", "-c", _CLEAR_SCRIPT, "sh", str(EnvironmentPaths().tests_dir)],
+            timeout=_CLEAR_TESTS_TIMEOUT_SEC,
+        )
+    except (LimitExceededError, SandboxUnavailableError):
+        raise
+    except Exception as e:
+        raise CopyTestsDirError(f"Could not {doing}: {e}") from e
+    if not result.success:
+        raise CopyTestsDirError(
+            f"Could not {doing} (exit code {result.returncode}): "
+            f"{result.stderr.strip()[-500:]}"
+        )
 
 
 def _run_command(container_test_path: str) -> str:
