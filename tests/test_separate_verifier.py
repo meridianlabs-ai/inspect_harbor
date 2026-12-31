@@ -543,6 +543,7 @@ def test_only_named_commands_are_started_without_the_root_directory() -> None:
         ("scorer.py", "_run_verifier_collect"): 1,
         # Not part of separate-mode scoring.
         ("scorer.py", "_run_verifier"): 4,
+        ("scorer.py", "_remove_reward_files"): 1,
         ("sandbox_utils.py", "cleanup_sandbox_directories"): 1,
         ("sandbox_utils.py", "_switch_trial"): 1,
         ("sandbox_utils.py", "_id_answers"): 1,
