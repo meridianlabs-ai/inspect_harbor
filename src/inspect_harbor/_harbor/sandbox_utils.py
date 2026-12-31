@@ -4,8 +4,9 @@ import logging
 import os
 import re
 from collections.abc import Iterable, Mapping, Sequence
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
+from uuid import uuid4
 
 from inspect_ai.util import (
     ExecResult,
@@ -98,8 +99,58 @@ class HostEnvNotAllowedError(ValueError):
         super().__init__("\n".join(lines))
 
 
-async def copy_directory_to_sandbox(local_dir: str | Path, container_path: str) -> None:
-    """Recursively copy a local directory to the sandbox.
+# Copies the staged file ``$1`` to ``$3``, creating its directory ``$2``. A
+# copy, not a move: the new file is then owned by the user running this.
+_PLACE_SCRIPT = 'mkdir -p -- "$2" && cat -- "$1" > "$3"'
+_PLACE_TIMEOUT_SEC = 300
+
+
+class MissingTarError(RuntimeError):
+    """An image needed for artifact transfer has no ``tar``."""
+
+
+async def exec_in_root_dir(
+    env: SandboxEnvironment,
+    cmd: list[str],
+    *,
+    env_vars: dict[str, str] | None = None,
+    user: str | None = None,
+    timeout: int | None = None,
+    timeout_retry: bool = True,
+) -> ExecResult[str]:
+    """Run ``cmd`` in ``env``, started in ``/``.
+
+    A command given no directory is started in the image's working
+    directory, and cannot start once that directory is gone. What ran in a
+    sandbox before may have removed it, so the commands a separate
+    verifier's task runs for set-up and scoring are run through here, but for
+    the ones that need a directory of their own.
+
+    Args:
+        env: Sandbox to run in.
+        cmd: The command and its arguments.
+        env_vars: Environment variables for the command.
+        user: User to run as; the sandbox's default user when None.
+        timeout: Time limit in seconds.
+        timeout_retry: Whether the provider may retry after a timeout.
+    """
+    return await env.exec(
+        cmd,
+        cwd="/",
+        env=env_vars or {},
+        user=user,
+        timeout=timeout,
+        timeout_retry=timeout_retry,
+    )
+
+
+async def copy_directory_to_sandbox(
+    local_dir: str | Path,
+    container_path: str,
+    env: SandboxEnvironment | None = None,
+    user: str | None = None,
+) -> None:
+    """Recursively copy a local directory to a sandbox.
 
     All files are read as bytes to preserve binary content integrity.
     The sandbox write_file method handles both text and binary content.
@@ -107,6 +158,9 @@ async def copy_directory_to_sandbox(local_dir: str | Path, container_path: str) 
     Args:
         local_dir: Local directory path to copy from (string or Path).
         container_path: Container path to copy to (e.g., "/tests", "/solution").
+        env: Sandbox to copy into. Defaults to the sample's sandbox.
+        user: User to write the files as. Defaults to the sandbox's default
+            user; set it when that user cannot write to ``container_path``.
     """
     local_dir_path = Path(local_dir)
 
@@ -118,7 +172,85 @@ async def copy_directory_to_sandbox(local_dir: str | Path, container_path: str) 
             # Always read as bytes to handle both text and binary files correctly
             content = file_path.read_bytes()
 
-            await sandbox().write_file(target_path, content)
+            target = env if env is not None else sandbox()
+            await write_file_as(target, target_path, content, user)
+
+
+async def write_file_as(
+    env: SandboxEnvironment, file: str, contents: bytes, user: str | None
+) -> None:
+    """Write ``file`` in a sandbox as ``user``, whatever the provider's file API.
+
+    A provider may refuse to write files as a named user. The file is then
+    written by the default user to a staging path under ``/tmp`` and put in
+    place by a command run as ``user``, so it ends up owned by ``user`` and
+    created under that user's umask, as a direct write would leave it.
+
+    Args:
+        env: Sandbox to write into.
+        file: Absolute path of the file.
+        contents: The file's bytes.
+        user: User to write as, or ``None`` for the sandbox's default user.
+
+    Raises:
+        RuntimeError: When the staged file cannot be put in place.
+    """
+    if user is None:
+        await env.write_file(file, contents)
+        return
+    try:
+        await env.write_file(file, contents, user=user)
+        return
+    except SandboxUserUnsupportedError:
+        pass
+    staged = f"/tmp/.inspect-harbor-staged-{uuid4().hex}"
+    await env.write_file(staged, contents)
+    try:
+        result = await exec_in_root_dir(
+            env,
+            [
+                "sh",
+                "-c",
+                _PLACE_SCRIPT,
+                "sh",
+                staged,
+                str(PurePosixPath(file).parent),
+                file,
+            ],
+            user=user,
+            timeout=_PLACE_TIMEOUT_SEC,
+        )
+    finally:
+        await exec_in_root_dir(
+            env,
+            ["rm", "-f", "--", staged],
+            user=user,
+            timeout=_PLACE_TIMEOUT_SEC,
+        )
+    if result.returncode != 0:
+        raise RuntimeError(
+            f"Could not write {file} as {user} (exit {result.returncode}): "
+            f"{result.stderr.strip()[-500:]}"
+        )
+
+
+async def probe_tar(env: SandboxEnvironment, described_as: str) -> None:
+    """Check that ``env`` has a ``tar`` command.
+
+    Args:
+        env: Sandbox to check.
+        described_as: What to call the sandbox in the error.
+
+    Raises:
+        MissingTarError: When there is no ``tar`` on the ``PATH``.
+    """
+    result = await exec_in_root_dir(env, ["sh", "-c", "command -v tar"], timeout=60)
+    if result.returncode != 0:
+        raise MissingTarError(
+            f"{described_as} has no `tar` command. A task whose verifier runs "
+            "separately has its artifacts moved between sandboxes with tar, so "
+            "its image must provide one."
+        )
 
 
 async def resolve_exec_user(user: str | None, *, setting: str) -> str | None:
@@ -441,6 +573,19 @@ def sample_sandbox_count() -> int | None:
     return len(environments) if environments else None
 
 
+def active_run_id() -> str | None:
+    """The id of the eval run the current sample belongs to, if that is known.
+
+    One run has one id, whatever number of tasks, models and logs it has.
+    """
+    try:
+        from inspect_ai.log._samples import sample_active
+    except ImportError:
+        return None
+    run_id = getattr(sample_active(), "run_id", None)
+    return str(run_id) if run_id else None
+
+
 def host_env_var_names(env_dict: dict[str, str]) -> list[str]:
     """Names of the host variables the templates in ``env_dict`` name.
 
@@ -452,6 +597,23 @@ def host_env_var_names(env_dict: dict[str, str]) -> list[str]:
         if match:
             names.add(match.group(1))
     return sorted(names)
+
+
+def literal_env_values(env_dict: dict[str, str]) -> dict[str, str]:
+    """The entries of ``env_dict`` whose value may be used as it is written.
+
+    That is a value that is not a ``${VAR}`` template, and the default of a
+    ``${VAR:-default}`` template, which is used when the host has no ``VAR``.
+    Reads nothing from the host environment.
+    """
+    literal: dict[str, str] = {}
+    for name, value in env_dict.items():
+        match = _ENV_TEMPLATE_PATTERN.fullmatch(value)
+        if match is None:
+            literal[name] = value
+        elif match.group(2) is not None:
+            literal[name] = match.group(2)
+    return literal
 
 
 async def cleanup_sandbox_directories(*paths: str) -> None:

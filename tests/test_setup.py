@@ -10,7 +10,7 @@ from typing import Any, ClassVar, cast, override
 from unittest.mock import Mock, patch
 
 import pytest
-from helpers import make_task
+from helpers import NEEDS_POSIX_HOST, RootedSandbox, make_task
 from inspect_ai import Task, eval, task_with
 from inspect_ai.scorer import Score, Scorer, Target, accuracy, scorer
 from inspect_ai.solver import Generate, Solver, TaskState, solver
@@ -26,6 +26,7 @@ from inspect_ai.util import (
     sandboxenv,
 )
 from inspect_ai.util._sandbox.docker.docker import DockerSandboxEnvironment
+from inspect_harbor._harbor.sandbox_utils import MissingTarError
 from inspect_harbor._harbor.setup import (
     ENVIRONMENT_SERVICES_METADATA_KEY,
     harbor_setup,
@@ -774,3 +775,77 @@ async def test_agent_log_dir_command_warns_when_the_path_is_no_directory(
     assert sandbox.agent_dir.is_symlink() == dangling
     [warning] = _warnings(caplog)
     assert "Could not create /logs/agent" in warning
+
+
+async def _setup_separate(sandbox: RootedSandbox, *, separate: bool = True) -> None:
+    """Run the setup solver for one sample in ``sandbox``."""
+    state = Mock(spec=TaskState)
+    state.metadata = {"task_name": "my-task"}
+    if separate:
+        state.metadata["verifier_plan"] = {"version": 1}
+    # The provider check has its own tests, against a registered provider.
+    with (
+        patch("inspect_harbor._harbor.setup.sandbox", return_value=sandbox),
+        patch("inspect_harbor._harbor.verifier_sandbox.check_sample_provider"),
+    ):
+        await harbor_setup()(state, Mock())
+
+
+@NEEDS_POSIX_HOST
+@pytest.mark.parametrize(
+    ("failing", "tried", "created", "warned"),
+    [
+        pytest.param([], [None], True, False, id="default-user"),
+        pytest.param([None], [None, "root"], True, False, id="root-after-default"),
+        pytest.param([None, "root"], [None, "root"], False, True, id="neither"),
+    ],
+)
+async def test_artifacts_directory_is_created_before_the_agent_runs(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    failing: list[str | None],
+    tried: list[str | None],
+    created: bool,
+    warned: bool,
+) -> None:
+    """Default user first, root only if that fails, and a warning if neither works."""
+    sandbox = RootedSandbox(tmp_path / "agent")
+    denied = ExecResult(False, 1, "", "mkdir: Permission denied")
+
+    def on_exec(cmd: list[str]) -> ExecResult[str] | None:
+        if cmd[-1] != "/logs/artifacts":
+            return None
+        user = sandbox.calls[-1][1]
+        return denied if user in failing else None
+
+    sandbox.on_exec = on_exec
+
+    with caplog.at_level(logging.WARNING, logger="inspect_harbor._harbor.setup"):
+        await _setup_separate(sandbox)
+
+    assert [u for cmd, u in sandbox.calls if cmd[-1] == "/logs/artifacts"] == tried
+    artifacts = sandbox.path("/logs/artifacts")
+    assert artifacts.is_dir() is created
+    if created:
+        assert stat.S_IMODE(artifacts.stat().st_mode) == 0o777
+    assert ("Could not create /logs/artifacts" in caplog.text) is warned
+
+
+@NEEDS_POSIX_HOST
+async def test_setup_touches_only_separate_mode_samples(tmp_path: Path) -> None:
+    """A shared-mode sample gets none of the separate-mode setup commands."""
+    sandbox = RootedSandbox(tmp_path / "agent")
+    await _setup_separate(sandbox, separate=False)
+    assert [cmd[-1] for cmd, _ in sandbox.calls] == ["/logs/agent"]
+
+
+@NEEDS_POSIX_HOST
+async def test_agent_image_without_tar_fails_before_the_solver(tmp_path: Path) -> None:
+    """Artifacts move with ``tar``, so its absence is reported up front."""
+    sandbox = RootedSandbox(tmp_path / "agent")
+    sandbox.on_exec = lambda cmd: (
+        ExecResult(False, 1, "", "") if "command -v tar" in cmd[2] else None
+    )
+
+    with pytest.raises(MissingTarError, match="'my-task' has no `tar`"):
+        await _setup_separate(sandbox)

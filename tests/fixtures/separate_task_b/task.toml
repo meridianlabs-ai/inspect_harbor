@@ -1,0 +1,20 @@
+# Separate-mode fixture, case B: the verifier is built from tests/Dockerfile,
+# which adds a grading tool the agent's image does not have. The verifier has
+# no network and runs its test script as a non-root user.
+[[artifacts]]
+source = "/app/out"
+exclude = ["*.tmp"]
+
+[task]
+name = "harbor-test/separate-task-b"
+description = "Separate verifier built from tests/Dockerfile"
+
+[verifier]
+timeout_sec = 60
+network_mode = "no-network"
+user = "nobody"
+
+[verifier.environment]
+
+[agent]
+timeout_sec = 120

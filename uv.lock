@@ -1296,7 +1296,7 @@ requires-dist = [
     { name = "anyio" },
     { name = "griffe", marker = "extra == 'doc'", specifier = ">=2" },
     { name = "httpx" },
-    { name = "inspect-ai", specifier = ">=0.3.289" },
+    { name = "inspect-ai", specifier = ">=0.3.291" },
     { name = "jupyter", marker = "extra == 'doc'" },
     { name = "markdown", marker = "extra == 'doc'" },
     { name = "packaging" },
