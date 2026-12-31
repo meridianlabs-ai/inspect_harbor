@@ -13,13 +13,16 @@ Design notes:
 
 - The check reads the mapping after the converter's variable substitution, so
   it judges what Docker would receive: ``network_mode: ${NETWORK_MODE:-bridge}``
-  is ``bridge`` unless the host sets the variable. A value that still holds a
-  ``$`` afterwards (a form only Compose expands) is not known here and never
-  passes as the harmless one. A variable set in the host environment is not
-  a grant. Such a value is judged as ``none`` where it is never handed on:
+  is ``bridge`` unless the variable is in ``host_env_allow`` and the host
+  sets it. A value that still holds a ``$`` afterwards (a form only Compose
+  expands) is not known here and never passes as the harmless one. A
+  variable set in the host environment is not a grant. Such a value is
+  judged as ``none`` where it is never handed on:
   in a task with ``network_mode = "no-network"`` the converter replaces a
   ``network_mode`` it could not resolve with ``none``, on a service without
-  ``networks``.
+  ``networks``. A reference that is still there for Compose to fill in from
+  the host is to a variable in ``host_env_allow``: the converter stops a
+  task that leaves one to any other variable.
 - A mount is inside the task when its resolved source is under the task's
   ``environment/`` directory. Read-only mounts of the task's own files need
   no grant; writable ones do, and so does anything outside the task. A
@@ -32,6 +35,12 @@ Design notes:
   (``C:\data``, ``C:/data``) is judged like any other path. Every other such
   source, and all of them on another host, is not one the check can follow,
   so it needs ``docker-socket`` and ``host-binds`` both.
+- Which characters outside ASCII are letters depends on the Unicode version,
+  and Compose's need not be this interpreter's. Where one of them stands alone
+  before a ``:`` in a short-form mount, the split is not taken as known, so
+  the mount needs both grants.
+- Compose ends a field of a short-form mount at a NUL as well as at a ``:``,
+  so a mount with a NUL in it needs both grants.
 - On a Windows host Compose hands a mount source that starts with ``/`` to
   Docker as written, so it names no file the check can look at. It is judged
   by its text: the Docker socket and the directories above it as on any
@@ -100,6 +109,7 @@ import json
 import logging
 import os
 import posixpath
+import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
@@ -180,6 +190,9 @@ _READ_ONLY_RECURSIVE = frozenset({"enabled", "disabled", "readonly"})
 _SHORT_PROPAGATION = frozenset(
     {"shared", "slave", "rshared", "rslave"}
 )  # short-form options other than the private modes
+# One character outside ASCII alone before a ``:`` in a short-form mount, which
+# Compose may read as a drive letter.
+_MAY_BE_DRIVE = re.compile(r"(?:^|:)[^\x00-\x7f]:")
 _INSIDE_NETWORK_MODES = frozenset({"", "bridge", "none", "default"})
 # What a GPU request may say (the NVIDIA runtime's capability names).
 _GPU_CAPABILITIES = frozenset({"gpu", "nvidia", "compute", "utility"})
@@ -767,6 +780,8 @@ def _mount_grants(
         if mount_type != "bind" or not isinstance(source, str):
             return ["host-binds"], ""
     elif isinstance(mount, str):
+        if "\0" in mount or _MAY_BE_DRIVE.search(mount):
+            return unknown, ""  # Compose may split it elsewhere
         fields = short_form_fields(mount)
         if len(fields) < 2:
             # A container path alone is an anonymous volume. With a ``$``

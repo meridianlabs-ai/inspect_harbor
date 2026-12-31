@@ -276,6 +276,18 @@ def test_service_keys_that_reach_past_the_task_need_a_grant(
         ("C:/run/docker.sock:/s", {"docker-socket"} if ON_WINDOWS else NOT_FOLLOWED),
         # No drive has a letter outside A to Z.
         ("\u00e9:/data:/data:ro", NOT_FOLLOWED),
+        # A letter since Unicode 17, and a character that is no letter: neither
+        # is looked up, so the answer is the same on every interpreter.
+        ("\U00010940:/../../../etc:/host-etc:ro", NOT_FOLLOWED),
+        ("\u20ac:/../../../etc:/host-etc:ro", NOT_FOLLOWED),
+        # After the source it decides whether ``ro`` is an option.
+        ("./data:\u20ac:v:ro", NOT_FOLLOWED),
+        ("./data:\u00e9:v:ro", NOT_FOLLOWED),
+        ("./data:\u20ac:ro", NOT_FOLLOWED),
+        ("./data:/x:\u00e9:ro", NOT_FOLLOWED),
+        # Not alone before the ``:``, so no drive letter.
+        ("./data:/\u20ac:ro", set()),
+        ("\u00e9t\u00e9:/data", set()),
         (r"\\server\share:/share:ro", {"docker-socket", "host-binds"}),
         # Not a path on the machine.
         ("data:/data", set()),
@@ -305,6 +317,25 @@ def test_mounts_outside_the_task_or_writable_need_a_grant(
     compose_yaml = f"services:\n  main:\n    volumes:\n      - {entry}\n"
 
     assert _grants(compose_yaml, environment) == expected
+
+
+@pytest.mark.parametrize(
+    "mount",
+    [
+        # Compose reads the source ``/etc`` in each of the first two.
+        r"data\0/etc:/data",
+        r"/data\0/etc:ro",
+        r"./a\0b:/x:ro",
+        r"/data\0/var/run/docker.sock:ro",
+        # Compose mounts this one writable.
+        r"./data:/x:ro,z\0rw",
+    ],
+)
+def test_short_form_mount_with_a_nul_needs_both_grants(task_dir: Path, mount: str):
+    """A NUL ends a field to Compose, as a ``:`` does."""
+    compose_yaml = f'services:\n  main:\n    volumes:\n      - "{mount}"\n'
+
+    assert _grants(compose_yaml, task_dir / "environment") == NOT_FOLLOWED
 
 
 @pytest.mark.parametrize(
@@ -586,7 +617,13 @@ def test_mount_source_that_cannot_be_followed_is_refused(task_dir: Path):
 
 
 @pytest.mark.parametrize("raises", [True, False], ids=["host-raises", "host-does-not"])
-@pytest.mark.parametrize("key_yaml", ['volumes: ["./a\\0b:/x:ro"]', 'build: "./a\\0b"'])
+@pytest.mark.parametrize(
+    "key_yaml",
+    [
+        'volumes: [{type: bind, source: "./a\\0b", target: /x, read_only: true}]',
+        'build: "./a\\0b"',
+    ],
+)
 def test_source_that_is_not_a_path_is_refused(
     task_dir: Path, key_yaml: str, raises: bool, monkeypatch: pytest.MonkeyPatch
 ):
@@ -849,7 +886,7 @@ def test_refusal_quotes_the_file_and_not_what_substitution_filled_in(
     )
 
     with pytest.raises(ValueError) as raised:
-        harbor_to_compose_config(task)
+        harbor_to_compose_config(task, host_env_allow=frozenset({"HOST_VALUE"}))
 
     message = str(raised.value)
     # ``GREETING`` comes from the task's ``[environment].env``.
@@ -916,7 +953,12 @@ def test_refusal_says_when_a_mount_source_is_not_known(
     )
 
     with pytest.raises(ValueError, match="grant: host-binds") as raised:
-        harbor_to_compose_config(task)
+        harbor_to_compose_config(
+            task,
+            host_env_allow=frozenset(
+                {"UNSET_ROOT", "UNSET_MOUNT", "HOST_VALUE", "UNSET_SUFFIX"}
+            ),
+        )
 
     message = str(raised.value)
     assert (", source not known while a `$` is left in it (grant:" in message) is noted
@@ -997,7 +1039,7 @@ def test_refusal_names_a_service_volume_or_network_as_the_file_wrote_it(
     task = _write_compose(task_dir, compose_yaml)
 
     with pytest.raises(ValueError) as raised:
-        harbor_to_compose_config(task)
+        harbor_to_compose_config(task, host_env_allow=frozenset({"HOST_VALUE"}))
 
     message = str(raised.value)
     assert "value-from-the-host" not in message
@@ -1150,10 +1192,14 @@ def test_refused_task_logs_nothing_the_environment_filled_in(
 
     with caplog.at_level("WARNING", logger="inspect_harbor._harbor.converters"):
         with pytest.raises(ValueError, match="grant: privileged"):
-            harbor_to_compose_config(task)
+            harbor_to_compose_config(task, host_env_allow=frozenset({"HOST_VALUE"}))
         assert "value-from-the-host" not in caplog.text
 
-        harbor_to_compose_config(task, compose_allow=frozenset({"privileged"}))
+        harbor_to_compose_config(
+            task,
+            compose_allow=frozenset({"privileged"}),
+            host_env_allow=frozenset({"HOST_VALUE"}),
+        )
         assert "dropping mount 'harbor-agent-logs/value-from-the-host'" in caplog.text
 
 
@@ -1191,11 +1237,12 @@ def test_host_environment_variable_is_not_a_grant(
     )
 
     monkeypatch.delenv("NETWORK_MODE", raising=False)
-    assert harbor_to_compose_config(task).services["main"].network_mode == "bridge"
+    config = harbor_to_compose_config(task, host_env_allow=frozenset({"NETWORK_MODE"}))
+    assert config.services["main"].network_mode == "bridge"
 
     monkeypatch.setenv("NETWORK_MODE", "host")
     with pytest.raises(ValueError, match="grant: host-namespaces"):
-        harbor_to_compose_config(task)
+        harbor_to_compose_config(task, host_env_allow=frozenset({"NETWORK_MODE"}))
 
 
 @pytest.mark.parametrize(
@@ -1247,9 +1294,13 @@ def test_unresolved_network_mode_is_judged_as_the_converter_hands_it_on(
 
     if handed_on is None:
         with pytest.raises(ValueError, match="grant: host-namespaces"):
-            harbor_to_compose_config(task)
+            harbor_to_compose_config(
+                task, host_env_allow=frozenset({"UNSET_NETWORK_MODE"})
+            )
     else:
-        config = harbor_to_compose_config(task)
+        config = harbor_to_compose_config(
+            task, host_env_allow=frozenset({"UNSET_NETWORK_MODE"})
+        )
         assert config.services["main"].network_mode == handed_on
 
 
@@ -1316,8 +1367,12 @@ def test_built_image_name_that_compose_would_finish_needs_a_grant(task_dir: Path
     )
 
     with pytest.raises(ValueError, match="grant: image-tags"):
-        harbor_to_compose_config(task)
-    config = harbor_to_compose_config(task, compose_allow=frozenset({"image-tags"}))
+        harbor_to_compose_config(task, host_env_allow=frozenset({"SUFFIX"}))
+    config = harbor_to_compose_config(
+        task,
+        compose_allow=frozenset({"image-tags"}),
+        host_env_allow=frozenset({"SUFFIX"}),
+    )
 
     assert (config.services["main"].image or "").endswith("$SUFFIX")
 
@@ -1623,7 +1678,9 @@ def test_paths_only_compose_can_finish_are_handed_on_as_written(task_dir: Path):
     )
 
     config = harbor_to_compose_config(
-        task, compose_allow=frozenset({"host-binds", "docker-socket"})
+        task,
+        compose_allow=frozenset({"host-binds", "docker-socket"}),
+        host_env_allow=frozenset({"UNSET_DIR", "UNSET_NAME"}),
     )
 
     mounts = config.services["main"].volumes or []

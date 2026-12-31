@@ -86,6 +86,7 @@ def test_task_has_correct_signature():
         "override_memory_mb",
         "override_gpus",
         "compose_allow",
+        "host_env_allow",
     ]
 
     for param in expected_params:
@@ -129,6 +130,7 @@ def test_task_parameters_passed_through():
             override_memory_mb=16384,
             override_gpus=2,
             compose_allow=["privileged"],
+            host_env_allow=["JUDGE_KEY"],
         )
 
         call_kwargs = mock_harbor.call_args[1]
@@ -141,3 +143,4 @@ def test_task_parameters_passed_through():
         assert call_kwargs["override_memory_mb"] == 16384
         assert call_kwargs["override_gpus"] == 2
         assert call_kwargs["compose_allow"] == ["privileged"]
+        assert call_kwargs["host_env_allow"] == ["JUDGE_KEY"]
