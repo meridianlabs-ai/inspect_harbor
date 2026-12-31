@@ -119,8 +119,8 @@ def test_real_generated_files_pass(artifact: Path, tmp_path: Path) -> None:
             id="third-statement",
         ),
         pytest.param(
-            "compose_allow=compose_allow,\n    )\n",
-            'compose_allow=compose_allow,\n    )\n    print("x")\n',
+            "host_env_allow=host_env_allow,\n    )\n",
+            'host_env_allow=host_env_allow,\n    )\n    print("x")\n',
             id="statement-after-return",
         ),
         pytest.param(
