@@ -2146,6 +2146,37 @@ def test_both_paths_of_a_linked_environment_are_judged(
 
 
 @pytest.mark.parametrize(
+    "start,build,loads",
+    [
+        ("outside", "https://example.invalid/r.git", True),
+        ("outside", "git@example.invalid:r.git", True),
+        ("outside", "~/ctx", True),
+        ("outside", "$$x/ctx", True),
+        ("outside", "$$x/../a%{b/task/environment", False),
+        ("a%{b/task/environment", "https://example.invalid/r.git", False),
+        ("a%{b/task/environment", "git@example.invalid:r.git", False),
+        ("a%{b/task/environment", "~/ctx", False),
+        ("a%{b/task/environment", "$$x/ctx", False),
+    ],
+)
+def test_context_left_as_written_is_followed_from_the_working_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, start: str, build: str, loads: bool
+) -> None:
+    """Inspect's Docker provider reads it there, so it can lead into the task."""
+    task = tmp_path / "a%{b" / "task"
+    shutil.copytree(OVERLAY_TASK, task)
+    monkeypatch.chdir(tmp_path if start == "outside" else tmp_path / start)
+    services = {"main": {"image": "a@sha256:0"}, "other": {"build": build}}
+    harbor_task = _write_compose(task, yaml.safe_dump({"services": services}))
+    allow = frozenset(["host-binds"])
+    if loads:
+        assert harbor_to_compose_config(harbor_task, compose_allow=allow)
+    else:
+        with pytest.raises(ValueError, match="this directory's path"):
+            harbor_to_compose_config(harbor_task, compose_allow=allow)
+
+
+@pytest.mark.parametrize(
     "name,expected", [("ln", set()), (_DECOMPOSED, {"host-binds"})]
 )
 def test_build_path_that_enters_the_task_through_a_link_is_judged_whole(

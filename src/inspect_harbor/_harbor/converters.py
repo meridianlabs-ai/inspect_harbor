@@ -1266,6 +1266,8 @@ def _anchor_build_contexts(config: ComposeConfig, environment_dir: Path) -> None
             os.path.normpath(os.path.join(context, dockerfile or "Dockerfile"))
         )
         try:
+            # A relative context left as written is followed from the working
+            # directory, as Inspect's Docker provider reads it, a URL included.
             reads = [Path(os.path.realpath(path)) for path in (context, dockerfile_dir)]
         except (OSError, ValueError):
             continue  # Docker cannot open it either
