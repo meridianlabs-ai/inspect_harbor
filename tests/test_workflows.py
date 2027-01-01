@@ -219,6 +219,16 @@ def _origin(tmp_path: Path, with_data_branch: bool) -> Path:
     return origin
 
 
+def _writer_env(origin: Path) -> dict[str, str]:
+    """The environment of a run for the commit that main is at now."""
+    return {
+        "BRANCH": BRANCH,
+        "ORIGIN": str(origin),
+        "GH_TOKEN": "not-a-token",
+        "GITHUB_SHA": _git(origin, "rev-parse", "refs/heads/main"),
+    }
+
+
 def _act_like_the_coverage_action(workspace: Path, change: str) -> None:
     """What the action's push mode does (storage.commit_operations, v3)."""
     if change == "new branch":
@@ -279,7 +289,7 @@ def test_coverage_data_handoff_pushes_only_py_tests_commit(
         writer,
         "coverage",
         "Push the coverage data branch",
-        {"BRANCH": BRANCH, "ORIGIN": str(origin), "GH_TOKEN": "not-a-token"},
+        _writer_env(origin),
     )
 
     after = _git(origin, "rev-parse", f"refs/heads/{BRANCH}")
@@ -298,8 +308,51 @@ def test_coverage_data_handoff_pushes_only_py_tests_commit(
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason=RUNS_A_LINUX_STEP)
-def test_coverage_data_push_is_fast_forward_only(tmp_path: Path) -> None:
-    """A bundle that does not build on the data branch's tip is refused."""
+@pytest.mark.parametrize("moved", ["before the bundle", "after the bundle"])
+def test_coverage_data_push_is_fast_forward_only(tmp_path: Path, moved: str) -> None:
+    """A commit that does not build on the data branch's tip is refused.
+
+    py-test still bundles it if the branch moved after the action fetched it,
+    and leaves out the history the commit builds on.
+    """
+    origin = _origin(tmp_path, with_data_branch=True)
+    old = _git(origin, "rev-parse", f"refs/heads/{BRANCH}")
+    workspace = tmp_path / "workspace"
+    _git(tmp_path, "clone", "-q", str(origin), str(workspace))
+    _run_step(
+        workspace, "py-test", "Send the coverage data push to a local repository", {}
+    )
+    _act_like_the_coverage_action(workspace, "changed")
+    bundle_env = {"BRANCH": BRANCH, "OUT": str(tmp_path / "coverage-data")}
+    if moved == "after the bundle":
+        _run_step(workspace, "py-test", "Bundle the coverage data commit", bundle_env)
+    other = tmp_path / "other"
+    _git(tmp_path, "clone", "-q", "--branch", BRANCH, str(origin), str(other))
+    _commit_files(other, {"data.json": '{"coverage": 91}'}, "newer data")
+    _git(other, "push", "-q", "origin", BRANCH)
+    tip = _git(origin, "rev-parse", f"refs/heads/{BRANCH}")
+    if moved == "before the bundle":
+        _run_step(workspace, "py-test", "Bundle the coverage data commit", bundle_env)
+    bundle = (tmp_path / "coverage-data" / "data.bundle").read_bytes()
+    header = bundle.split(b"\n\n")[0].decode().splitlines()
+    assert [line[1:41] for line in header if line.startswith("-")] == [old]
+
+    writer = tmp_path / "writer"
+    writer.mkdir()
+    subprocess.run(["cp", "-R", bundle_env["OUT"], str(writer)], check=True)
+    with pytest.raises(subprocess.CalledProcessError):
+        _run_step(
+            writer, "coverage", "Push the coverage data branch", _writer_env(origin)
+        )
+    assert _git(origin, "rev-parse", f"refs/heads/{BRANCH}") == tip
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason=RUNS_A_LINUX_STEP)
+@pytest.mark.parametrize("main", ["has a newer commit", "is missing"])
+def test_coverage_data_comes_from_mains_newest_commit(
+    tmp_path: Path, main: str, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """A run gives way if main has moved on, even where git would accept its push."""
     origin = _origin(tmp_path, with_data_branch=True)
     workspace = tmp_path / "workspace"
     _git(tmp_path, "clone", "-q", str(origin), str(workspace))
@@ -307,33 +360,27 @@ def test_coverage_data_push_is_fast_forward_only(tmp_path: Path) -> None:
         workspace, "py-test", "Send the coverage data push to a local repository", {}
     )
     _act_like_the_coverage_action(workspace, "changed")
-    runner_temp = tmp_path / "runner-temp"
+    writer = tmp_path / "writer"
     _run_step(
         workspace,
         "py-test",
         "Bundle the coverage data commit",
-        {"BRANCH": BRANCH, "OUT": str(runner_temp / "coverage-data")},
+        {"BRANCH": BRANCH, "OUT": str(writer / "coverage-data")},
     )
-    # Main moves the data branch on while this bundle waits.
-    other = tmp_path / "other"
-    _git(tmp_path, "clone", "-q", "--branch", BRANCH, str(origin), str(other))
-    _commit_files(other, {"data.json": '{"coverage": 91}'}, "newer data")
-    _git(other, "push", "-q", "origin", BRANCH)
-    moved = _git(origin, "rev-parse", f"refs/heads/{BRANCH}")
-
-    writer = tmp_path / "writer"
-    writer.mkdir()
-    subprocess.run(
-        ["cp", "-R", str(runner_temp / "coverage-data"), str(writer)], check=True
-    )
-    with pytest.raises(subprocess.CalledProcessError):
-        _run_step(
-            writer,
-            "coverage",
-            "Push the coverage data branch",
-            {"BRANCH": BRANCH, "ORIGIN": str(origin), "GH_TOKEN": "not-a-token"},
-        )
-    assert _git(origin, "rev-parse", f"refs/heads/{BRANCH}") == moved
+    env = _writer_env(origin)
+    tip = _git(origin, "rev-parse", f"refs/heads/{BRANCH}")
+    if main == "is missing":
+        _git(origin, "update-ref", "-d", "refs/heads/main")
+        with pytest.raises(subprocess.CalledProcessError):
+            _run_step(writer, "coverage", "Push the coverage data branch", env)
+    else:
+        newer = tmp_path / "newer"
+        _git(tmp_path, "clone", "-q", "--branch", "main", str(origin), str(newer))
+        _commit_files(newer, {"README.md": "newer\n"}, "newer main")
+        _git(newer, "push", "-q", "origin", "main")
+        _run_step(writer, "coverage", "Push the coverage data branch", env)
+        assert "::notice::" in capfd.readouterr().out
+    assert _git(origin, "rev-parse", f"refs/heads/{BRANCH}") == tip
 
 
 # The nightly registry update: update-registry.yml.
