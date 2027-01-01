@@ -1,5 +1,23 @@
 # Changelog
 
+## [1.1.0](https://github.com/meridianlabs-ai/inspect_harbor/compare/v1.0.2...v1.1.0) (2027-01-01)
+
+
+### Security
+
+* read only the host variables named in host_env_allow ([#320](https://github.com/meridianlabs-ai/inspect_harbor/issues/320)) ([84585d6](https://github.com/meridianlabs-ai/inspect_harbor/commit/84585d686831dd2fb01110e7ede4c81385313bcd))
+
+
+### Features
+
+* run separate-mode verifiers in their own sandbox ([#319](https://github.com/meridianlabs-ai/inspect_harbor/issues/319)) ([45953dc](https://github.com/meridianlabs-ai/inspect_harbor/commit/45953dcca782eca8941b1aadf73439b4e6e65233))
+
+
+### Bug Fixes
+
+* create /logs/agent before the solver runs ([#329](https://github.com/meridianlabs-ai/inspect_harbor/issues/329)) ([53d0992](https://github.com/meridianlabs-ai/inspect_harbor/commit/53d09923fd352232f1ab690ffa625540f8c0d73a))
+* update Harbor registry tasks ([#290](https://github.com/meridianlabs-ai/inspect_harbor/issues/290)) ([5d2fb4f](https://github.com/meridianlabs-ai/inspect_harbor/commit/5d2fb4f2cb80c7007b5993829871969824392952))
+
 ## [1.0.2](https://github.com/meridianlabs-ai/inspect_harbor/compare/v1.0.1...v1.0.2) (2026-12-28)
 
 
