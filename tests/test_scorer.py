@@ -25,7 +25,12 @@ from inspect_ai.log._samples import (
 from inspect_ai.log._transcript import Transcript, init_transcript, transcript
 from inspect_ai.scorer import Score, Target
 from inspect_ai.solver import TaskState
-from inspect_ai.util import ExecResult, SandboxEnvironment
+from inspect_ai.util import (
+    ExecResult,
+    LimitExceededError,
+    SandboxEnvironment,
+    SandboxUnavailableError,
+)
 from inspect_ai.util._sandbox import SandboxConnection, SandboxTimeoutError
 from inspect_ai.util._sandbox.context import (
     sandbox_default_context_var,
@@ -34,6 +39,7 @@ from inspect_ai.util._sandbox.context import (
 from inspect_ai.util._sandbox.docker.docker import DockerSandboxEnvironment
 from inspect_ai.util._sandbox.docker.util import ComposeProject
 from inspect_ai.util._sandbox.events import SandboxEnvironmentProxy
+from inspect_harbor._harbor.artifact_transfer import _CLEAR_SCRIPT
 from inspect_harbor._harbor.sandbox_utils import (
     cleanup_sandbox_directories,
     copy_directory_to_sandbox,
@@ -56,6 +62,7 @@ from inspect_harbor._harbor.scorer import (
 
 REWARD_TXT = "/logs/verifier/reward.txt"
 REWARD_JSON = "/logs/verifier/reward.json"
+CLEAR_TESTS = ["sh", "-c", _CLEAR_SCRIPT, "sh", "/tests"]
 CHMOD_TEST = ["chmod", "+x", "/tests/test.sh"]
 # The command as text: a change to ``_run_command`` has to show up here.
 _RUN_BODY = (
@@ -543,21 +550,22 @@ async def test_harbor_scorer_calls_cleanup_after_scoring(tmp_path: Path):
             assert result.metadata is None  # reward.txt returns None for reward_dict
 
             # Verify cleanup was called AFTER scoring. Sequence:
-            # mkdir /logs/agent, mkdir /logs/verifier, mkdir /logs/artifacts,
+            # clear /tests, mkdir /logs/agent, /logs/verifier and /logs/artifacts,
             # run test.sh (chmod + direct exec),
             # rm /tests, rm /logs/verifier, rm /logs/artifacts.
-            assert exec_calls[0] == ["mkdir", "-p", "/logs/agent"]
-            assert exec_calls[1] == ["mkdir", "-p", "/logs/verifier"]
-            assert exec_calls[2] == [
+            assert exec_calls[0] == CLEAR_TESTS
+            assert exec_calls[1] == ["mkdir", "-p", "/logs/agent"]
+            assert exec_calls[2] == ["mkdir", "-p", "/logs/verifier"]
+            assert exec_calls[3] == [
                 "sh",
                 "-c",
                 "mkdir -p /logs/artifacts && chmod 0777 /logs/artifacts",
             ]
-            assert exec_calls[3] == RUN_TEST
-            assert exec_calls[4] == ["rm", "-rf", "/tests"]
-            assert exec_calls[5] == ["rm", "-rf", "/logs/verifier"]
-            assert exec_calls[6] == ["rm", "-rf", "/logs/artifacts"]
-            assert len(exec_calls) == 7
+            assert exec_calls[4] == RUN_TEST
+            assert exec_calls[5] == ["rm", "-rf", "/tests"]
+            assert exec_calls[6] == ["rm", "-rf", "/logs/verifier"]
+            assert exec_calls[7] == ["rm", "-rf", "/logs/artifacts"]
+            assert len(exec_calls) == 8
 
 
 @pytest.mark.asyncio
@@ -889,24 +897,25 @@ async def test_harbor_scorer_runs_verifier_collect(tmp_path: Path) -> None:
         await harbor_scorer()(mock_state, mock_target)
 
     cmds = [call["cmd"] for call in exec_calls]
-    assert cmds[0] == ["mkdir", "-p", "/logs/agent"]
-    assert cmds[1] == ["mkdir", "-p", "/logs/verifier"]
-    assert cmds[2] == [
+    assert cmds[0] == CLEAR_TESTS
+    assert cmds[1] == ["mkdir", "-p", "/logs/agent"]
+    assert cmds[2] == ["mkdir", "-p", "/logs/verifier"]
+    assert cmds[3] == [
         "sh",
         "-c",
         "mkdir -p /logs/artifacts && chmod 0777 /logs/artifacts",
     ]
-    assert exec_calls[3]["cmd"] == [
+    assert exec_calls[4]["cmd"] == [
         "bash",
         "-c",
         "git diff HEAD > /logs/artifacts/model.patch",
     ]
     # hook.user is None -> no agent_user fallback, timeout from the hook config,
     # no workdir configured -> cwd None (container WORKDIR), as in Harbor
-    assert exec_calls[3]["kwargs"]["user"] is None
-    assert exec_calls[3]["kwargs"]["timeout"] == 120
-    assert exec_calls[3]["kwargs"]["cwd"] is None
-    assert cmds[4] == RUN_TEST
+    assert exec_calls[4]["kwargs"]["user"] is None
+    assert exec_calls[4]["kwargs"]["timeout"] == 120
+    assert exec_calls[4]["kwargs"]["cwd"] is None
+    assert cmds[5] == RUN_TEST
 
 
 @pytest.mark.asyncio
@@ -1106,14 +1115,15 @@ async def test_harbor_scorer_skips_empty_collect(tmp_path: Path) -> None:
         await harbor_scorer()(mock_state, mock_target)
 
     # No collect exec — straight from mkdir to test script
-    assert exec_calls[0] == ["mkdir", "-p", "/logs/agent"]
-    assert exec_calls[1] == ["mkdir", "-p", "/logs/verifier"]
-    assert exec_calls[2] == [
+    assert exec_calls[0] == CLEAR_TESTS
+    assert exec_calls[1] == ["mkdir", "-p", "/logs/agent"]
+    assert exec_calls[2] == ["mkdir", "-p", "/logs/verifier"]
+    assert exec_calls[3] == [
         "sh",
         "-c",
         "mkdir -p /logs/artifacts && chmod 0777 /logs/artifacts",
     ]
-    assert exec_calls[3] == RUN_TEST
+    assert exec_calls[4] == RUN_TEST
 
 
 def _collect_state(
@@ -2391,3 +2401,180 @@ async def test_reward_read_outside_a_sample_sandbox_warns(
         assert await _parse_reward_file(exit_code=0) == (1.0, None)
 
     assert "cannot be switched off" in caplog.text
+
+
+class _TestsDirSandbox(_FakeSandbox):
+    """A sandbox whose ``/tests`` is a real directory, ``tests_dir``.
+
+    What the scorer uploads is written there, and its shell commands on
+    ``/tests`` run on it. ``refusal`` is the result, or the error, of clearing
+    ``/tests`` when that is not to work.
+    """
+
+    def __init__(
+        self,
+        tmp_path: Path,
+        refusal: ExecResult[str] | Exception | None = None,
+    ) -> None:
+        super().__init__(tmp_path)
+        self.tests_dir = tmp_path / "sandbox" / "tests"
+        self.tests_dir.parent.mkdir()
+        self.refusal = refusal
+        self.cleared: list[tuple[str | None, str | None]] = []
+
+    async def exec(
+        self, cmd: list[str], *args: Any, user: str | None = None, **kwargs: Any
+    ) -> ExecResult[str]:
+        if cmd == CLEAR_TESTS:
+            self.cleared.append((user, kwargs["cwd"]))
+            if isinstance(self.refusal, Exception):
+                raise self.refusal
+            if self.refusal is not None:
+                return self.refusal
+        elif cmd[:2] != ["sh", "-c"] or "/tests/" not in cmd[2]:
+            return await super().exec(cmd, *args, user=user, **kwargs)
+        self.cmds.append(cmd)
+        path = self.tests_dir.as_posix()
+        done = subprocess.run(
+            [part.replace("/tests", path) for part in cmd],
+            input=kwargs.get("input") or "",
+            env={"PATH": os.environ["PATH"], **(kwargs.get("env") or {})},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return ExecResult(
+            done.returncode == 0, done.returncode, done.stdout, done.stderr
+        )
+
+    async def write_file(
+        self, file: str, contents: str | bytes, *, user: str | None = None
+    ) -> None:
+        assert isinstance(contents, bytes)
+        target = Path(file.replace("/tests", self.tests_dir.as_posix(), 1))
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(contents)
+
+
+async def _score_tests_dir(
+    tmp_path: Path, fake: _FakeSandbox, files: dict[str, str]
+) -> Score | None:
+    """Score a task whose ``tests/`` holds ``files`` and that reads a host value."""
+    tests_dir = tmp_path / "task" / "tests"
+    for name, text in files.items():
+        path = tests_dir / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8", newline="\n")
+    state = Mock(spec=TaskState)
+    state.metadata = {
+        "tests_dir": str(tests_dir),
+        "test_path": str(tests_dir / "test.sh"),
+        "verifier_env": {"JUDGE_KEY": "${TEST_JUDGE_KEY}"},
+        "host_env_allow": ["TEST_JUDGE_KEY"],
+    }
+    proxy = SandboxEnvironmentProxy(fake)
+    init_transcript(Transcript())
+    with (
+        _live_sample(fake, connection="docker", sandboxes=1, run_id="run-1"),
+        patch("inspect_harbor._harbor.scorer.sandbox", return_value=proxy),
+        patch("inspect_harbor._harbor.sandbox_utils.sandbox", return_value=proxy),
+    ):
+        return await harbor_scorer()(state, Mock(spec=Target))
+
+
+_LIST_TESTS = '#!/bin/sh\ncd "$(dirname "$0")" && ls -A\n'
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="runs commands with a real sh")
+@pytest.mark.parametrize(
+    "left",
+    ["nothing", "files", "file-at-tests", "link-at-tests", "link-at-test-sh"],
+)
+async def test_only_the_tasks_files_are_in_tests_when_the_script_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, left: str
+) -> None:
+    """What was at ``/tests`` before scoring is gone, and links are not followed."""
+    monkeypatch.setenv("TEST_JUDGE_KEY", "judge-key-0123456789")
+    fake = _TestsDirSandbox(tmp_path)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "kept").write_text("kept", encoding="utf-8")
+    if left == "files":
+        for name in ("test.sh", "conftest.py", ".hidden", "..odd", "sub/deep.py"):
+            path = fake.tests_dir / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("left behind", encoding="utf-8")
+    elif left == "file-at-tests":
+        fake.tests_dir.write_text("left behind", encoding="utf-8")
+    elif left == "link-at-tests":
+        fake.tests_dir.symlink_to(outside, target_is_directory=True)
+    elif left == "link-at-test-sh":
+        fake.tests_dir.mkdir()
+        (fake.tests_dir / "test.sh").symlink_to(outside / "kept")
+
+    score = await _score_tests_dir(
+        tmp_path, fake, {"test.sh": _LIST_TESTS, "data/case.txt": "case"}
+    )
+
+    assert score is not None and score.explanation is not None
+    assert "stdout:\ndata\ntest.sh\n" in score.explanation
+    assert [path.name for path in outside.iterdir()] == ["kept"]
+    assert (outside / "kept").read_text(encoding="utf-8") == "kept"
+    assert fake.cleared == [(None, "/")]
+
+
+@pytest.mark.parametrize(
+    "files",
+    [{"Dockerfile": "FROM scratch"}, {"test.sh/README": "a directory"}],
+    ids=["missing", "directory"],
+)
+async def test_nothing_runs_when_the_task_has_no_test_script(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, files: dict[str, str]
+) -> None:
+    """A script already at ``/tests/test.sh`` is not run in place of the task's."""
+    monkeypatch.setenv("TEST_JUDGE_KEY", "judge-key-0123456789")
+    fake = _TestsDirSandbox(tmp_path)
+    fake.tests_dir.mkdir()
+    ran = tmp_path / "ran"
+    (fake.tests_dir / "test.sh").write_text(
+        f"#!/bin/sh\ntouch '{ran.as_posix()}'\n", encoding="utf-8", newline="\n"
+    )
+
+    with (
+        patch("inspect_harbor._harbor.scorer.resolve_env_vars_with_sources") as resolve,
+        pytest.raises(CopyTestsDirError, match="Test script not found"),
+    ):
+        await _score_tests_dir(tmp_path, fake, files)
+
+    assert fake.cmds == CLEANUP_CMDS
+    assert not ran.exists()
+    resolve.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("refusal", "error"),
+    [
+        (ExecResult(False, 1, "", "rm: Permission denied"), CopyTestsDirError),
+        (TimeoutError("slow"), CopyTestsDirError),
+        (LimitExceededError("time", value=1, limit=1), LimitExceededError),
+        (SandboxUnavailableError("gone"), SandboxUnavailableError),
+    ],
+    ids=["denied", "timeout", "limit", "unavailable"],
+)
+async def test_tests_are_not_run_unless_the_directory_was_cleared(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    refusal: ExecResult[str] | Exception,
+    error: type[Exception],
+) -> None:
+    """Scoring stops, and root is not asked to clear what the agent left."""
+    monkeypatch.setenv("TEST_JUDGE_KEY", "judge-key-0123456789")
+    fake = _TestsDirSandbox(tmp_path, refusal)
+    fake.tests_dir.mkdir()
+
+    with pytest.raises(error):
+        await _score_tests_dir(tmp_path, fake, {"test.sh": _LIST_TESTS})
+
+    assert fake.cleared == [(None, "/")]
+    assert fake.cmds == CLEANUP_CMDS
+    assert not (fake.tests_dir / "test.sh").exists()
