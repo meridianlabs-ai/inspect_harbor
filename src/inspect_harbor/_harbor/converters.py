@@ -31,6 +31,8 @@ from inspect_ai.util._sandbox.compose import (
 from inspect_harbor._harbor.compose_policy import (
     Refusal,
     allows_everything,
+    build_keeps_directory,
+    build_keeps_name,
     build_path_on_this_host,
     clean_docker_host_path,
     compose_refusals,
@@ -81,6 +83,12 @@ _LOG_VOLUMES: dict[str, str] = {
 # SELinux label and the propagation mode.
 _BIND_MOUNT_OPTIONS = frozenset(
     {"z", "Z", "shared", "slave", "private", "rshared", "rslave", "rprivate"}
+)
+
+# What an error about such a directory says (see ``_refuse_rewritten_directory``).
+_ANOTHER_BUILD_PATH = (
+    "Docker's build could read this directory's path as another path, because of a "
+    "'%{', a '${' or characters it may rewrite; rename the directory"
 )
 
 # Where a task reads host environment variables, as an error names the place.
@@ -181,12 +189,13 @@ def harbor_to_compose_config(
         HostEnvNotAllowedError: The task reads a host environment variable
             that ``host_env_allow`` does not name.
         ValueError: The task's compose file asks for access that
-            ``compose_allow`` does not grant, the path of the task's
-            directory holds a variable reference, or an env file cannot be
-            checked for the variables it reads.
+            ``compose_allow`` does not grant, the path of the environment
+            directory holds a ``$``, Docker's build would read the path of a
+            directory it builds from as another one, or an env file cannot
+            be checked for the variables it reads.
     """
     env_dir = harbor_task.paths.environment_dir
-    _refuse_references_in_path(harbor_task.name, Path(env_dir))
+    _refuse_dollar_in_path(harbor_task.name, Path(env_dir))
     compose_yaml_path = env_dir / "docker-compose.yaml"
     env_config = harbor_task.config.environment
 
@@ -341,6 +350,8 @@ def harbor_to_compose_config(
         compose_config,
         main=default_service if default_name == MAIN_SERVICE_NAME else None,
     )
+    # First, because no grant lifts it, and the policy would name one.
+    _refuse_split_mounts(compose_config, Path(env_dir), harbor_task.name)
     enforce_compose_policy(
         harbor_task.name, _handed_on(refusals, judged, compose_config), compose_allow
     )
@@ -619,9 +630,9 @@ def environment_compose_config(
         HostEnvNotAllowedError: ``resolve_env`` is set and ``env_config.env``
             reads a host environment variable that ``host_env_allow`` does
             not name.
-        ValueError: The path of ``env_dir`` holds a variable reference.
+        ValueError: The path of ``env_dir`` holds a ``$``.
     """
-    _refuse_references_in_path(task_name, env_dir)
+    _refuse_dollar_in_path(task_name, env_dir)
     cpus, memory_mb, gpus = effective_resources(
         env_config, override_cpus, override_memory_mb, override_gpus
     )
@@ -641,6 +652,7 @@ def environment_compose_config(
             host_env_allow,
         )
         resolved_env = dict(values)
+    builds = (env_dir / "Dockerfile").exists() and not env_config.docker_image
     service = ComposeService(
         # Use prebuilt image if specified, otherwise tag our build output
         # with a deterministic name derived from its content.
@@ -654,11 +666,7 @@ def environment_compose_config(
             else image_tag()
         ),
         # Use Dockerfile if it exists and no prebuilt image specified
-        build=(
-            ComposeBuild(context=str(env_dir))
-            if (env_dir / "Dockerfile").exists() and not env_config.docker_image
-            else None
-        ),
+        build=ComposeBuild(context=str(env_dir)) if builds else None,
         cpus=cpus,
         mem_limit=f"{memory_mb}m" if memory_mb is not None else None,
         command="tail -f /dev/null",
@@ -736,6 +744,40 @@ def _image_name(harbor_task: HarborTask, service: str | None = None) -> str:
         harbor_task.config.environment.docker_image,
         service,
     )
+
+
+def _refuse_dollar_in_path(task_name: str | None, directory: Path) -> None:
+    """Stop when the path of an environment directory holds a ``$``.
+
+    The path is written into the compose config after the config was searched
+    for references, and Compose reads a ``$`` as the start of a substitution,
+    so Docker could be given another path or a host value. It is not escaped
+    as ``$$``: a sandbox provider that does not run Compose would take both
+    characters as they are.
+
+    Raises:
+        ValueError: The path holds a ``$``.
+    """
+    if "$" in str(directory):
+        raise ValueError(
+            (f"{task_name!r}: the" if task_name else "The")
+            + f" path of a task's directory must not contain '$': {str(directory)!r}"
+        )
+
+
+def _refuse_rewritten_directory(build_dir: Path) -> None:
+    """Stop when Docker's build may read a directory of a task as another one.
+
+    The whole path is judged. Its names above the task may be the choice of
+    the task's author too: a local dataset can hold a link to a task.
+
+    Raises:
+        ValueError: The path, or the real path, may be read as another one.
+    """
+    if not build_keeps_directory(build_dir):
+        real = os.path.realpath(build_dir)
+        shown = real if build_keeps_name(build_dir) else str(build_dir)
+        raise ValueError(f"{_ANOTHER_BUILD_PATH}: {shown!r}")
 
 
 def _own_image(main_image: Callable[[], str]) -> str | None:
@@ -879,27 +921,6 @@ def _refuse_host_reads(
     needed = {where: names for where, names in host_reads.items() if names}
     if needed:
         raise HostEnvNotAllowedError(task_name, needed, allow)
-
-
-def _refuse_references_in_path(task_name: str | None, directory: Path) -> None:
-    """Stop a task whose directory path holds a variable reference.
-
-    The path is written into the compose config, in build contexts and bind
-    sources, after the config was searched for references, and Compose would
-    fill in a reference in it from the host environment.
-
-    Raises:
-        ValueError: The path holds a reference.
-    """
-    names = _compose_reads(str(directory))
-    if names:
-        raise ValueError(
-            (f"{task_name!r}: the" if task_name else "The")
-            + " path of the task's directory holds a variable reference ("
-            + ", ".join(sorted(names))
-            + ") that Docker Compose would fill in from the host environment: "
-            + repr(str(directory))
-        )
 
 
 def _compose_reads(node: Any) -> set[str]:
@@ -1219,18 +1240,67 @@ def _anchor_build_contexts(config: ComposeConfig, environment_dir: Path) -> None
     strings handed on are the ones the compose policy judged. URLs, ``git@``
     remotes, paths that start with ``~`` and paths that still hold a
     ``${VAR}`` are left as written.
+
+    Raises:
+        ValueError: A context or Dockerfile is in the environment directory, and
+            Docker's build may read that directory's path as another one.
     """
+    own = os.path.realpath(environment_dir)
     for service in config.services.values():
+        if service.build is None:
+            continue
+        dockerfile: str | None = None
         if isinstance(service.build, str):
-            service.build = _anchor_build_context(service.build, environment_dir)
-        elif service.build is not None:
-            service.build.context = _anchor_build_context(
+            context = _anchor_build_context(service.build, environment_dir)
+            service.build = context
+        else:
+            context = _anchor_build_context(
                 service.build.context or ".", environment_dir
             )
+            service.build.context = context
             dockerfile = service.build.dockerfile
             if dockerfile and "$" not in dockerfile and not dockerfile.startswith("~"):
                 # Read against the context, so cleaned but not anchored.
                 service.build.dockerfile = os.path.normpath(dockerfile)
+        dockerfile_dir = os.path.dirname(
+            os.path.normpath(os.path.join(context, dockerfile or "Dockerfile"))
+        )
+        try:
+            # A relative context left as written is followed from the working
+            # directory, as Inspect's Docker provider reads it, a URL included.
+            reads = [Path(os.path.realpath(path)) for path in (context, dockerfile_dir)]
+        except (OSError, ValueError):
+            continue  # Docker cannot open it either
+        if any(path.is_relative_to(own) for path in reads):
+            _refuse_rewritten_directory(environment_dir)
+
+
+def _refuse_split_mounts(
+    config: ComposeConfig, environment_dir: Path, task_name: str
+) -> None:
+    """Stop when Compose would split a short-form mount at a ``:`` in its path.
+
+    Raises:
+        ValueError: The environment directory's path holds a ``:`` that would
+            split a short-form mount in another place. The source is left out
+            of the error: it may hold values from the host.
+    """
+    own_path = str(environment_dir)
+    own_path_splits = short_form_fields(f"{own_path}:/") != [own_path, "/"]
+    for name, service in config.services.items():
+        for mount in service.volumes or []:
+            if not isinstance(mount, str):
+                continue
+            fields = _anchored_fields(mount, environment_dir)
+            # ``${CONTEXT_DIR}`` is filled in by now, so a mount that used it
+            # is already split at the directory's own ``:``.
+            if (own_path_splits and own_path in mount) or (
+                short_form_fields(":".join(fields)) != fields
+            ):
+                raise ValueError(
+                    f"{task_name!r}: a short-form mount cannot name a path that "
+                    f"holds a ':', in the `volumes` of service {name!r}"
+                )
 
 
 def _anchor_bind_sources(config: ComposeConfig, environment_dir: Path) -> None:
@@ -1256,11 +1326,7 @@ def _anchor_bind_sources(config: ComposeConfig, environment_dir: Path) -> None:
         anchored: list[str | ComposeVolumeMount] = []
         for mount in service.volumes:
             if isinstance(mount, str):
-                source, *rest = short_form_fields(mount)
-                is_path = source.startswith((".", "/")) or is_drive_path(source)
-                if rest and is_path and "$" not in source:
-                    source = _anchor_bind_source(source, environment_dir)
-                    mount = ":".join([source, *rest])
+                mount = ":".join(_anchored_fields(mount, environment_dir))
             elif (
                 mount.type == "bind"
                 and mount.source
@@ -1270,6 +1336,15 @@ def _anchor_bind_sources(config: ComposeConfig, environment_dir: Path) -> None:
                 mount.source = _anchor_bind_source(mount.source, environment_dir)
             anchored.append(mount)
         service.volumes = anchored
+
+
+def _anchored_fields(mount: str, environment_dir: Path) -> list[str]:
+    """The fields of a short-form mount, with a source that is a path anchored."""
+    source, *rest = short_form_fields(mount)
+    is_path = source.startswith((".", "/")) or is_drive_path(source)
+    if rest and is_path and "$" not in source:
+        source = _anchor_bind_source(source, environment_dir)
+    return [source, *rest]
 
 
 def _anchor_bind_source(source: str, environment_dir: Path) -> str:

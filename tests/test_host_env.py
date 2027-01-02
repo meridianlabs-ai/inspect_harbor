@@ -1100,23 +1100,23 @@ def test_verifier_plan_strings_follow_the_sandbox_the_verifier_starts_on(
 
 
 @pytest.mark.parametrize(
-    "dirname,names",
+    "dirname,loads",
     [
-        ("t-${SECRET}", "SECRET"),
-        ("t-$SECRET", "SECRET"),
+        ("t-${SECRET}", False),
+        ("t-$SECRET", False),
         # No ``:`` here: a Windows file name cannot hold one.
-        ("t-${SECRET-x}-$OTHER", "OTHER, SECRET"),
-        # Compose takes these as written.
-        ("t-$5-$", None),
-        ("plain", None),
+        ("t-${SECRET-x}-$OTHER", False),
+        # No reference, and refused all the same: no ``$`` is allowed.
+        ("t-$5-$", False),
+        ("plain", True),
     ],
 )
 @pytest.mark.parametrize("allow", [NOTHING, ALLOWED])
 @pytest.mark.parametrize("compose", [None, "services:\n  main:\n    build: .\n"])
-def test_reference_in_the_task_directory_path_stops_the_task(
+def test_dollar_in_the_task_directory_path_stops_the_task(
     tmp_path: Path,
     dirname: str,
-    names: str | None,
+    loads: bool,
     allow: frozenset[str],
     compose: str | None,
 ) -> None:
@@ -1131,7 +1131,7 @@ def test_reference_in_the_task_directory_path_stops_the_task(
         )
     task = HarborTask(task_dir=task_dir)
 
-    if names is None:
+    if loads:
         build = (
             harbor_to_compose_config(task, host_env_allow=allow).services["main"].build
         )
@@ -1142,9 +1142,10 @@ def test_reference_in_the_task_directory_path_stops_the_task(
     with pytest.raises(ValueError) as refused:
         harbor_task_to_sample(task, host_env_allow=allow)
     assert not isinstance(refused.value, HostEnvNotAllowedError)
-    assert f"holds a variable reference ({names})" in str(refused.value)
+    assert str(refused.value).startswith(f"{task.name!r}: the path of a task's")
+    assert "must not contain '$'" in str(refused.value)
     assert CANARY not in str(refused.value)
-    with pytest.raises(ValueError, match="holds a variable reference"):
+    with pytest.raises(ValueError, match="must not contain"):
         environment_compose_config(
             task_dir / "tests", EnvironmentConfig(), lambda: "tag", network="none"
         )

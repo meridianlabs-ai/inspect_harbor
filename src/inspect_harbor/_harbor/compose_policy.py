@@ -69,6 +69,9 @@ Design notes:
 - A build context written as a URL or a ``git@`` remote is handed on as
   written. It is not a path the check can follow, so it is not known to stay
   inside the task and needs ``host-binds``.
+- Docker's build may read a build path as another one, so a path in the task
+  of a form it may rewrite (see ``build_keeps_name``) is not known to
+  stay inside it and needs ``host-binds`` too.
 - Booleans are read as Inspect's compose model reads them, so ``privileged:
   "yes"`` is privileged.
 - The rules read mappings, lists, text, numbers, booleans, nulls and dates.
@@ -105,11 +108,13 @@ Design notes:
 - The check is the same for every task source and sandbox provider.
 """
 
+import itertools
 import json
 import logging
 import os
 import posixpath
 import re
+import unicodedata
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
@@ -134,7 +139,8 @@ COMPOSE_GRANTS: dict[str, str] = {
     ),
     "host-binds": (
         "mounts of paths outside the task, writable mounts of the task's own "
-        "files, `env_file`, and build inputs outside the task"
+        "files, `env_file`, and build inputs outside the task or with a path "
+        "that Docker's build could read as another one"
     ),
     "external-resources": (
         "external networks and volumes, ones with a fixed `name` or "
@@ -206,6 +212,16 @@ _FILLED_IN = ", as the environment fills it in"
 _NOT_FOUND = ", source not found in the task"
 # Added to a mount whose source Compose has yet to fill in.
 _NOT_KNOWN = ", source not known while a `$` is left in it"
+# Added to a build with a path that Docker's build may read as another one.
+_MAY_CHANGE = (
+    ", a path in it holds `%{`, `${` or a character that Docker's build may "
+    "rewrite, so it could read it as another path"
+)
+# Unicode categories Docker's build is not known to keep: control characters,
+# unassigned ones, private use, and bytes that are not UTF-8.
+_NOT_KEPT = frozenset({"Cc", "Cn", "Co", "Cs"})
+# It inserts a character into a run of combining marks after this many.
+_MAX_COMBINING_MARKS = 30
 _DOCKER_SOCKETS = ("/var/run/docker.sock", "/run/docker.sock")
 # How much of a value a refusal quotes.
 _SHOWN_LENGTH = 120
@@ -279,12 +295,44 @@ class _TaskPaths:
         """Whether a path resolves under the task.
 
         A path that still holds a ``$``, starts with ``~`` or cannot be
-        followed is not known here and does not count as inside.
+        followed is not known here and does not count as inside. The ``$``
+        may also come from the directory the path is read against.
         """
         if "$" in path or path.startswith("~"):
             return False
+        if "$" in str(self.clean(path, base)):
+            return False
         resolved = self.resolve(path, base)
         return resolved is not None and resolved.is_relative_to(self.root)
+
+
+def build_keeps_name(path: Path | str) -> bool:
+    """Whether a path is of a form that Docker's build does not read as another.
+
+    Compose builds through Buildx Bake, which reads ``%{`` and ``${`` as
+    templates and puts text in Unicode's composed form (NFC). It inserts a
+    character into a long run of combining marks, and it can take a character
+    above U+FFFF for another one. So the path has to be composed already, hold
+    no such run, and hold only characters up to U+FFFF that are assigned and
+    are not control characters.
+    """
+    text = str(path)
+    if "%{" in text or "${" in text or not unicodedata.is_normalized("NFC", text):
+        return False
+    if any(c > "\uffff" or unicodedata.category(c) in _NOT_KEPT for c in text):
+        return False
+    decomposed = unicodedata.normalize("NFKD", text)
+    runs = itertools.groupby(decomposed, _combines)
+    return all(len(list(run)) <= _MAX_COMBINING_MARKS for marks, run in runs if marks)
+
+
+def build_keeps_directory(directory: Path) -> bool:
+    """Whether Docker's build does not read a directory as another one.
+
+    Compose hands the build a context as it is given, and a Dockerfile by the
+    real path of its directory.
+    """
+    return build_keeps_name(directory) and build_keeps_name(os.path.realpath(directory))
 
 
 def parse_compose_allow(value: object) -> frozenset[str]:
@@ -638,8 +686,8 @@ def _service_refusals(
 ) -> list[Refusal]:
     found: list[Refusal] = []
 
-    def refuse(key: str, grant: str | None) -> None:
-        what = _as_written(key, shown, service[key])
+    def refuse(key: str, grant: str | None, note: str = "") -> None:
+        what = _as_written(key, shown, service[key]) + note
         found.append(Refusal(where, what, grant, name, key))
 
     for key in _UNSUPPORTED_SERVICE:
@@ -690,8 +738,9 @@ def _service_refusals(
         for key in _UNSUPPORTED_BUILD:
             if isinstance(build, Mapping) and key in build:
                 found.append(Refusal(where, f"`build.{key}`", None, name, "build"))
-        if _build_reads_outside_task(build, paths):
-            refuse("build", "host-binds")
+        note = _build_grant_note(build, paths)
+        if note is not None:
+            refuse("build", "host-binds", note)
 
     mounts = _listed(service.get("volumes"))
     shown_mounts = _listed(shown.get("volumes"))
@@ -737,20 +786,35 @@ def _as_written(key: str, shown: Mapping[str, Any], resolved: Any) -> str:
     return text + _FILLED_IN if _differs(shown[key], resolved) else text
 
 
-def _build_reads_outside_task(build: Any, paths: _TaskPaths) -> bool:
-    """Whether a build's context or Dockerfile is a host path outside the task."""
+def _build_grant_note(build: Any, paths: _TaskPaths) -> str | None:
+    """Whether a build may read a path outside the task.
+
+    Compose hands the build the context as written, and the Dockerfile as the
+    real path of its directory with the file's name as written.
+
+    Returns:
+        ``None`` when the build reads the task's own files. Otherwise what
+        the refusal adds: nothing for a path outside the task, or that
+        Docker's build could read a path in the task as another one.
+    """
     if isinstance(build, Mapping):
         context, dockerfile = build.get("context"), build.get("dockerfile")
     else:
         context, dockerfile = build, None
     context_text = _text(context) if context else "."
     if _is_url_context(context_text):
-        return True
+        return ""
     context_text = build_path_on_this_host(context_text)
     if not paths.inside(context_text):
-        return True
+        return ""
     context_dir = paths.clean(context_text)
-    return bool(dockerfile) and not paths.inside(_text(dockerfile), context_dir)
+    if dockerfile and not paths.inside(_text(dockerfile), context_dir):
+        return ""
+    given = paths.clean(_text(dockerfile or "Dockerfile"), context_dir)
+    followed = Path(os.path.realpath(given.parent)) / given.name
+    if all(build_keeps_name(path) for path in (context_dir, given, followed)):
+        return None
+    return _MAY_CHANGE
 
 
 def _mount_grants(
@@ -912,6 +976,17 @@ def _is_short_form_path(source: str) -> bool:
 def _is_windows_path(source: str) -> bool:
     """Whether Compose reads a source as a Windows drive or network path."""
     return source.startswith(r"\\") or (source[:1].isalpha() and source[1:2] == ":")
+
+
+def _combines(character: str) -> bool:
+    """Whether a character may combine with the one before it.
+
+    The vowels and final consonants of Hangul do so as marks do.
+    """
+    return (
+        unicodedata.category(character).startswith("M")
+        or "\u1160" <= character <= "\u11ff"
+    )
 
 
 def _is_url_context(context: str) -> bool:

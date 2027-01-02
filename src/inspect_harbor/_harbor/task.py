@@ -4,6 +4,7 @@ import hashlib
 import logging
 import os
 from collections import Counter
+from collections.abc import Sequence
 from pathlib import Path, PurePosixPath
 
 from inspect_ai import Task, task
@@ -361,13 +362,20 @@ def _disambiguate_sample_ids(harbor_tasks: list[HarborTask]) -> list[str]:
 
 
 def _build_harbor_tasks(
-    task_paths: list[Path], disable_verification: bool
+    task_paths: Sequence[Path | tuple[Path, str]], disable_verification: bool
 ) -> list[HarborTask]:
-    """Construct ``HarborTask`` objects, validating unsupported task shapes."""
-    harbor_tasks = [
-        HarborTask(task_dir=p, disable_verification=disable_verification)
-        for p in task_paths
-    ]
+    """Construct ``HarborTask`` objects, validating unsupported task shapes.
+
+    A path may come with a name (see ``_with_git_name``). The task gets it in
+    place of the directory name when ``task.toml`` does not name the task.
+    """
+    harbor_tasks: list[HarborTask] = []
+    for source in task_paths:
+        path, name = source if isinstance(source, tuple) else (source, None)
+        task = HarborTask(task_dir=path, disable_verification=disable_verification)
+        if name is not None and task.config.task is None:
+            task.name = name
+        harbor_tasks.append(task)
 
     multi_step: list[str] = []
     windows: list[str] = []
@@ -596,19 +604,25 @@ def _as_list(value: str | list[str] | None) -> list[str] | None:
     return [value] if isinstance(value, str) else value
 
 
+def _with_git_name(spec: GitTaskSpec, path: Path) -> Path | tuple[Path, str]:
+    """A cached task's path, with its name when the directory has another one."""
+    return path if path.name == spec.name else (path, spec.name)
+
+
 def _load_git_task(
     path: Path,
     task_git_url: str,
     task_git_commit_id: str | None,
     overwrite_cache: bool,
-) -> list[Path]:
+) -> list[Path | tuple[Path, str]]:
     """Load a task from a git repository."""
     spec = GitTaskSpec(
         git_url=task_git_url,
         path=PurePosixPath(path.as_posix()),
         git_commit_id=task_git_commit_id,
     )
-    return run_coroutine(download_git_tasks([spec], overwrite=overwrite_cache))
+    paths = run_coroutine(download_git_tasks([spec], overwrite=overwrite_cache))
+    return [_with_git_name(spec, p) for p in paths]
 
 
 def _load_local_path(
@@ -642,10 +656,10 @@ def _load_from_registry(
     dataset_exclude_task_names: list[str] | None,
     n_tasks: int | None,
     overwrite_cache: bool,
-) -> list[Path]:
+) -> list[Path | tuple[Path, str]]:
     """Load tasks from a ``name@version`` dataset in a JSON registry file."""
 
-    async def _resolve_and_download() -> list[Path]:
+    async def _resolve_and_download() -> list[Path | tuple[Path, str]]:
         entries = await resolve_registry_dataset(
             dataset_name_version, url=registry_url, path=registry_path
         )
@@ -660,7 +674,10 @@ def _load_from_registry(
         )
         git_specs = [e for e in entries if isinstance(e, GitTaskSpec)]
         git_paths = iter(await download_git_tasks(git_specs, overwrite=overwrite_cache))
-        return [next(git_paths) if isinstance(e, GitTaskSpec) else e for e in entries]
+        return [
+            _with_git_name(e, next(git_paths)) if isinstance(e, GitTaskSpec) else e
+            for e in entries
+        ]
 
     return run_coroutine(_resolve_and_download())
 

@@ -20,6 +20,7 @@ from inspect_harbor._harbor.paths import environment_content_hash
 from inspect_harbor._harbor.task_dir import HarborTask
 from inspect_harbor._harbor.verifier_plan import (
     ALLOW_UNENFORCED_ALLOWLIST_ENV_VAR,
+    REFUSAL_BUILD_PATH,
     REFUSAL_CONTAINER_ENV,
     REFUSAL_CPUS,
     REFUSAL_MISSING_TEST_SCRIPT,
@@ -815,6 +816,32 @@ def test_refusals_are_recorded_not_raised(
     assert _plan(task).refusals == refusals
     # Nothing acts on refusals yet: the sample is still built.
     assert harbor_task_to_sample(task).metadata is not None
+
+
+@pytest.mark.parametrize("name,kept", [("caf\u00e9", True), ("cafe\u0301", False)])
+@pytest.mark.parametrize("linked", [False, True])
+@pytest.mark.parametrize("verifier_image", ["", 'docker_image = "python:3.12"\n'])
+def test_build_directory_docker_would_read_as_another_is_a_refusal(
+    tmp_path: Path, name: str, kept: bool, linked: bool, verifier_image: str
+) -> None:
+    """The refusal is stored with the sample, which ``harbor()`` reads it from.
+
+    The task converts: its agent runs a prebuilt image, so only ``tests/`` is
+    built. The name is that of the directory above the task, or of one in the task
+    that ``tests/`` links to.
+    """
+    parent = tmp_path / ("parent" if linked else name)
+    parent.mkdir()
+    toml = '[environment]\ndocker_image = "python:3.12"\n'
+    toml += f"[verifier.environment]\ncpus = 1\n{verifier_image}"
+    task = _task(parent, toml, files={"tests/Dockerfile": "FROM scratch\n"})
+    if linked:
+        (task.task_dir / "tests").rename(task.task_dir / name)
+        (task.task_dir / "tests").symlink_to(task.task_dir / name)
+    metadata = harbor_task_to_sample(task).metadata
+    assert metadata is not None
+    expected = [] if kept or verifier_image else [REFUSAL_BUILD_PATH]
+    assert metadata["verifier_plan"]["refusals"] == expected
 
 
 @pytest.mark.parametrize(

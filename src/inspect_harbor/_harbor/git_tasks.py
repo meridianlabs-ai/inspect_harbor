@@ -31,6 +31,11 @@ Design notes:
   2026-12-21). A ``GIT_ALLOW_PROTOCOL`` already in the environment is
   narrowed to the four network transports. Without one the git configuration
   decides: a transport it forbids is not started, and a helper it allows is.
+- The last component of a task's path names its cache directory, and that
+  path is written into a compose config. ``$``, ``{``, ``}`` and ``:`` mean
+  something there, and Docker's build may rewrite a character that is not
+  printable ASCII, so each is written as ``_`` in the directory name.
+  ``GitTaskSpec.name`` keeps the name as it is in the repository.
 """
 
 import asyncio
@@ -69,6 +74,8 @@ _NETWORK_URL_RE = re.compile(
 _SCP_URL_RE = re.compile(
     r"(?:[^\s/@:-][^\s/@:]*@)?[A-Za-z0-9][A-Za-z0-9._-]+:(?![:-]|//)\S+"
 )
+# Characters that Compose or Docker's build may not read as they are in a path.
+_COMPOSE_CHARS_RE = re.compile(r"[${}:]|[^ -~]")
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
 _URL_USERINFO_RE = re.compile(r"(?<=://)[^/@\s]+@")
 # A rejected URL did not parse, so all of it before the last ``@`` is hidden,
@@ -157,9 +164,13 @@ def clone_args(git_url: str, dest: Path) -> list[str]:
 
 
 def target_dir(spec: GitTaskSpec) -> Path:
-    """Where ``spec`` is cached: keyed by URL, commit, and path."""
+    """Where ``spec`` is cached: keyed by URL, commit, and path.
+
+    The directory has the task's name, with ``_`` for some characters (see
+    the design notes).
+    """
     key = stable_key(spec.git_url, spec.git_commit_id or "", spec.path.as_posix())
-    return cache_root() / "git" / key / spec.path.name
+    return cache_root() / "git" / key / _COMPOSE_CHARS_RE.sub("_", spec.path.name)
 
 
 def is_cached(target: Path) -> bool:

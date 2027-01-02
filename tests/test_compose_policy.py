@@ -19,7 +19,8 @@ from inspect_harbor._harbor.compose_policy import (
     parse_compose_allow,
 )
 from inspect_harbor._harbor.converters import harbor_to_compose_config
-from inspect_harbor._harbor.task import harbor
+from inspect_harbor._harbor.models import EnvironmentConfig
+from inspect_harbor._harbor.task import harbor, load_harbor_tasks
 from inspect_harbor._harbor.task_dir import HarborTask
 
 OVERLAY_TASK = Path(__file__).parent / "fixtures" / "overlay_task"
@@ -1755,3 +1756,533 @@ def test_harbor_task_parameter_grants_access(task_dir: Path):
     assert len(harbor(path=task_dir, compose_allow="all").dataset) == 1
     with pytest.raises(ValueError, match="unknown grant"):
         harbor(path=task_dir, compose_allow="net-admin")
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        pytest.param(
+            "${X:+",
+            marks=pytest.mark.skipif(
+                ON_WINDOWS, reason="a Windows file name cannot hold a ':'"
+            ),
+        ),
+        "pkg.$on.1",
+        "a$",
+        "a$$b",
+    ],
+)
+@pytest.mark.parametrize(
+    "service_yaml",
+    [
+        None,
+        "{}",
+        "build: ./}../outside",
+        "{image: a, volumes: ['./}../outside:/m:ro']}",
+        "{image: a, volumes: [{type: bind, source: './}../outside', target: /m,"
+        " read_only: true}]}",
+    ],
+)
+def test_task_directory_whose_path_holds_a_dollar_does_not_load(
+    tmp_path: Path, name: str, service_yaml: str | None
+) -> None:
+    """The path goes into the config, where Compose would expand it."""
+    task = tmp_path / name
+    shutil.copytree(OVERLAY_TASK, task)
+    compose = task / "environment" / "docker-compose.yaml"
+    if service_yaml is None:
+        compose.unlink()
+    else:
+        compose.write_text(
+            yaml.safe_dump({"services": {"main": yaml.safe_load(service_yaml)}}),
+            encoding="utf-8",
+        )
+    with pytest.raises(ValueError, match=r"must not contain '\$'"):
+        harbor_to_compose_config(HarborTask(task), compose_allow=frozenset(["all"]))
+
+
+def test_single_service_config_refuses_a_dollar_in_the_build_directory(
+    tmp_path: Path,
+) -> None:
+    """The config built without a compose file is held to the same rule."""
+    with pytest.raises(ValueError, match=r"must not contain '\$'"):
+        converters.environment_compose_config(
+            tmp_path / "a$b", EnvironmentConfig(), lambda: "tag", network="none"
+        )
+
+
+@pytest.mark.parametrize(
+    "service_yaml", ["build: ./sub", "{image: a, volumes: ['./sub:/m:ro']}"]
+)
+@pytest.mark.parametrize("name,expected", [("a$b", {"host-binds"}), ("ab", set())])
+def test_path_under_a_directory_with_a_dollar_is_not_inside_the_task(
+    tmp_path: Path, service_yaml: str, name: str, expected: set[str]
+) -> None:
+    """The policy judges the whole path that is handed on, not only the task's part."""
+    (tmp_path / name / "sub").mkdir(parents=True)
+    compose = yaml.safe_dump({"services": {"main": yaml.safe_load(service_yaml)}})
+    assert _grants(compose, tmp_path / name) == expected
+
+
+@pytest.mark.skipif(ON_WINDOWS, reason="a Windows file name cannot hold a ':'")
+@pytest.mark.parametrize(
+    "mount",
+    [
+        "./data:/m",
+        "./data:/m:ro",
+        "${CONTEXT_DIR}/data:/m",
+        "${CONTEXT_DIR}/../environment/data:/m:ro",
+        "./${HOST_VALUE}:/m:ro",
+    ],
+)
+@pytest.mark.parametrize("allow", [set(), {"host-binds", "image-tags"}])
+def test_short_form_mount_under_a_directory_with_a_colon_does_not_load(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mount: str, allow: set[str]
+) -> None:
+    """Compose would split the mount at the directory's own ``:``.
+
+    No grant helps, so the error is the same without one and names none.
+    """
+    monkeypatch.setenv("HOST_VALUE", "value-from-the-host")
+    task = tmp_path / "a:"
+    shutil.copytree(OVERLAY_TASK, task)
+    (task / "environment" / "data").mkdir()
+    compose = yaml.safe_dump({"services": {"main": {"image": "a", "volumes": [mount]}}})
+    with pytest.raises(ValueError, match="overlay-task.*short-form mount") as refused:
+        harbor_to_compose_config(
+            _write_compose(task, compose),
+            compose_allow=frozenset(allow),
+            host_env_allow=frozenset({"HOST_VALUE"}),
+        )
+    assert "value-from-the-host" not in str(refused.value)
+    assert "grant" not in str(refused.value)
+    config = harbor_to_compose_config(
+        _write_compose(task, "services: {main: {build: ./data}}")
+    )
+    assert config.services["main"].build == str(task / "environment" / "data")
+
+
+_UP = "%{ if true }..%{ endif }"
+_COMPOSED, _DECOMPOSED = "\u00e9", "e\u0301"
+# Names Docker's build keeps, in several languages.
+_KEPT = [
+    _COMPOSED,
+    "\u65e5\u672c\u8a9e",
+    "\ud55c\uae00" * 20,
+    "\u0939\u093f\u0928\u094d\u0926\u0940",
+    "\u0e02\u0e49\u0e2d\u0e21\u0e39\u0e25",
+    "x" + "\u0301" * 30,
+]
+# Names it rewrites, or that are of a kind it is not known to keep.
+_NOT_KEPT = [
+    "a%{b",
+    _DECOMPOSED,
+    "x" + "\u0301" * 31,
+    _COMPOSED + "\u0301" * 30,
+    "x" + "\u102e" * 31,
+    "x" + "\u1161" * 31,
+    "x" + "\u3133" * 31,
+    "\U00011f01\u0301",
+    "\u1099\U000110ba",
+    "\u1099\u0334\U000110ba",
+    "\U0001f916",
+    "\u0378",
+    "\ue000",
+]
+_ANOTHER_PATH = r"could read it as another path \(grant: host-binds\)"
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        f"./{_UP}/{_UP}/outside",
+        "./%%{x",
+        "./${HOST_VALUE}",
+        {"context": f"./{_UP}"},
+        {"context": ".", "dockerfile": f"{_UP}/Dockerfile"},
+        "./e\u0301",
+        {"context": ".", "dockerfile": "e\u0301"},
+        {"context": "./e\u0301", "dockerfile": "../D"},
+        {"context": ".", "dockerfile": "../environment/e\u0301/D"},
+        "./a\tb",
+        *(f"./{name}" for name in _NOT_KEPT),
+    ],
+)
+def test_build_path_that_docker_may_read_as_another_needs_a_grant(
+    task_dir: Path, monkeypatch: pytest.MonkeyPatch, build: object
+) -> None:
+    """The build opens the path Bake makes of it, not the one that was judged."""
+    monkeypatch.setenv("HOST_VALUE", "%{value-from-the-host")
+    host_env = frozenset({"HOST_VALUE"})
+    compose = yaml.safe_dump({"services": {"main": {"build": build}}})
+    task = _write_compose(task_dir, compose)
+    with pytest.raises(ValueError, match=_ANOTHER_PATH) as refused:
+        harbor_to_compose_config(task, host_env_allow=host_env)
+    assert "value-from-the-host" not in str(refused.value)
+    assert harbor_to_compose_config(
+        task, compose_allow=frozenset(["host-binds"]), host_env_allow=host_env
+    )
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "%{x",
+        "${x",
+        "e\u0301",
+        pytest.param(
+            "\udcff",  # the byte 0xff
+            marks=pytest.mark.skipif(
+                sys.platform != "linux", reason="needs file names of any bytes"
+            ),
+        ),
+    ],
+)
+@pytest.mark.parametrize(
+    "build",
+    ["./link", {"context": ".", "dockerfile": "link/D"}, None],
+    ids=["context", "dockerfile", "environment"],
+)
+def test_link_to_a_directory_that_docker_would_read_as_another_is_refused(
+    task_dir: Path, name: str, build: object
+) -> None:
+    """Compose hands the build the real path of the directory of a Dockerfile."""
+    environment = task_dir / "environment"
+    if build is None:
+        environment.rename(task_dir / name)
+        environment.symlink_to(task_dir / name)
+        (environment / "docker-compose.yaml").unlink(missing_ok=True)
+        task = HarborTask(task_dir)
+    else:
+        (environment / name).mkdir()
+        # The file is a link to a plain name, so only its directory shows it.
+        (environment / "file").write_text("FROM scratch\n", encoding="utf-8")
+        (environment / name / "D").symlink_to(environment / "file")
+        (environment / "link").symlink_to(environment / name)
+        compose = yaml.safe_dump({"services": {"main": {"build": build}}})
+        task = _write_compose(task_dir, compose)
+    with pytest.raises(ValueError, match="as another path"):
+        harbor_to_compose_config(task)
+
+
+def test_link_to_a_plain_directory_of_the_task_can_be_built(task_dir: Path) -> None:
+    """A symlink is no reason to refuse a build."""
+    environment = task_dir / "environment"
+    (environment / "link").symlink_to(environment / "data")
+    compose = yaml.safe_dump({"services": {"main": {"build": "./link"}}})
+    config = harbor_to_compose_config(_write_compose(task_dir, compose))
+    assert config.services["main"].build == str(environment / "link")
+
+
+@pytest.mark.parametrize("name", ["a%b", "a{b", "a b", "%", "~a", *_KEPT])
+def test_build_path_that_docker_reads_as_written_loads(
+    task_dir: Path, name: str
+) -> None:
+    """Names in several languages need no grant."""
+    compose = yaml.safe_dump({"services": {"main": {"build": f"./{name}"}}})
+    config = harbor_to_compose_config(_write_compose(task_dir, compose))
+    assert config.services["main"].build == str(task_dir / "environment" / name)
+
+
+@pytest.mark.parametrize(
+    "name,loads",
+    [
+        *((name, True) for name in _KEPT),
+        *((name, False) for name in _NOT_KEPT),
+        pytest.param(
+            "\udcff",  # the byte 0xff
+            False,
+            marks=pytest.mark.skipif(
+                sys.platform != "linux", reason="needs file names of any bytes"
+            ),
+        ),
+    ],
+)
+def test_name_of_a_task_directory_is_one_docker_keeps(
+    tmp_path: Path, name: str, loads: bool
+) -> None:
+    """In a dataset the task's author chose it, and a sibling may have the other name."""
+    task = tmp_path / name
+    shutil.copytree(OVERLAY_TASK, task)
+    harbor_task = _write_compose(task, "services: {main: {build: .}}")
+    if loads:
+        assert harbor_to_compose_config(harbor_task)
+        return
+    for allow in (frozenset[str](), parse_compose_allow("all")):
+        with pytest.raises(ValueError, match="this directory's path"):
+            harbor_to_compose_config(harbor_task, compose_allow=allow)
+    prebuilt = _write_compose(task, "services: {main: {image: 'a@sha256:0'}}")
+    assert harbor_to_compose_config(prebuilt)
+
+
+def test_task_that_a_dataset_links_to_is_judged_by_its_whole_path(
+    tmp_path: Path,
+) -> None:
+    """The dataset's author chose the names above it, and a sibling may lead outside."""
+    dataset = tmp_path / "dataset"
+    task = dataset / "more" / _DECOMPOSED / "task"
+    shutil.copytree(OVERLAY_TASK, task)
+    _write_compose(task, "services: {main: {build: .}}")
+    (dataset / "task").symlink_to(task)
+    (loaded,) = load_harbor_tasks(path=dataset)
+    for allow in (frozenset[str](), parse_compose_allow("all")):
+        with pytest.raises(ValueError, match="this directory's path"):
+            harbor_to_compose_config(loaded, compose_allow=allow)
+
+
+def test_task_directory_is_judged_when_a_build_enters_it_through_a_link(
+    tmp_path: Path,
+) -> None:
+    """The Dockerfile's real path is in the task, though no path as written is."""
+    task = tmp_path / "a%{b"
+    shutil.copytree(OVERLAY_TASK, task)
+    (tmp_path / "ln").symlink_to(task / "environment")
+    harbor_task = _write_compose(task, "services: {main: {build: ../../ln}}")
+    with pytest.raises(ValueError, match="this directory's path"):
+        harbor_to_compose_config(harbor_task)
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        {"context": "~", "dockerfile": ".."},
+        {"context": "${NOPE}", "dockerfile": ".."},
+        {"context": "git@x", "dockerfile": ".."},
+        "a\0b",
+        "\ud83d",
+    ],
+)
+def test_build_path_that_cannot_be_followed_gets_the_policys_refusal(
+    task_dir: Path, build: object
+) -> None:
+    """The error names the task and the grant."""
+    host_env = frozenset({"NOPE"})
+    compose = yaml.safe_dump({"services": {"main": {"build": build}}})
+    task = _write_compose(task_dir, compose)
+    with pytest.raises(ValueError, match=r"task.*host-binds"):
+        harbor_to_compose_config(task, host_env_allow=host_env)
+    assert harbor_to_compose_config(
+        task, compose_allow=frozenset(["host-binds"]), host_env_allow=host_env
+    )
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        {"context": ".", "dockerfile": "link/D$$"},
+        {"context": ".", "dockerfile": "link${X-}/D"},
+        {"context": ".", "dockerfile": "${X-link}/D"},
+        {"context": ".", "dockerfile": "%${X-}{ if true }..%${X-}{ endif }/D"},
+        {"context": ".", "dockerfile": "$${x/D"},
+        {"context": "./$${x}", "dockerfile": "../D"},
+        "./link/$$b",
+    ],
+)
+def test_build_path_with_a_dollar_left_needs_the_grant(
+    task_dir: Path, build: object
+) -> None:
+    """Compose fills it in later, so where it leads is not known at load."""
+    environment = task_dir / "environment"
+    (environment / "%{x").mkdir()
+    (environment / "link").symlink_to(environment / "%{x")
+    host_env = frozenset({"X"})
+    compose = yaml.safe_dump({"services": {"main": {"build": build}}})
+    task = _write_compose(task_dir, compose)
+    with pytest.raises(ValueError, match="host-binds"):
+        harbor_to_compose_config(task, host_env_allow=host_env)
+    assert harbor_to_compose_config(
+        task, compose_allow=frozenset(["host-binds"]), host_env_allow=host_env
+    )
+
+
+@pytest.mark.parametrize("name,loads", [("plain", True), (_DECOMPOSED, False)])
+@pytest.mark.parametrize("build", [None, ".", "../{name}/sub"])
+def test_environment_that_links_to_a_name_in_the_task(
+    task_dir: Path, name: str, loads: bool, build: str | None
+) -> None:
+    """The task chose that name, so it is held to the rule, with any grant."""
+    environment = task_dir / "environment"
+    environment.rename(task_dir / name)
+    environment.symlink_to(task_dir / name)
+    main = {} if build is None else {"build": build.format(name=name)}
+    task = _write_compose(task_dir, yaml.safe_dump({"services": {"main": main}}))
+    (environment / "Dockerfile").write_text("FROM scratch\n", encoding="utf-8")
+    if loads:
+        assert harbor_to_compose_config(task)
+        return
+    for allow in (frozenset[str](), parse_compose_allow("all")):
+        with pytest.raises(ValueError, match="this directory's path"):
+            harbor_to_compose_config(task, compose_allow=allow)
+
+
+@pytest.mark.parametrize(
+    "where,leads_to,loads",
+    [
+        ("\U0001f916", "b", False),
+        ("a", _COMPOSED, True),
+        ("a%{b", "b", False),
+        ("a", "a%{b", False),
+        ("a", "${b", False),
+    ],
+)
+def test_both_paths_of_a_linked_environment_are_judged(
+    tmp_path: Path, where: str, leads_to: str, loads: bool
+) -> None:
+    """Docker's build gets the link for a context, and where it leads for a Dockerfile."""
+    task = tmp_path / where / "task"
+    shutil.copytree(OVERLAY_TASK, task)
+    (tmp_path / leads_to).mkdir()
+    (task / "environment").rename(tmp_path / leads_to / "shared")
+    (task / "environment").symlink_to(tmp_path / leads_to / "shared")
+    harbor_task = _write_compose(task, "services: {main: {build: .}}")
+    if loads:
+        assert harbor_to_compose_config(harbor_task)
+    else:
+        with pytest.raises(ValueError, match="this directory's path") as refused:
+            harbor_to_compose_config(harbor_task)
+        name = leads_to if where == "a" else where
+        # The message quotes the path, so a Windows separator is doubled in it.
+        assert f"/{name}/" in str(refused.value).replace("\\\\", "/")
+
+
+@pytest.mark.parametrize(
+    "start,build,loads",
+    [
+        ("outside", "https://example.invalid/r.git", True),
+        ("outside", "git@example.invalid:r.git", True),
+        ("outside", "~/ctx", True),
+        ("outside", "$$x/ctx", True),
+        ("outside", "$$x/../a%{b/task/environment", False),
+        ("a%{b/task/environment", "https://example.invalid/r.git", False),
+        ("a%{b/task/environment", "git@example.invalid:r.git", False),
+        ("a%{b/task/environment", "~/ctx", False),
+        ("a%{b/task/environment", "$$x/ctx", False),
+    ],
+)
+def test_context_left_as_written_is_followed_from_the_working_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, start: str, build: str, loads: bool
+) -> None:
+    """Inspect's Docker provider reads it there, so it can lead into the task."""
+    task = tmp_path / "a%{b" / "task"
+    shutil.copytree(OVERLAY_TASK, task)
+    monkeypatch.chdir(tmp_path if start == "outside" else tmp_path / start)
+    services = {"main": {"image": "a@sha256:0"}, "other": {"build": build}}
+    harbor_task = _write_compose(task, yaml.safe_dump({"services": services}))
+    allow = frozenset(["host-binds"])
+    if loads:
+        assert harbor_to_compose_config(harbor_task, compose_allow=allow)
+    else:
+        with pytest.raises(ValueError, match="this directory's path"):
+            harbor_to_compose_config(harbor_task, compose_allow=allow)
+
+
+@pytest.mark.parametrize(
+    "name,expected", [("ln", set()), (_DECOMPOSED, {"host-binds"})]
+)
+def test_build_path_that_enters_the_task_through_a_link_is_judged_whole(
+    task_dir: Path, name: str, expected: set[str]
+) -> None:
+    """The link is outside the task, so all of its path is held to the rule."""
+    (task_dir.parent / name).symlink_to(task_dir / "environment")
+    compose = yaml.safe_dump({"services": {"main": {"build": f"../../{name}"}}})
+    assert _grants(compose, task_dir / "environment") == expected
+
+
+@pytest.mark.parametrize("build", ["../../link", "../link", "/${CONTEXT_DIR}"])
+def test_task_directory_is_judged_when_a_build_enters_it_by_another_path(
+    tmp_path: Path, build: str
+) -> None:
+    """The build is judged by where it leads, not by how it is written."""
+    task = tmp_path / _DECOMPOSED
+    shutil.copytree(OVERLAY_TASK, task)
+    for link in (tmp_path / "link", task / "link"):
+        link.symlink_to(task / "environment")
+    compose = yaml.safe_dump({"services": {"main": {"build": build}}})
+    harbor_task = _write_compose(task, compose)
+    with pytest.raises(ValueError, match="this directory's path"):
+        harbor_to_compose_config(harbor_task)
+
+
+@pytest.mark.parametrize(
+    "build,loads",
+    [
+        ({"context": "{outside}"}, True),
+        ({"context": "{outside}", "dockerfile": "D"}, True),
+        ({"context": "{outside}", "dockerfile": "${CONTEXT_DIR}/Dockerfile"}, False),
+        ({"context": ".", "dockerfile": "{outside}/D"}, False),
+    ],
+)
+def test_task_directory_is_judged_when_a_build_reads_any_part_of_it(
+    tmp_path: Path, build: dict[str, str], loads: bool
+) -> None:
+    """The context or the Dockerfile alone puts the directory in the build."""
+    task = tmp_path / "a%{b" / "task"
+    shutil.copytree(OVERLAY_TASK, task)
+    outside = str(tmp_path / "outside")
+    build = {key: path.replace("{outside}", outside) for key, path in build.items()}
+    compose = yaml.safe_dump({"services": {"main": {"build": build}}})
+    harbor_task = _write_compose(task, compose)
+    allow = frozenset(["host-binds"])
+    if loads:
+        assert harbor_to_compose_config(harbor_task, compose_allow=allow)
+    else:
+        with pytest.raises(ValueError, match="this directory's path"):
+            harbor_to_compose_config(harbor_task, compose_allow=allow)
+
+
+def test_task_directory_is_judged_when_a_context_names_where_environment_leads(
+    tmp_path: Path,
+) -> None:
+    """The context is in the task by another path than ``environment/``."""
+    task = tmp_path / "a%{b" / "task"
+    shutil.copytree(OVERLAY_TASK, task)
+    (task / "environment").rename(tmp_path / "a%{b" / "shared")
+    (task / "environment").symlink_to(tmp_path / "a%{b" / "shared")
+    harbor_task = _write_compose(task, "services: {main: {build: ../../shared/sub}}")
+    with pytest.raises(ValueError, match="this directory's path"):
+        harbor_to_compose_config(harbor_task)
+
+
+def test_directory_that_environment_leads_to_is_the_tasks(
+    task_dir: Path, tmp_path: Path
+) -> None:
+    """Names in it are held to the rule for names inside the task."""
+    shared = tmp_path / _COMPOSED / "shared"
+    shared.parent.mkdir()
+    environment = task_dir / "environment"
+    environment.rename(shared)
+    environment.symlink_to(shared)
+    (shared / _DECOMPOSED).mkdir()
+    (shared / "plain").mkdir()
+    (shared / "link").symlink_to(shared / _DECOMPOSED)
+
+    def convert(dockerfile: str) -> object:
+        build = {"context": ".", "dockerfile": dockerfile}
+        compose = yaml.safe_dump({"services": {"main": {"build": build}}})
+        return harbor_to_compose_config(_write_compose(task_dir, compose))
+
+    assert convert("plain/D")
+    with pytest.raises(ValueError, match="as another path"):
+        convert("link/D")
+
+
+def test_link_before_a_missing_directory_is_judged_as_written(
+    task_dir: Path,
+) -> None:
+    """Compose does not follow a path that is not there."""
+    environment = task_dir / "environment"
+    (environment / _DECOMPOSED).symlink_to(environment / "data")
+    build = {"context": ".", "dockerfile": f"{_DECOMPOSED}/missing/D"}
+    compose = yaml.safe_dump({"services": {"main": {"build": build}}})
+    with pytest.raises(ValueError, match="as another path"):
+        harbor_to_compose_config(_write_compose(task_dir, compose))
+
+
+def test_dockerfile_may_be_a_link_to_a_file_of_any_name(task_dir: Path) -> None:
+    """Docker's build gets the name of the link, not of the file."""
+    environment = task_dir / "environment"
+    (environment / _DECOMPOSED).write_text("FROM scratch\n", encoding="utf-8")
+    (environment / "D").symlink_to(environment / _DECOMPOSED)
+    build = {"context": ".", "dockerfile": "D"}
+    compose = yaml.safe_dump({"services": {"main": {"build": build}}})
+    assert harbor_to_compose_config(_write_compose(task_dir, compose))

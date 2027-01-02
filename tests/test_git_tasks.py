@@ -747,3 +747,46 @@ def test_lfs_is_found_in_gitattributes_of_any_encoding(
     """The LFS filter is looked for in the file's bytes, so no encoding can fail it."""
     (tmp_path / ".gitattributes").write_bytes(content)
     assert git_tasks._repo_uses_lfs(tmp_path) is expected
+
+
+async def test_name_that_compose_would_expand_is_not_the_cache_directory(
+    tmp_path: Path,
+) -> None:
+    """The cache path is free of Compose syntax, and the task keeps its name."""
+    name = "pkg.$on.${X-1}.\u00e9"
+    repo_dir = tmp_path / "repo"
+    repo_dir.mkdir()
+    _git("init", "-q", "-b", "main", cwd=repo_dir)
+    make_task(repo_dir / "tasks", dirname=name, instruction="first")
+    _git("add", ".", cwd=repo_dir)
+    _git(
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=t@example.com",
+        "commit",
+        "-q",
+        "-m",
+        "init",
+        cwd=repo_dir,
+    )
+    [task] = load_harbor_tasks(
+        path=Path("tasks", name),
+        task_git_url=f"file://{repo_dir}",
+    )
+    assert task.name == name
+    assert task.task_dir.name == "pkg._on.__X-1_._"
+    assert task.instruction == "first"
+
+
+@pytest.mark.parametrize("name", ["a:b", "${X:+", "C:"])
+def test_cache_directory_has_no_character_compose_reads(
+    isolated_cache: Path, name: str
+) -> None:
+    """Each such character is replaced; other names stay as they are."""
+    spec = GitTaskSpec(git_url="https://example.invalid/r", path=PurePosixPath(name))
+    target = git_tasks.target_dir(spec).relative_to(isolated_cache)
+    assert not set("${}:") & set(str(target))
+    assert spec.name == name
+    plain = GitTaskSpec(git_url=spec.git_url, path=PurePosixPath("t/a b+c@1"))
+    assert git_tasks.target_dir(plain).name == "a b+c@1"
