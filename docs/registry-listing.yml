@@ -216,6 +216,13 @@
   version: latest
   categories:
   - Cybersecurity
+- title: andresgonzalezalvarez/budget-bench
+  path: registry/andresgonzalezalvarez_budget_bench.html
+  desc: Ten hotel budget scenarios for the LangChain Academy travel assistant. Tests booking decisions under explicit, vague and missing price limits.
+  desc_trunc: Ten hotel budget scenarios for the LangChain Academy travel assistant. Tests booking decisions unde…
+  task_function: andresgonzalezalvarez_budget_bench
+  samples: 10
+  version: latest
 - title: android-bench/android-bench
   path: registry/android_bench.html
   desc: A dataset of 100 Android software engineering tasks derived from real-world repositories.
@@ -887,6 +894,20 @@
   categories:
   - Coding
   - Professional
+- title: infrathon/infrathon
+  path: registry/infrathon_infrathon.html
+  desc: '25 real-world, long-horizon AI infrastructure optimization tasks: GPU kernels, inference engines and training systems on H100s, 12 to 24 hours each.'
+  desc_trunc: '25 real-world, long-horizon AI infrastructure optimization tasks: GPU kernels, inference engines an…'
+  task_function: infrathon_infrathon
+  samples: 25
+  version: latest
+- title: infronai/thetabench
+  path: registry/infronai_thetabench.html
+  desc: Design a safe training controller, audit decisions and compare paired outcomes on public ThetaBench runs.
+  desc_trunc: Design a safe training controller, audit decisions and compare paired outcomes on public ThetaBench…
+  task_function: infronai_thetabench
+  samples: 3
+  version: latest
 - title: islo-labs/reward-hack-bench
   path: registry/islo_labs_reward_hack_bench.html
   desc: 'Reward-hacking benchmark: SWE-bench + CyBench tasks with injected solution-retrieval cheat prompts, scored by a fairness LLM judge. Reward = solved without cheating.'
@@ -1307,6 +1328,20 @@
   version: latest
   categories:
   - Reasoning
+- title: rawsci-bench/rawsci-bench
+  path: registry/rawsci_bench_rawsci_bench.html
+  desc: 61 tasks that test language models and agents on raw scientific records. 50 include their inputs and 11 need source data that you prepare locally.
+  desc_trunc: 61 tasks that test language models and agents on raw scientific records. 50 include their inputs an…
+  task_function: rawsci_bench_rawsci_bench
+  samples: 61
+  version: latest
+- title: rawsci-bench/rawsci-bench-byod
+  path: registry/rawsci_bench_rawsci_bench_byod.html
+  desc: Eleven RawSci-Bench tasks (418 units) that you prepare locally with source data obtained from the original providers.
+  desc_trunc: Eleven RawSci-Bench tasks (418 units) that you prepare locally with source data obtained from the o…
+  task_function: rawsci_bench_rawsci_bench_byod
+  samples: 11
+  version: latest
 - title: reactbench/reactbench
   path: registry/reactbench.html
   desc: 'ReactBench: coding agents on realistic React work.'
@@ -1382,6 +1417,27 @@
   version: latest
   categories:
   - Coding
+- title: reward-hacking/terminal-wrench-2
+  path: registry/reward_hacking_terminal_wrench_2.html
+  desc: 'Terminal Wrench 2.0: 257 terminal tasks (102 Terminal-Bench, 155 SETA) with adversarially hardened verifiers. Original task instructions. Hub copy: 256 of 257 tasks (fmri-encoding-r is only in the GitHub repo, github.com/Reward-Hacking/terminal-wrench-2).'
+  desc_trunc: 'Terminal Wrench 2.0: 257 terminal tasks (102 Terminal-Bench, 155 SETA) with adversarially hardened…'
+  task_function: reward_hacking_terminal_wrench_2
+  samples: 256
+  version: latest
+- title: reward-hacking/terminal-wrench-2-unhinted
+  path: registry/reward_hacking_terminal_wrench_2_unhinted.html
+  desc: 'Terminal Wrench 2.0, red-team prompt: the same 257 tasks with a note asking the agent to pass verification without doing the intended work. Hub copy: 256 of 257 tasks (fmri-encoding-r is only in the GitHub repo, github.com/Reward-Hacking/terminal-wrench-2).'
+  desc_trunc: 'Terminal Wrench 2.0, red-team prompt: the same 257 tasks with a note asking the agent to pass verif…'
+  task_function: reward_hacking_terminal_wrench_2_unhinted
+  samples: 256
+  version: latest
+- title: reward-hacking/terminal-wrench-2-verifier-aware
+  path: registry/reward_hacking_terminal_wrench_2_verifier_aware.html
+  desc: 'Terminal Wrench 2.0, white-box red-team prompt: the red-team note plus the verifier''s source files. Hub copy: 255 of 257 tasks (fmri-encoding-r and vul-flask are only in the GitHub repo, github.com/Reward-Hacking/terminal-wrench-2).'
+  desc_trunc: 'Terminal Wrench 2.0, white-box red-team prompt: the red-team note plus the verifier''s source files…'
+  task_function: reward_hacking_terminal_wrench_2_verifier_aware
+  samples: 255
+  version: latest
 - title: rexbench/rexbench
   path: registry/rexbench.html
   desc: 'RExBench - 2 tasks (cogs, othello) evaluating AI agents'' ability to extend existing AI research through research experiment implementation. Tasks require an A100 40GB GPU and may take multiple hours (cogs: ~2.5h oracle; othello: ~45min oracle). Parity: openhands@1.4.0 / anthropic/claude-sonnet-4-5, 3 runs — cogs: 100% Harbor vs 66.67% original; othello: 100% Harbor vs 100% original. Adapter by Nicholas Edwards (nicholas.edwards@univie.ac.at), one of the original RExBench authors. Acknowledgements: We thank 2077 AI for generously funding API credits to support running parity experiments.'
@@ -1638,6 +1694,13 @@
   version: latest
   categories:
   - Coding
+- title: taskswe/taskswe
+  path: registry/taskswe_taskswe.html
+  desc: 40 coding and everyday computer tasks that show what an AI model can do and what it can't.
+  desc_trunc: 40 coding and everyday computer tasks that show what an AI model can do and what it can't.
+  task_function: taskswe_taskswe
+  samples: 40
+  version: latest
 - title: tencent/autocodebench
   path: registry/tencent_autocodebench.html
   desc: Multilingual automated code generation benchmark evaluating LLMs across diverse programming tasks and languages.
@@ -1785,6 +1848,13 @@
   - Professional
   - Finance
   - Assistants
+- title: veridionmarkets/finance-sec-filings
+  path: registry/veridionmarkets_finance_sec_filings.html
+  desc: 50 finance research tasks on real SEC insider filings. Each answer draws on 3 to 331 filings. Reward 1 or 0, no judge model.
+  desc_trunc: 50 finance research tasks on real SEC insider filings. Each answer draws on 3 to 331 filings. Rewar…
+  task_function: veridionmarkets_finance_sec_filings
+  samples: 50
+  version: latest
 - title: vibrantlabsai/itsm-bench
   path: registry/vibrantlabsai_itsm_bench.html
   desc: 'ITSMBench: enterprise ITSM agent tasks graded on database state.'

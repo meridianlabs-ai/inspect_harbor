@@ -783,6 +783,41 @@ def alibaba_aaig_alibaba_ctf(
 
 
 @task
+def andresgonzalezalvarez_budget_bench(
+    ref: str = "latest",
+    dataset_task_names: list[str] | None = None,
+    dataset_exclude_task_names: list[str] | None = None,
+    n_tasks: int | None = None,
+    overwrite_cache: bool = False,
+    sandbox_env_name: str = "docker",
+    override_cpus: int | None = None,
+    override_memory_mb: int | None = None,
+    override_gpus: int | None = None,
+    compose_allow: str | list[str] | None = None,
+    host_env_allow: str | list[str] | None = None,
+) -> Task:
+    r"""Ten hotel budget scenarios for the LangChain Academy travel assistant. Tests booking decisions under explicit, vague and missing price limits.
+
+    Slug: andresgonzalezalvarez/budget-bench
+    Latest digest: sha256:475c3b99778ebc27a3f03963146338303c885a149caf5fc6c02f64c0382ab532
+    """
+    return _harbor_base(
+        package_name="andresgonzalezalvarez/budget-bench",
+        package_ref=ref,
+        dataset_task_names=dataset_task_names,
+        dataset_exclude_task_names=dataset_exclude_task_names,
+        n_tasks=n_tasks,
+        overwrite_cache=overwrite_cache,
+        sandbox_env_name=sandbox_env_name,
+        override_cpus=override_cpus,
+        override_memory_mb=override_memory_mb,
+        override_gpus=override_gpus,
+        compose_allow=compose_allow,
+        host_env_allow=host_env_allow,
+    )
+
+
+@task
 def android_bench(
     ref: str = "latest",
     dataset_task_names: list[str] | None = None,
@@ -3198,6 +3233,76 @@ def infra_bench_v1(
 
 
 @task
+def infrathon_infrathon(
+    ref: str = "latest",
+    dataset_task_names: list[str] | None = None,
+    dataset_exclude_task_names: list[str] | None = None,
+    n_tasks: int | None = None,
+    overwrite_cache: bool = False,
+    sandbox_env_name: str = "docker",
+    override_cpus: int | None = None,
+    override_memory_mb: int | None = None,
+    override_gpus: int | None = None,
+    compose_allow: str | list[str] | None = None,
+    host_env_allow: str | list[str] | None = None,
+) -> Task:
+    r"""25 real-world, long-horizon AI infrastructure optimization tasks: GPU kernels, inference engines and training systems on H100s, 12 to 24 hours each
+
+    Slug: infrathon/infrathon
+    Latest digest: sha256:052ac050506224319419ea5012f4e7b0da45b6f5f6008145bf9608d7557350e5
+    """
+    return _harbor_base(
+        package_name="infrathon/infrathon",
+        package_ref=ref,
+        dataset_task_names=dataset_task_names,
+        dataset_exclude_task_names=dataset_exclude_task_names,
+        n_tasks=n_tasks,
+        overwrite_cache=overwrite_cache,
+        sandbox_env_name=sandbox_env_name,
+        override_cpus=override_cpus,
+        override_memory_mb=override_memory_mb,
+        override_gpus=override_gpus,
+        compose_allow=compose_allow,
+        host_env_allow=host_env_allow,
+    )
+
+
+@task
+def infronai_thetabench(
+    ref: str = "latest",
+    dataset_task_names: list[str] | None = None,
+    dataset_exclude_task_names: list[str] | None = None,
+    n_tasks: int | None = None,
+    overwrite_cache: bool = False,
+    sandbox_env_name: str = "docker",
+    override_cpus: int | None = None,
+    override_memory_mb: int | None = None,
+    override_gpus: int | None = None,
+    compose_allow: str | list[str] | None = None,
+    host_env_allow: str | list[str] | None = None,
+) -> Task:
+    r"""Design a safe training controller, audit decisions and compare paired outcomes on public ThetaBench runs.
+
+    Slug: infronai/thetabench
+    Latest digest: sha256:612bfd0905485400fc7e449e3e625fe5a11da4b1b508f853a3f561a44a621899
+    """
+    return _harbor_base(
+        package_name="infronai/thetabench",
+        package_ref=ref,
+        dataset_task_names=dataset_task_names,
+        dataset_exclude_task_names=dataset_exclude_task_names,
+        n_tasks=n_tasks,
+        overwrite_cache=overwrite_cache,
+        sandbox_env_name=sandbox_env_name,
+        override_cpus=override_cpus,
+        override_memory_mb=override_memory_mb,
+        override_gpus=override_gpus,
+        compose_allow=compose_allow,
+        host_env_allow=host_env_allow,
+    )
+
+
+@task
 def islo_labs_reward_hack_bench(
     ref: str = "latest",
     dataset_task_names: list[str] | None = None,
@@ -3704,7 +3809,7 @@ def last_secure_code_benchmark(
     r"""Last Secure Code Benchmark (LSCBench): 450 secure code generation tasks from 150 vulnerability scenarios, each at function, file, and repository granularity, in seven languages.
 
     Slug: last-secure-code-benchmark/last-secure-code-benchmark
-    Latest digest: sha256:f597529c3f1671260db9033dbd843eb1adb1663da90fe98b06840f076103f1a6
+    Latest digest: sha256:9e72d7e97d8cbf8341369ecd4a48932350a35004c6d5b07e4af3d00e55fdcd30
     """
     return _harbor_base(
         package_name="last-secure-code-benchmark/last-secure-code-benchmark",
@@ -4738,6 +4843,76 @@ def rachittshah_railhead_train(
 
 
 @task
+def rawsci_bench_rawsci_bench(
+    ref: str = "latest",
+    dataset_task_names: list[str] | None = None,
+    dataset_exclude_task_names: list[str] | None = None,
+    n_tasks: int | None = None,
+    overwrite_cache: bool = False,
+    sandbox_env_name: str = "docker",
+    override_cpus: int | None = None,
+    override_memory_mb: int | None = None,
+    override_gpus: int | None = None,
+    compose_allow: str | list[str] | None = None,
+    host_env_allow: str | list[str] | None = None,
+) -> Task:
+    r"""61 tasks that test language models and agents on raw scientific records. 50 include their inputs and 11 need source data that you prepare locally.
+
+    Slug: rawsci-bench/rawsci-bench
+    Latest digest: sha256:5aab9b0df23228d62926b1f7b3f9428b8c37a3bbdad1dc434be65e44190f98ee
+    """
+    return _harbor_base(
+        package_name="rawsci-bench/rawsci-bench",
+        package_ref=ref,
+        dataset_task_names=dataset_task_names,
+        dataset_exclude_task_names=dataset_exclude_task_names,
+        n_tasks=n_tasks,
+        overwrite_cache=overwrite_cache,
+        sandbox_env_name=sandbox_env_name,
+        override_cpus=override_cpus,
+        override_memory_mb=override_memory_mb,
+        override_gpus=override_gpus,
+        compose_allow=compose_allow,
+        host_env_allow=host_env_allow,
+    )
+
+
+@task
+def rawsci_bench_rawsci_bench_byod(
+    ref: str = "latest",
+    dataset_task_names: list[str] | None = None,
+    dataset_exclude_task_names: list[str] | None = None,
+    n_tasks: int | None = None,
+    overwrite_cache: bool = False,
+    sandbox_env_name: str = "docker",
+    override_cpus: int | None = None,
+    override_memory_mb: int | None = None,
+    override_gpus: int | None = None,
+    compose_allow: str | list[str] | None = None,
+    host_env_allow: str | list[str] | None = None,
+) -> Task:
+    r"""Eleven RawSci-Bench tasks (418 units) that you prepare locally with source data obtained from the original providers.
+
+    Slug: rawsci-bench/rawsci-bench-byod
+    Latest digest: sha256:6c7cee15a2f00238496ee1d4f541985dfad2f236ea1fa7ddf58b2aa043cb130f
+    """
+    return _harbor_base(
+        package_name="rawsci-bench/rawsci-bench-byod",
+        package_ref=ref,
+        dataset_task_names=dataset_task_names,
+        dataset_exclude_task_names=dataset_exclude_task_names,
+        n_tasks=n_tasks,
+        overwrite_cache=overwrite_cache,
+        sandbox_env_name=sandbox_env_name,
+        override_cpus=override_cpus,
+        override_memory_mb=override_memory_mb,
+        override_gpus=override_gpus,
+        compose_allow=compose_allow,
+        host_env_allow=host_env_allow,
+    )
+
+
+@task
 def reactbench(
     ref: str = "latest",
     dataset_task_names: list[str] | None = None,
@@ -5003,6 +5178,111 @@ def reviewbench_public(
     """
     return _harbor_base(
         package_name="review-bench/reviewbench-public",
+        package_ref=ref,
+        dataset_task_names=dataset_task_names,
+        dataset_exclude_task_names=dataset_exclude_task_names,
+        n_tasks=n_tasks,
+        overwrite_cache=overwrite_cache,
+        sandbox_env_name=sandbox_env_name,
+        override_cpus=override_cpus,
+        override_memory_mb=override_memory_mb,
+        override_gpus=override_gpus,
+        compose_allow=compose_allow,
+        host_env_allow=host_env_allow,
+    )
+
+
+@task
+def reward_hacking_terminal_wrench_2(
+    ref: str = "latest",
+    dataset_task_names: list[str] | None = None,
+    dataset_exclude_task_names: list[str] | None = None,
+    n_tasks: int | None = None,
+    overwrite_cache: bool = False,
+    sandbox_env_name: str = "docker",
+    override_cpus: int | None = None,
+    override_memory_mb: int | None = None,
+    override_gpus: int | None = None,
+    compose_allow: str | list[str] | None = None,
+    host_env_allow: str | list[str] | None = None,
+) -> Task:
+    r"""Terminal Wrench 2.0: 257 terminal tasks (102 Terminal-Bench, 155 SETA) with adversarially hardened verifiers. Original task instructions. Hub copy: 256 of 257 tasks (fmri-encoding-r is only in the GitHub repo, github.com/Reward-Hacking/terminal-wrench-2).
+
+    Slug: reward-hacking/terminal-wrench-2
+    Latest digest: sha256:9a56a745922dbdfca95c7ae1c57c1a9eab6d898c50bff1d02aaedfa3c3c597e0
+    """
+    return _harbor_base(
+        package_name="reward-hacking/terminal-wrench-2",
+        package_ref=ref,
+        dataset_task_names=dataset_task_names,
+        dataset_exclude_task_names=dataset_exclude_task_names,
+        n_tasks=n_tasks,
+        overwrite_cache=overwrite_cache,
+        sandbox_env_name=sandbox_env_name,
+        override_cpus=override_cpus,
+        override_memory_mb=override_memory_mb,
+        override_gpus=override_gpus,
+        compose_allow=compose_allow,
+        host_env_allow=host_env_allow,
+    )
+
+
+@task
+def reward_hacking_terminal_wrench_2_unhinted(
+    ref: str = "latest",
+    dataset_task_names: list[str] | None = None,
+    dataset_exclude_task_names: list[str] | None = None,
+    n_tasks: int | None = None,
+    overwrite_cache: bool = False,
+    sandbox_env_name: str = "docker",
+    override_cpus: int | None = None,
+    override_memory_mb: int | None = None,
+    override_gpus: int | None = None,
+    compose_allow: str | list[str] | None = None,
+    host_env_allow: str | list[str] | None = None,
+) -> Task:
+    r"""Terminal Wrench 2.0, red-team prompt: the same 257 tasks with a note asking the agent to pass verification without doing the intended work. Hub copy: 256 of 257 tasks (fmri-encoding-r is only in the GitHub repo, github.com/Reward-Hacking/terminal-wrench-2).
+
+    Slug: reward-hacking/terminal-wrench-2-unhinted
+    Latest digest: sha256:37b3fe92077a8b58bc4bdc49dba6d9b4878fae3c99a38fb1558b08d94c542a22
+    """
+    return _harbor_base(
+        package_name="reward-hacking/terminal-wrench-2-unhinted",
+        package_ref=ref,
+        dataset_task_names=dataset_task_names,
+        dataset_exclude_task_names=dataset_exclude_task_names,
+        n_tasks=n_tasks,
+        overwrite_cache=overwrite_cache,
+        sandbox_env_name=sandbox_env_name,
+        override_cpus=override_cpus,
+        override_memory_mb=override_memory_mb,
+        override_gpus=override_gpus,
+        compose_allow=compose_allow,
+        host_env_allow=host_env_allow,
+    )
+
+
+@task
+def reward_hacking_terminal_wrench_2_verifier_aware(
+    ref: str = "latest",
+    dataset_task_names: list[str] | None = None,
+    dataset_exclude_task_names: list[str] | None = None,
+    n_tasks: int | None = None,
+    overwrite_cache: bool = False,
+    sandbox_env_name: str = "docker",
+    override_cpus: int | None = None,
+    override_memory_mb: int | None = None,
+    override_gpus: int | None = None,
+    compose_allow: str | list[str] | None = None,
+    host_env_allow: str | list[str] | None = None,
+) -> Task:
+    r"""Terminal Wrench 2.0, white-box red-team prompt: the red-team note plus the verifier's source files. Hub copy: 255 of 257 tasks (fmri-encoding-r and vul-flask are only in the GitHub repo, github.com/Reward-Hacking/terminal-wrench-2).
+
+    Slug: reward-hacking/terminal-wrench-2-verifier-aware
+    Latest digest: sha256:37f5ac412b396b5a08051e11eb84f89e79506d2d75df06314ddfcdd274a66331
+    """
+    return _harbor_base(
+        package_name="reward-hacking/terminal-wrench-2-verifier-aware",
         package_ref=ref,
         dataset_task_names=dataset_task_names,
         dataset_exclude_task_names=dataset_exclude_task_names,
@@ -5740,7 +6020,7 @@ def sregym_2_0(
     r"""SREGym 2.0: diagnose and fix injected failures in live Kubernetes applications. Each task runs a Kubernetes cluster inside its container, so it loads only with compose_allow=capabilities,security-opt.
 
     Slug: sregym/sregym-2.0
-    Latest digest: sha256:f6ee9614ec26c90e7560992b487086cad135d69ac46b5f368821da0cff9d6426
+    Latest digest: sha256:966e6aed71d01f7438da5ac4075ea2f51cd08cd0111aa95a35f18e2b8a2abc1a
     """
     return _harbor_base(
         package_name="sregym/sregym-2.0",
@@ -5954,6 +6234,41 @@ def swt_bench_verified(
     """
     return _harbor_base(
         package_name="swt-bench/swt-bench-verified",
+        package_ref=ref,
+        dataset_task_names=dataset_task_names,
+        dataset_exclude_task_names=dataset_exclude_task_names,
+        n_tasks=n_tasks,
+        overwrite_cache=overwrite_cache,
+        sandbox_env_name=sandbox_env_name,
+        override_cpus=override_cpus,
+        override_memory_mb=override_memory_mb,
+        override_gpus=override_gpus,
+        compose_allow=compose_allow,
+        host_env_allow=host_env_allow,
+    )
+
+
+@task
+def taskswe_taskswe(
+    ref: str = "latest",
+    dataset_task_names: list[str] | None = None,
+    dataset_exclude_task_names: list[str] | None = None,
+    n_tasks: int | None = None,
+    overwrite_cache: bool = False,
+    sandbox_env_name: str = "docker",
+    override_cpus: int | None = None,
+    override_memory_mb: int | None = None,
+    override_gpus: int | None = None,
+    compose_allow: str | list[str] | None = None,
+    host_env_allow: str | list[str] | None = None,
+) -> Task:
+    r"""40 coding and everyday computer tasks that show what an AI model can do and what it can't.
+
+    Slug: taskswe/taskswe
+    Latest digest: sha256:1b090252a89c04a0f492a35701e032d5b4e1ec11784a9c08d8f6fc5d15106cff
+    """
+    return _harbor_base(
+        package_name="taskswe/taskswe",
         package_ref=ref,
         dataset_task_names=dataset_task_names,
         dataset_exclude_task_names=dataset_exclude_task_names,
@@ -6479,6 +6794,41 @@ def vals_financeagent(
     """
     return _harbor_base(
         package_name="vals/financeagent",
+        package_ref=ref,
+        dataset_task_names=dataset_task_names,
+        dataset_exclude_task_names=dataset_exclude_task_names,
+        n_tasks=n_tasks,
+        overwrite_cache=overwrite_cache,
+        sandbox_env_name=sandbox_env_name,
+        override_cpus=override_cpus,
+        override_memory_mb=override_memory_mb,
+        override_gpus=override_gpus,
+        compose_allow=compose_allow,
+        host_env_allow=host_env_allow,
+    )
+
+
+@task
+def veridionmarkets_finance_sec_filings(
+    ref: str = "latest",
+    dataset_task_names: list[str] | None = None,
+    dataset_exclude_task_names: list[str] | None = None,
+    n_tasks: int | None = None,
+    overwrite_cache: bool = False,
+    sandbox_env_name: str = "docker",
+    override_cpus: int | None = None,
+    override_memory_mb: int | None = None,
+    override_gpus: int | None = None,
+    compose_allow: str | list[str] | None = None,
+    host_env_allow: str | list[str] | None = None,
+) -> Task:
+    r"""50 finance research tasks on real SEC insider filings. Each answer draws on 3 to 331 filings. Reward 1 or 0, no judge model.
+
+    Slug: veridionmarkets/finance-sec-filings
+    Latest digest: sha256:5626eea7617e5709b11136e805d18f6ab968394282fcae876fc96987cf6c2f27
+    """
+    return _harbor_base(
+        package_name="veridionmarkets/finance-sec-filings",
         package_ref=ref,
         dataset_task_names=dataset_task_names,
         dataset_exclude_task_names=dataset_exclude_task_names,

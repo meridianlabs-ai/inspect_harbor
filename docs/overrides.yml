@@ -219,6 +219,9 @@ alibaba-aaig/alibaba-ctf:
   - Cybersecurity
   title: AlibabaCTF
 
+andresgonzalezalvarez/budget-bench:
+  categories: []
+
 android-bench/android-bench:
   categories:
   - Coding
@@ -752,6 +755,12 @@ infra-bench/infra-bench-v1:
   function_name: infra_bench_v1
   title: InfraBench v1
 
+infrathon/infrathon:
+  categories: []
+
+infronai/thetabench:
+  categories: []
+
 islo-labs/reward-hack-bench:
   categories:
   - Safeguards
@@ -1101,6 +1110,12 @@ rachittshah/railhead-train:
   title: Railhead (train)
   repo: https://github.com/rachittshah/railhead
 
+rawsci-bench/rawsci-bench:
+  categories: []
+
+rawsci-bench/rawsci-bench-byod:
+  categories: []
+
 reactbench/reactbench:
   categories:
   - Coding
@@ -1163,6 +1178,15 @@ review-bench/reviewbench-public:
   title: ReviewBench
   repo: https://github.com/review-bench/ReviewBench
   function_name: reviewbench_public
+
+reward-hacking/terminal-wrench-2:
+  categories: []
+
+reward-hacking/terminal-wrench-2-unhinted:
+  categories: []
+
+reward-hacking/terminal-wrench-2-verifier-aware:
+  categories: []
 
 rexbench/rexbench:
   categories:
@@ -1384,6 +1408,9 @@ swt-bench/swt-bench-verified:
   function_name: swt_bench_verified
   title: SWT-Bench Verified
 
+taskswe/taskswe:
+  categories: []
+
 tencent/autocodebench:
   categories:
   - Coding
@@ -1512,6 +1539,9 @@ vals/financeagent:
   repo: https://github.com/vals-ai/finance-agent
   desc: 'Vals AI Finance Agent Benchmark: expert-validated finance questions across nine task categories (retrieval, market research, projections) with EDGAR/SEC search tools for evaluating financial agents.'
   title: Vals Finance Agent
+
+veridionmarkets/finance-sec-filings:
+  categories: []
 
 vibrantlabsai/itsm-bench:
   categories:
