@@ -37,14 +37,14 @@ The generic `inspect_harbor/harbor` task takes three more parameters, for tasks 
 | Parameter | Description | Default |
 |-----------|-------------|---------|
 | `keep_verifier_sandbox` | Leave each verifier sandbox running after its scoring call and log how to attach to it. The sandboxes outlive the run only together with `--no-sandbox-cleanup` | `False` |
-| `max_artifact_bytes` | Cap on one artifact moved to the verifier, as an uncompressed archive | `104857600` (100 MiB) |
+| `max_artifact_bytes` | Cap on one artifact moved to the verifier, as an uncompressed archive, and on what the member names of one scoring call's artifacts are counted as (see [Artifacts](tasks.qmd#artifacts)) | `104857600` (100 MiB) |
 | `max_artifact_members` | Cap on the files, directories and links of one artifact moved to the verifier, its own directory included | `20000` |
 
 One environment variable applies:
 
 | Variable | Effect |
 |----------|--------|
-| `INSPECT_HARBOR_ALLOW_UNENFORCED_ALLOWLIST=1` | Load a task whose separate verifier asks for a network allowlist that names hosts and whose environment refers to host variables. The allowlist is not enforced, so the verifier runs with open network access |
+| `INSPECT_HARBOR_ALLOW_UNENFORCED_ALLOWLIST=1` | Load a task whose separate verifier asks for a network allowlist that names hosts and whose environment refers to host variables that `host_env_allow` names. The allowlist is not enforced, so the verifier runs with open network access |
 
 ## Example
 

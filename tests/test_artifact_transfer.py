@@ -12,18 +12,28 @@ import tarfile
 import time
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 
 import anyio
 import pytest
 from helpers import NEEDS_POSIX_HOST, RootedSandbox
-from inspect_ai.util import ExecResult, concurrency
+from inspect_ai.util import (
+    ExecResult,
+    LimitExceededError,
+    OutputLimitExceededError,
+    SandboxEnvironmentLimits,
+    concurrency,
+    override_sandbox_output_limit,
+)
 from inspect_harbor._harbor import artifact_transfer
 from inspect_harbor._harbor.artifact_transfer import (
+    _NAME_COST_BYTES,
     MAX_CONCURRENT_TRANSFERS,
     ArtifactResult,
     TransferLimits,
     VerifierEnvironmentError,
     VerifierUsers,
+    _name_cost,
     describe_incomplete,
     planned_skips,
     prepare_log_dirs,
@@ -456,6 +466,9 @@ def test_kept_members_are_normalised() -> None:
         _member("./link", type=tarfile.SYMTYPE, linkname="sub/deep/file.txt"),
         _member(f"./{name}", data=b"x"),
         _member("./tool", data=b"#!/bin/sh\n", mode=0o6777),
+        _member("./write-only", data=b"w", mode=0o200),
+        _member("./open", type=tarfile.DIRTYPE, mode=0o3777),
+        _member("./shut", type=tarfile.DIRTYPE, mode=0o000),
     )
 
     archive, result = rebuild_archive(raw, root="/app/out", limits=LIMITS)
@@ -469,11 +482,17 @@ def test_kept_members_are_normalised() -> None:
         "app/out/link",
         f"app/out/{name}",
         "app/out/tool",
+        "app/out/write-only",
+        "app/out/open",
+        "app/out/shut",
     ]
     assert members["app/out/link"].linkname == "sub/deep/file.txt"
     assert members["app/out/tool"].mode == 0o755
+    assert members["app/out/write-only"].mode == 0o600
+    assert members["app/out/open"].mode == 0o755
+    assert members["app/out/shut"].mode == 0o700
     assert {(m.uid, m.gid) for m in members.values()} == {(0, 0)}
-    assert (result.files, result.bytes, result.skipped_members) == (3, 15, 0)
+    assert (result.files, result.bytes, result.skipped_members) == (4, 16, 0)
     assert not result.incomplete and describe_incomplete([result]) is None
     assert result.sha256 is not None and len(result.sha256) == 64
 
@@ -976,9 +995,85 @@ async def test_only_directories_made_for_an_artifact_are_opened_up(
         return stat.S_IMODE(verifier.path(path).stat().st_mode)
 
     assert (mode("/made/dir"), mode("/made-file")) == (0o777, 0o777)
-    # The restored tree is made readable, not writable, by everyone.
-    assert (mode("/kept/dir"), mode("/kept-file")) == (0o755, 0o750)
+    # One the image already had keeps the mode it had there.
+    assert (mode("/kept/dir"), mode("/kept-file")) == (0o750, 0o750)
     assert verifier.path("/kept-file/answer.txt").read_text(encoding="utf-8") == "42"
+
+
+@NEEDS_POSIX_HOST
+async def test_restored_members_keep_their_modes_and_times(tmp_path: Path) -> None:
+    """What the agent closed to other users is not opened up in the verifier."""
+    agent, verifier = _sandboxes(tmp_path)
+    out = agent.path("/app/out")
+    modes = {
+        "private": 0o700,
+        "private/key": 0o600,
+        "read-only.txt": 0o400,
+        "group": 0o750,
+    }
+    (out / "private").mkdir(parents=True)
+    (out / "group").mkdir()
+    (out / "private" / "key").write_text("k", encoding="utf-8")
+    (out / "read-only.txt").write_text("r", encoding="utf-8")
+    for name, mode in modes.items():
+        (out / name).chmod(mode)
+    (out / "closed").mkdir()
+    (out / "closed").chmod(0o555)
+    out.chmod(0o700)
+    os.utime(out / "read-only.txt", (1_500_000_000, 1_500_000_000))
+
+    # The host's tar applies the umask here.
+    umask = os.umask(0o022)
+    try:
+        [result] = await transfer_artifacts(
+            agent, verifier, [PlannedArtifact(source="/app/out")], LIMITS, USERS
+        )
+    finally:
+        os.umask(umask)
+
+    assert result.status == "ok"
+    restored = verifier.path("/app/out")
+    assert {
+        name: stat.S_IMODE((restored / name).stat().st_mode) for name in modes
+    } == modes
+    # The owner can always write to a directory, and the artifact's own
+    # directory is made for any user to write to.
+    assert stat.S_IMODE((restored / "closed").stat().st_mode) == 0o755
+    assert stat.S_IMODE(restored.stat().st_mode) == 0o777
+    assert (restored / "read-only.txt").stat().st_mtime == 1_500_000_000
+
+
+@NEEDS_POSIX_HOST
+async def test_exclude_does_not_apply_to_a_file_entry(tmp_path: Path) -> None:
+    """``exclude`` filters what is inside a directory; a file is moved whole."""
+    agent, verifier = _sandboxes(tmp_path)
+    agent.path("/app").mkdir()
+    agent.path("/app/answer.txt").write_text("42", encoding="utf-8")
+
+    [result] = await transfer_artifacts(
+        agent,
+        verifier,
+        [PlannedArtifact(source="/app/answer.txt", exclude=["answer.txt"])],
+        LIMITS,
+        USERS,
+    )
+
+    assert (result.status, result.kind, result.files) == ("ok", "file", 1)
+    assert verifier.path("/app/answer.txt").read_text(encoding="utf-8") == "42"
+
+
+@NEEDS_POSIX_HOST
+async def test_artifact_at_tmp_does_not_hold_the_packed_file(tmp_path: Path) -> None:
+    """The archive is written in ``/tmp`` while ``tar`` reads that directory."""
+    agent, verifier = _sandboxes(tmp_path)
+    agent.path("/tmp/result.txt").write_text("42", encoding="utf-8")
+
+    [result] = await transfer_artifacts(
+        agent, verifier, [PlannedArtifact(source="/tmp")], LIMITS, USERS
+    )
+
+    assert (result.status, result.files) == ("ok", 1)
+    assert [p.name for p in verifier.path("/tmp").iterdir()] == ["result.txt"]
 
 
 @NEEDS_POSIX_HOST
@@ -1076,6 +1171,130 @@ async def test_agent_side_failure_skips_the_artifact_and_grading_goes_on(
     # image's copy is not left to be graded in its place.
     assert verifier.writes == []
     assert not list(verifier.path("/app").iterdir())
+
+
+@NEEDS_POSIX_HOST
+async def test_artifact_under_the_cap_is_read_whatever_the_read_limit_is(
+    tmp_path: Path,
+) -> None:
+    """The cap on an artifact is ``max_bytes``, not Inspect's limit on a file read."""
+    agent, verifier = _sandboxes(tmp_path)
+    agent.path("/app").mkdir()
+    agent.path("/app/big").write_bytes(b"x" * 50_000)
+    read_file = agent.read_file
+
+    async def limited(file: str, text: bool = True, **kwargs: object) -> str | bytes:
+        # As a provider does: a file over the limit in force is not read.
+        if (
+            agent.path(file).stat().st_size
+            > SandboxEnvironmentLimits.MAX_READ_FILE_SIZE
+        ):
+            raise OutputLimitExceededError(
+                SandboxEnvironmentLimits.MAX_READ_FILE_SIZE_STR, None
+            )
+        return await read_file(file, text, **kwargs)  # type: ignore[arg-type]
+
+    agent.read_file = limited  # type: ignore[method-assign]
+
+    with override_sandbox_output_limit(10_000, "read_file"):
+        [result] = await transfer_artifacts(
+            agent,
+            verifier,
+            [PlannedArtifact(source="/app")],
+            TransferLimits(max_bytes=200_000),
+            USERS,
+        )
+
+    assert (result.status, result.bytes) == ("ok", 50_000)
+
+
+@NEEDS_POSIX_HOST
+@pytest.mark.parametrize("pack", [1, 2], ids=["as-the-default-user", "as-root"])
+async def test_sample_limit_reached_while_packing_ends_the_transfer(
+    tmp_path: Path, pack: int
+) -> None:
+    """A limit on the sample is not an artifact that failed to arrive."""
+    agent, verifier = _sandboxes(tmp_path)
+    packs = 0
+
+    def on_exec(cmd: list[str]) -> ExecResult[str] | Exception | None:
+        nonlocal packs
+        if "tar -cf" not in cmd[2]:
+            return None
+        packs += 1
+        if packs == pack:
+            return LimitExceededError("time", value=2, limit=1)
+        # The default user cannot see the path, so root is asked next.
+        return ExecResult(False, 45, "1000\n", "")
+
+    agent.on_exec = on_exec
+
+    with pytest.raises(LimitExceededError):
+        await transfer_artifacts(
+            agent, verifier, [PlannedArtifact(source="/app")], LIMITS, USERS
+        )
+
+    assert packs == pack
+
+
+@NEEDS_POSIX_HOST
+async def test_packed_file_is_removed_when_the_transfer_is_cancelled(
+    tmp_path: Path,
+) -> None:
+    """Scoring that is cancelled leaves no archive in the agent's sandbox."""
+    agent, verifier = _sandboxes(tmp_path)
+    agent.path("/app").mkdir()
+    agent.path("/app/f").write_text("x", encoding="utf-8")
+    reading = anyio.Event()
+    packed: list[bool] = []
+
+    async def read_forever(file: str, text: bool = True, **kwargs: object) -> bytes:
+        packed.append(agent.path(file).is_file())
+        reading.set()
+        await anyio.sleep_forever()
+        return b""
+
+    agent.read_file = read_forever  # type: ignore[method-assign]
+
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(
+            transfer_artifacts,
+            agent,
+            verifier,
+            [PlannedArtifact(source="/app")],
+            LIMITS,
+            USERS,
+        )
+        with anyio.fail_after(10):
+            await reading.wait()
+        tg.cancel_scope.cancel()
+
+    assert packed == [True]
+    assert list(agent.path("/tmp").glob(".inspect-harbor-artifact-*")) == []
+
+
+@NEEDS_POSIX_HOST
+async def test_rebuilding_is_given_up_at_the_collect_deadline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The archive is rebuilt in a thread, which only the clock it reads stops."""
+    agent, verifier = _sandboxes(tmp_path)
+    agent.path("/app").mkdir()
+    agent.path("/app/f").write_text("x", encoding="utf-8")
+    # A clock on which each reading is hours after the one before.
+    readings = itertools.count(step=10_000)
+    monkeypatch.setattr(
+        artifact_transfer, "time", SimpleNamespace(monotonic=lambda: next(readings))
+    )
+
+    [result] = await transfer_artifacts(
+        agent, verifier, [PlannedArtifact(source="/app")], LIMITS, USERS
+    )
+
+    assert (result.status, result.reason) == (
+        "refused",
+        "the archive took too long to read",
+    )
 
 
 @NEEDS_POSIX_HOST
@@ -1946,6 +2165,58 @@ async def test_verifier_side_failure_is_an_error(tmp_path: Path, failure: str) -
 
 
 @NEEDS_POSIX_HOST
+@pytest.mark.parametrize(
+    ("in_agent", "script", "doing"),
+    [
+        pytest.param(
+            True,
+            artifact_transfer._EXTRACT_SCRIPT,
+            "Restoring artifact /app",
+            id="restore",
+        ),
+        pytest.param(
+            False,
+            artifact_transfer._CLEAR_SCRIPT,
+            "Clearing the place of artifact /app",
+            id="clear",
+        ),
+    ],
+)
+async def test_verifier_step_that_does_not_finish_is_an_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    in_agent: bool,
+    script: str,
+    doing: str,
+) -> None:
+    """A place left half restored or half cleared must not be graded."""
+    monkeypatch.setattr(artifact_transfer, "_RESTORE_TIMEOUT_SEC", 0.2)
+    agent, verifier = _sandboxes(tmp_path)
+    if in_agent:
+        agent.path("/app").mkdir()
+        agent.path("/app/f").write_text("x", encoding="utf-8")
+    real_exec = verifier.exec
+
+    async def slow_exec(cmd: list[str], **kwargs: object) -> ExecResult[str]:
+        if cmd[2] == script:
+            await anyio.sleep_forever()
+        return await real_exec(cmd, **kwargs)  # type: ignore[arg-type]
+
+    verifier.exec = slow_exec  # type: ignore[method-assign]
+
+    with (
+        anyio.fail_after(10),
+        pytest.raises(
+            VerifierEnvironmentError,
+            match=f"{doing} in the verifier sandbox did not finish within 0.2 seconds",
+        ),
+    ):
+        await transfer_artifacts(
+            agent, verifier, [PlannedArtifact(source="/app")], LIMITS, USERS
+        )
+
+
+@NEEDS_POSIX_HOST
 async def test_collect_clock_starts_when_the_transfer_slot_is_taken(
     tmp_path: Path,
 ) -> None:
@@ -2049,6 +2320,272 @@ async def test_entry_that_lost_its_destination_leaves_no_copy_from_the_image(
     assert verifier.path("/around/in/answer.txt").read_text(encoding="utf-8") == "42"
     assert list(verifier.path("/other").iterdir()) == []
     assert verifier.path("/out/answer.txt").read_text(encoding="utf-8") == "42"
+
+
+@NEEDS_POSIX_HOST
+@pytest.mark.parametrize("spelling", ["/work/project", "//work/project"])
+async def test_working_directory_in_a_cleared_place_is_made_again_for_the_grader(
+    tmp_path: Path, spelling: str
+) -> None:
+    """The image's working directory may lie where an entry lost its destination."""
+    agent, verifier = _sandboxes(tmp_path)
+    agent.path("/out").mkdir()
+    agent.path("/out/answer.txt").write_text("42", encoding="utf-8")
+    workdir = verifier.path("/work/project")
+    workdir.mkdir(parents=True)
+    (workdir / "image.txt").write_text("from the image", encoding="utf-8")
+
+    results = await transfer_artifacts(
+        agent,
+        verifier,
+        [
+            PlannedArtifact(source="/out", destination="same"),
+            PlannedArtifact(
+                source="/work", destination="same", skip_reason=SKIP_CLAIM_CONFLICT
+            ),
+        ],
+        LIMITS,
+        USERS,
+        spelling,
+    )
+
+    assert [r.status for r in results] == ["ok", "skipped"]
+    assert workdir.is_dir() and list(workdir.iterdir()) == []
+    assert any(c.startswith("1000:1000 -- ") for c in verifier.chowns)
+
+
+@NEEDS_POSIX_HOST
+async def test_member_names_of_all_entries_are_capped_together(tmp_path: Path) -> None:
+    """Names are kept until the last entry, whatever little the files hold."""
+    agent, verifier = _sandboxes(tmp_path)
+    for top in "abc":
+        agent.path(f"/{top}").mkdir()
+        for n in range(10):
+            agent.path(f"/{top}/f{n}").touch()
+    agent.path("/d").mkdir()
+    agent.path("/d/f").touch()
+    verifier.path("/c").mkdir()
+    verifier.path("/c/image.txt").write_text("from the image", encoding="utf-8")
+
+    # Ten names of four characters count as 4040 bytes: two such entries are
+    # within 11000 bytes, a third is not, and one more name is.
+    results = await transfer_artifacts(
+        agent,
+        verifier,
+        [PlannedArtifact(source=f"/{top}") for top in "abcd"],
+        TransferLimits(max_bytes=11_000),
+        USERS,
+    )
+
+    assert [r.status for r in results] == ["ok", "ok", "too_large", "ok"]
+    assert results[2].reason == (
+        "the names of the members moved for this scoring call take over 11000 "
+        "bytes with this entry's"
+    )
+    assert list(verifier.path("/c").iterdir()) == []
+    assert verifier.path("/b/f9").is_file() and verifier.path("/d/f").is_file()
+
+
+@NEEDS_POSIX_HOST
+async def test_entry_over_the_name_cap_leaves_what_an_earlier_one_had_there(
+    tmp_path: Path,
+) -> None:
+    """Inside an earlier artifact the content is the agent's, and stays."""
+    agent, verifier = _sandboxes(tmp_path)
+    agent.path("/a/sub").mkdir(parents=True)
+    for n in range(12):
+        agent.path(f"/a/sub/{'f' * 59}{n}").touch()
+
+    # Either entry's names count as about 6000 bytes: one fits in 11000 bytes,
+    # which also holds its archive, and both do not.
+    results = await transfer_artifacts(
+        agent,
+        verifier,
+        [
+            PlannedArtifact(source="/a", destination="first"),
+            PlannedArtifact(source="/a/sub", destination="second"),
+        ],
+        TransferLimits(max_bytes=11_000),
+        USERS,
+    )
+
+    assert [r.status for r in results] == ["ok", "too_large"]
+    assert len(list(verifier.path("/a/sub").iterdir())) == 12
+
+
+@NEEDS_POSIX_HOST
+async def test_names_that_count_exactly_the_cap_are_within_it(tmp_path: Path) -> None:
+    """The count may reach the cap; one more name passes it."""
+    agent, verifier = _sandboxes(tmp_path)
+    names = {"a": [f"f{n}" for n in range(10)], "b": [f"f{n}" for n in range(10)]}
+    names["e"] = ["g" * 14 + str(n) for n in range(6)] + ["g" * 16]
+    names["d"] = ["f"]
+    for top, files in names.items():
+        agent.path(f"/{top}").mkdir()
+        for name in files:
+            agent.path(f"/{top}/{name}").touch()
+    cost = sum(
+        _name_cost(name)
+        for top in "abe"
+        for name in [top, *(f"{top}/{name}" for name in names[top])]
+    )
+
+    results = await transfer_artifacts(
+        agent,
+        verifier,
+        [PlannedArtifact(source=f"/{top}") for top in "abed"],
+        TransferLimits(max_bytes=12_203),
+        USERS,
+    )
+
+    assert cost == 12_203
+    assert [r.status for r in results] == ["ok", "ok", "ok", "too_large"]
+
+
+@NEEDS_POSIX_HOST
+async def test_one_entry_whose_names_pass_the_cap_is_not_transferred(
+    tmp_path: Path,
+) -> None:
+    """Its archive fits the cap and the count of its names does not."""
+    agent, verifier = _sandboxes(tmp_path)
+    agent.path("/a").mkdir()
+    for n in range(1100):
+        agent.path(f"/a/{'\u00e9' * 36}{n:04}").touch()
+
+    [result] = await transfer_artifacts(
+        agent,
+        verifier,
+        [PlannedArtifact(source="/a")],
+        TransferLimits(max_bytes=600_000),
+        USERS,
+    )
+
+    assert result.status == "too_large" and "the names" in (result.reason or "")
+    assert not verifier.path("/a").exists()
+    assert verifier.chowns == []
+
+
+@NEEDS_POSIX_HOST
+async def test_entry_over_the_name_cap_clears_an_earlier_one_inside_it(
+    tmp_path: Path,
+) -> None:
+    """Its place is cleared, as for an entry whose archive is over the cap."""
+    agent, verifier = _sandboxes(tmp_path)
+    agent.path("/a/sub").mkdir(parents=True)
+    for n in range(12):
+        agent.path(f"/a/sub/{'f' * 59}{n}").touch()
+
+    results = await transfer_artifacts(
+        agent,
+        verifier,
+        [
+            PlannedArtifact(source="/a/sub", destination="second"),
+            PlannedArtifact(source="/a", destination="first"),
+        ],
+        TransferLimits(max_bytes=11_000),
+        USERS,
+    )
+
+    assert [r.status for r in results] == ["failed", "too_large"]
+    assert not verifier.path("/a/sub").exists()
+
+
+@NEEDS_POSIX_HOST
+async def test_file_entry_counts_once_and_a_missing_one_not_at_all(
+    tmp_path: Path,
+) -> None:
+    """A file entry's only name is its own path."""
+    agent, verifier = _sandboxes(tmp_path)
+    for n in range(30):
+        agent.path(f"/s{n:02}.txt").touch()
+    sources = [f"/missing{n}" for n in range(5)] + [f"/s{n:02}.txt" for n in range(30)]
+
+    results = await transfer_artifacts(
+        agent,
+        verifier,
+        [PlannedArtifact(source=source) for source in sources],
+        TransferLimits(max_bytes=11_000),
+        USERS,
+    )
+
+    # 407 bytes each: 27 are within 11000 bytes.
+    assert [r.status for r in results].count("too_large") == 3
+    assert [r.status for r in results[32:]] == ["too_large"] * 3
+
+
+@NEEDS_POSIX_HOST
+async def test_an_entry_own_path_counts_as_a_name(tmp_path: Path) -> None:
+    """An empty directory brings one name: its own."""
+    agent, verifier = _sandboxes(tmp_path)
+    for n in range(30):
+        agent.path(f"/d{n:02}").mkdir()
+
+    results = await transfer_artifacts(
+        agent,
+        verifier,
+        [PlannedArtifact(source=f"/d{n:02}") for n in range(30)],
+        TransferLimits(max_bytes=11_000),
+        USERS,
+    )
+
+    # 403 bytes each: 27 are within 11000 bytes.
+    assert [r.status for r in results].count("too_large") == 3
+    assert [r.status for r in results[27:]] == ["too_large"] * 3
+
+
+def test_name_with_a_character_outside_ascii_counts_four_times() -> None:
+    """Such a string may take four bytes a character in memory."""
+    assert _name_cost("a" * 100) == 100 + _NAME_COST_BYTES
+    assert _name_cost("a" * 99 + "\U0001f600") == 400 + _NAME_COST_BYTES
+
+
+@NEEDS_POSIX_HOST
+async def test_working_directory_inside_an_artifact_is_made_again_however_spelled(
+    tmp_path: Path,
+) -> None:
+    """The image's directory is compared with the artifact in one spelling."""
+    agent, verifier = _sandboxes(tmp_path)
+    agent.path("/c").mkdir()
+    agent.path("/c/f").touch()
+    verifier.path("/c/work").mkdir(parents=True)
+
+    await transfer_artifacts(
+        agent,
+        verifier,
+        [PlannedArtifact(source="/c")],
+        LIMITS,
+        USERS,
+        "//c/work",
+    )
+
+    assert verifier.path("/c/work").is_dir()
+
+
+@NEEDS_POSIX_HOST
+async def test_directory_kept_by_a_clearing_still_counts_for_the_entry_that_brought_it(
+    tmp_path: Path,
+) -> None:
+    """A place that is cleared is emptied and kept, so its directory is not lost."""
+    agent, verifier = _sandboxes(tmp_path)
+    agent.path("/app/out").mkdir(parents=True)
+    agent.path("/app/out/big").write_bytes(b"x" * 50_000)
+
+    results = await transfer_artifacts(
+        agent,
+        verifier,
+        [
+            PlannedArtifact(source="/app", destination="a", exclude=["big"]),
+            PlannedArtifact(source="/app", destination="b"),
+            PlannedArtifact(source="/app/out", destination="c", exclude=["big"]),
+            PlannedArtifact(source="/app/out", destination="d"),
+        ],
+        TransferLimits(max_bytes=20_000),
+        USERS,
+    )
+
+    assert [r.status for r in results] == ["ok", "too_large", "empty", "too_large"]
+    assert not results[0].incomplete
+    assert list(verifier.path("/app/out").iterdir()) == []
 
 
 @NEEDS_POSIX_HOST

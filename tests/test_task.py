@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from helpers import make_separate_task, make_task
+from inspect_ai.util._sandbox.events import SandboxEnvironmentProxy
 from inspect_harbor._harbor.models import HealthcheckConfig
 from inspect_harbor._harbor.task import (
     UnsupportedTaskFeatureError,
@@ -25,6 +26,7 @@ from inspect_harbor._harbor.verifier_plan import (
     REFUSAL_VERIFIER_COMPOSE,
     VERIFIER_PLAN_METADATA_KEY,
 )
+from inspect_harbor._harbor.verifier_sandbox import InspectInternalsError
 
 
 def _make_harbor_task_mock(
@@ -1213,6 +1215,73 @@ def test_unenforced_allowlist_with_host_variables_needs_an_opt_in(
                 r"\(allowed hosts: api.example.com\)",
                 caplog.text,
             )
+
+
+@pytest.mark.parametrize("table", ["verifier.env", "verifier.environment.env"])
+@pytest.mark.parametrize("named", [False, True])
+def test_unenforced_allowlist_counts_only_host_variables_that_were_allowed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    table: str,
+    named: bool,
+) -> None:
+    """A variable ``host_env_allow`` does not name is never read from the host."""
+    monkeypatch.delenv(ALLOW_UNENFORCED_ALLOWLIST_ENV_VAR, raising=False)
+    task_dir = make_separate_task(
+        tmp_path,
+        toml='network_mode = "allowlist"\nallowed_hosts = ["api.example.com"]\n'
+        f'[{table}]\nJUDGE_MODEL = "${{JUDGE_MODEL:-gpt-4}}"\n',
+    )
+
+    with caplog.at_level("WARNING", logger="inspect_harbor._harbor.task"):
+        if named:
+            with pytest.raises(UnsupportedTaskFeatureError) as exc_info:
+                harbor(path=task_dir, host_env_allow="JUDGE_MODEL")
+            [refusal] = exc_info.value.reasons
+            assert REFUSAL_UNENFORCED_ALLOWLIST in refusal
+            assert "host variables: JUDGE_MODEL" in refusal
+        else:
+            harbor(path=task_dir)
+            assert re.search(
+                r"allowlist cannot be enforced.*\n.*separate-task "
+                r"\(allowed hosts: api.example.com\)",
+                caplog.text,
+            )
+
+
+def test_missing_inspect_internals_are_reported_when_a_separate_verifier_loads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Said at load, not after the agent has run; other tasks do not need them."""
+    monkeypatch.delattr(SandboxEnvironmentProxy, "no_events")
+
+    with pytest.raises(InspectInternalsError, match="no_events"):
+        harbor(path=make_separate_task(tmp_path))
+
+    harbor(path=make_task(tmp_path))
+
+
+def test_artifacts_that_are_not_moved_are_listed_at_load(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """An entry the verifier will not receive is named before the agent runs."""
+    task_dir = make_separate_task(tmp_path)
+    toml = (task_dir / "task.toml").read_text(encoding="utf-8")
+    (task_dir / "task.toml").write_text(
+        toml.replace('["/app"]', '["/app", "/app/answer.txt", "/tests/out"]'),
+        encoding="utf-8",
+    )
+
+    with caplog.at_level("WARNING", logger="inspect_harbor._harbor.task"):
+        harbor(path=task_dir)
+
+    assert (
+        "Artifacts that are not moved to the separate verifier:\n"
+        "  - separate-task: /tests/out "
+    ) in caplog.text
+    # An entry inside one that is moved arrives with it.
+    assert "/app/answer.txt" not in caplog.text
 
 
 @pytest.mark.parametrize("keep", [True, False])

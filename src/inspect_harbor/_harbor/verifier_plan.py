@@ -165,7 +165,7 @@ REFUSAL_CONTAINER_ENV = (
 """Prefix of the refusal; the stored entry ends with ``: <names>``."""
 REFUSAL_UNENFORCED_ALLOWLIST = (
     "the verifier asks for a network allowlist, which is not enforced, and "
-    "its environment takes values from host variables; set "
+    "its environment refers to host variables that host_env_allow names; set "
     f"{ALLOW_UNENFORCED_ALLOWLIST_ENV_VAR}=1 to run it with open network access"
 )
 
@@ -269,8 +269,9 @@ class VerifierPlan(BaseModel):
             verifier runs with open egress.
         unenforced_allowlist_host_vars: Names of the host variables that
             ``env_raw`` and ``container_env_raw`` reference, when
-            ``allowlist_degraded``; empty otherwise. Non-empty means the
-            ``REFUSAL_UNENFORCED_ALLOWLIST`` condition holds.
+            ``allowlist_degraded``; empty otherwise. The
+            ``REFUSAL_UNENFORCED_ALLOWLIST`` condition holds when the run's
+            ``host_env_allow`` names one of them.
         user: ``[verifier].user`` as a string, or ``None`` for the image's
             default user.
         timeout_sec: ``[verifier].timeout_sec``, the limit on the test script.
@@ -773,6 +774,24 @@ def _skip_reason(
     if any(_paths_overlap(claim, earlier) for earlier in claims):
         return SKIP_CLAIM_CONFLICT
     return None
+
+
+def path_is_at_or_inside(path: str, source: str) -> bool:
+    """Whether ``path`` is the artifact source ``source`` or lies inside it.
+
+    Repeated slashes, ``.`` parts and a trailing slash are passed over. A
+    path with a ``..`` part is compared as written only: where it leads
+    depends on the symbolic links before it, which are not known here.
+    """
+    place = PurePosixPath(source)
+    written = PurePosixPath(path)
+    if place == written or place in written.parents:
+        return True
+    parts = path.split("/")
+    if not path.startswith("/") or ".." in parts:
+        return False
+    here = PurePosixPath("/" + "/".join(part for part in parts if part))
+    return place == here or place in here.parents
 
 
 def _normalise_source(source: str) -> str:

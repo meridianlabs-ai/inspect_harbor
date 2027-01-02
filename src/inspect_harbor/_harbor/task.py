@@ -23,7 +23,11 @@ from inspect_harbor._harbor.hub import (
 from inspect_harbor._harbor.local import filter_entries, list_local_dataset_tasks
 from inspect_harbor._harbor.models import NetworkMode
 from inspect_harbor._harbor.registry import resolve_registry_dataset
-from inspect_harbor._harbor.sandbox_utils import host_env_names, parse_host_env_allow
+from inspect_harbor._harbor.sandbox_utils import (
+    host_env_allow_from_metadata,
+    host_env_names,
+    parse_host_env_allow,
+)
 from inspect_harbor._harbor.scorer import harbor_scorer
 from inspect_harbor._harbor.setup import (
     ENVIRONMENT_SERVICES_METADATA_KEY,
@@ -130,8 +134,9 @@ def harbor(
             attach to it. It outlives the run only together with
             ``--no-sandbox-cleanup`` (default: False).
         max_artifact_bytes: For tasks whose verifier runs in its own sandbox: cap
-            on one artifact moved to it, as an uncompressed archive (default:
-            100 MiB).
+            on one artifact moved to it, as an uncompressed archive, and on
+            what the member names of one scoring call's artifacts count as
+            (default: 100 MiB).
         max_artifact_members: For tasks whose verifier runs in its own sandbox:
             cap on the files, directories and links of one artifact moved to
             it (default: 20,000).
@@ -462,7 +467,7 @@ def _build_harbor_tasks(
 
 def _check_separate_verifiers(
     samples: list[Sample], sandbox_env_name: str, keep_verifier_sandbox: bool
-) -> bool:
+) -> None:
     """Refuse or warn about the separate-mode verifiers among ``samples``.
 
     A separate-mode verifier runs in a sandbox of its own. This is the early
@@ -475,14 +480,13 @@ def _check_separate_verifiers(
         sandbox_env_name: The provider the task is loaded for.
         keep_verifier_sandbox: Whether verifier sandboxes are to be kept.
 
-    Returns:
-        Whether any sample's verifier runs separately.
-
     Raises:
         UnsupportedTaskFeatureError: When a verifier has a shape
             inspect_harbor does not run, the provider cannot run separate
-            verifiers (at all, or beside a multi-service environment), or a verifier that asks for a network allowlist would
-            be given host values without the evaluator's opt-in.
+            verifiers (at all, or beside a multi-service environment), or a
+            verifier that asks for a network allowlist refers to host
+            variables that ``host_env_allow`` names, without the evaluator's
+            opt-in.
     """
     plans = {
         str(sample.id): VerifierPlan.model_validate(
@@ -491,8 +495,13 @@ def _check_separate_verifiers(
         for sample in samples
         if sample.metadata and VERIFIER_PLAN_METADATA_KEY in sample.metadata
     }
+    allowed = {
+        str(sample.id): host_env_allow_from_metadata(sample.metadata)
+        for sample in samples
+        if sample.metadata
+    }
     if not plans:
-        return False
+        return
     check_inspect_internals()
 
     allow_unenforced = os.environ.get(ALLOW_UNENFORCED_ALLOWLIST_ENV_VAR) == "1"
@@ -500,14 +509,17 @@ def _check_separate_verifiers(
     open_allowlist: list[str] = []
     skipped: list[str] = []
     for name, plan in plans.items():
+        # A name the run did not allow is never read from the host.
+        host_vars = [
+            v for v in plan.unenforced_allowlist_host_vars if v in allowed[name]
+        ]
         for refusal in plan.refusals:
             refused.setdefault(refusal, []).append(name)
         if (no_chown := chown_refusal(plan, sandbox_env_name)) is not None:
             refused.setdefault(no_chown, []).append(name)
-        if plan.unenforced_allowlist_host_vars and not allow_unenforced:
+        if host_vars and not allow_unenforced:
             refused.setdefault(REFUSAL_UNENFORCED_ALLOWLIST, []).append(
-                f"{name} (host variables: "
-                f"{', '.join(plan.unenforced_allowlist_host_vars)})"
+                f"{name} (host variables: {', '.join(host_vars)})"
             )
         elif plan.allowlist_degraded:
             open_allowlist.append(
@@ -583,7 +595,6 @@ def _check_separate_verifiers(
             len(plans),
             sandbox_env_name,
         )
-    return True
 
 
 def _normalize_paths(*paths: str | Path | None) -> tuple[Path | None, ...]:

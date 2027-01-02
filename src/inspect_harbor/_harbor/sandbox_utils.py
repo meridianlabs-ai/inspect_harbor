@@ -122,9 +122,7 @@ async def exec_in_root_dir(
 
     A command given no directory is started in the image's working
     directory, and cannot start once that directory is gone. What ran in a
-    sandbox before may have removed it, so the commands a separate
-    verifier's task runs for set-up and scoring are run through here, but for
-    the ones that need a directory of their own.
+    sandbox before may have removed it.
 
     Args:
         env: Sandbox to run in.
